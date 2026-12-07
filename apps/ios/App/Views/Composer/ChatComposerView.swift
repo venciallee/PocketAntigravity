@@ -226,51 +226,6 @@ public struct ChatComposerView: View {
         return .disabledSend
     }
 
-    private var modelPillComponents: (name: String, effort: String?) {
-        let config = store.selectedModelConfig
-        if config.isOrchestrator {
-            return (lang.t("Orchestrator", "编排器"), config.shortOrchestratorRoleLabel)
-        }
-        var name = config.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
-        var parsedEffort: String? = nil
-
-        let effortSuffixes: [(String, String)] = [
-            (" (XHigh)", "Extra High"),
-            (" (X-High)", "Extra High"),
-            (" (Extra High)", "Extra High"),
-            (" (Extra)", "Extra High"),
-            (" (Max)", "Max"),
-            (" (High)", "High"),
-            (" (Medium)", "Medium"),
-            (" (Med)", "Medium"),
-            (" (Low)", "Low"),
-            (" (Minimal)", "Minimal")
-        ]
-        for (suffix, label) in effortSuffixes where name.lowercased().hasSuffix(suffix.lowercased()) {
-            name = String(name.dropLast(suffix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
-            parsedEffort = label
-            break
-        }
-
-        if name.lowercased().hasSuffix(" (thinking)") {
-            name = String(name.dropLast(" (thinking)".count)).trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-
-        let effortLabel: String? = {
-            if let parsedEffort { return parsedEffort }
-            if config.supportsEffortAdjustment {
-                switch config.effort {
-                case .low: return "Low"
-                case .medium: return "Medium"
-                case .high: return "High"
-                case .extra: return "Extra High"
-                }
-            }
-            return nil
-        }()
-
-        return (name, effortLabel)
-    }
 
     private var resolvedIsRemoteSession: Bool {
         isRemoteSessionOverride ?? store.isActiveSessionCloud
@@ -1178,7 +1133,6 @@ public struct ChatComposerView: View {
     // MARK: - Unified Persistent Shared-Anchor Toolbar (Text Mode ⇄ Voice Mode iOS Spring Morph)
 
     private var unifiedComposerToolbar: some View {
-        let modelPill = modelPillComponents
         let isVoiceActive = voiceManager.isVoiceSessionUIActive
         let isFinishingVoice = voiceManager.isFinishingForSend
         let isMidTurnSteer = isMidTurnStreaming && defaultMidTurnIsSteer
@@ -1240,39 +1194,14 @@ public struct ChatComposerView: View {
             // 2. Center Morphing Track: Model + Shield (GPU opacity/scale glide) ⇄ Staggered Dot-Bar Waveform
             ZStack {
                 HStack(spacing: 6) {
-                    Button {
-                        AntigravityHaptics.selection()
-                        openComposerSheet(.modelAndMode)
-                    } label: {
-                        HStack(spacing: 5) {
-                            Text(modelPill.name)
-                                .font(.system(size: 13.5, weight: .medium))
-                                .foregroundStyle(AntigravityTheme.inkReading)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.85)
-                                .truncationMode(.tail)
-                            if let effort = modelPill.effort, !effort.isEmpty {
-                                Text(effort)
-                                    .font(.system(size: 13, weight: .regular))
-                                    .foregroundStyle(AntigravityTheme.inkSecondary)
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.85)
-                                    .fixedSize(horizontal: true, vertical: false)
-                            }
-                            Image(systemName: "chevron.down")
-                                .font(.system(size: 9.5, weight: .semibold))
-                                .foregroundStyle(AntigravityTheme.inkSecondary)
+                    ComposerModelPillButton(
+                        store: store,
+                        lang: lang,
+                        onTap: {
+                            AntigravityHaptics.selection()
+                            openComposerSheet(.modelAndMode)
                         }
-                        .padding(.horizontal, 6)
-                        .frame(height: 30)
-                        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    }
-                    .buttonStyle(AntigravityTactileButtonStyle(pressedScale: 0.97, pressedOpacity: 0.78))
-                    .layoutPriority(1)
-                    .accessibilityLabel(
-                        modelPill.effort.map { "\(modelPill.name), \($0) effort" } ?? modelPill.name
                     )
-                    .accessibilityIdentifier("composer-pill-model")
 
                     Spacer(minLength: 8)
 
@@ -1891,5 +1820,93 @@ public struct ChatComposerView: View {
                 attachedChipLabels.removeAll()
             }
         }
+    }
+}
+
+/// Isolated model selector pill so switching models inside `ModelAndModeSheetView` does not
+/// invalidate the parent `ChatComposerView` body or its underlying UIKit `TextViewAdaptor`.
+private struct ComposerModelPillButton: View {
+    let store: AntigravitySessionStore
+    let lang: AppLanguage
+    let onTap: () -> Void
+
+    private var modelPillComponents: (name: String, effort: String?) {
+        let config = store.selectedModelConfig
+        if config.isOrchestrator {
+            return (lang.t("Orchestrator", "编排器"), config.shortOrchestratorRoleLabel)
+        }
+        var name = config.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        var parsedEffort: String? = nil
+
+        let effortSuffixes: [(String, String)] = [
+            (" (XHigh)", "Extra High"),
+            (" (X-High)", "Extra High"),
+            (" (Extra High)", "Extra High"),
+            (" (Extra)", "Extra High"),
+            (" (Max)", "Max"),
+            (" (High)", "High"),
+            (" (Medium)", "Medium"),
+            (" (Med)", "Medium"),
+            (" (Low)", "Low"),
+            (" (Minimal)", "Minimal")
+        ]
+        for (suffix, label) in effortSuffixes where name.lowercased().hasSuffix(suffix.lowercased()) {
+            name = String(name.dropLast(suffix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            parsedEffort = label
+            break
+        }
+
+        if name.lowercased().hasSuffix(" (thinking)") {
+            name = String(name.dropLast(" (thinking)".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        let effortLabel: String? = {
+            if let parsedEffort { return parsedEffort }
+            if config.supportsEffortAdjustment {
+                switch config.effort {
+                case .low: return "Low"
+                case .medium: return "Medium"
+                case .high: return "High"
+                case .extra: return "Extra High"
+                }
+            }
+            return nil
+        }()
+
+        return (name, effortLabel)
+    }
+
+    var body: some View {
+        let modelPill = modelPillComponents
+        Button(action: onTap) {
+            HStack(spacing: 5) {
+                Text(modelPill.name)
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(AntigravityTheme.inkReading)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                    .truncationMode(.tail)
+                if let effort = modelPill.effort, !effort.isEmpty {
+                    Text(effort)
+                        .font(.system(size: 13, weight: .regular))
+                        .foregroundStyle(AntigravityTheme.inkSecondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(AntigravityTheme.inkSecondary)
+            }
+            .padding(.horizontal, 6)
+            .frame(height: 30)
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(AntigravityTactileButtonStyle(pressedScale: 0.97, pressedOpacity: 0.78))
+        .layoutPriority(1)
+        .accessibilityLabel(
+            modelPill.effort.map { "\(modelPill.name), \($0) effort" } ?? modelPill.name
+        )
+        .accessibilityIdentifier("composer-pill-model")
     }
 }
