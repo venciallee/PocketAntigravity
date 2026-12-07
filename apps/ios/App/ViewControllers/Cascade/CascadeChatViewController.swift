@@ -36,6 +36,11 @@ public struct CascadeChatViewController: View {
         var isSettlingAutoScroll: Bool = false
         var isForceSettlingAutoScroll: Bool = false
         var isUserScrolling: Bool = false
+        var isScrollPhaseIdle: Bool = true
+        var isTopPaginationSentinelVisible: Bool = false
+        var isAutoScrollPinnedSnapshot: Bool = true
+        var hasSettledInitialScrollSnapshot: Bool = false
+        var deferredOlderLoadAction: (@MainActor () -> Void)? = nil
 
         func cancelAutoScrollSettle() {
             autoScrollSettleTask?.cancel()
@@ -48,6 +53,8 @@ public struct CascadeChatViewController: View {
         func cancelAllTasks() {
             olderMessagesLoadTask?.cancel()
             olderMessagesLoadTask = nil
+            isTopPaginationSentinelVisible = false
+            deferredOlderLoadAction = nil
             cancelAutoScrollSettle()
         }
     }
@@ -64,6 +71,8 @@ public struct CascadeChatViewController: View {
     @State private var isContentOccludedBelowComposer: Bool = false
     @State private var scrollBookkeeping = ChatScrollBookkeeping()
     @State private var pendingRevertStep: CascadeStep? = nil
+    @State private var inspectedArtifactURI: String? = nil
+    @State private var imagePreviewPresentation: ImagePreviewPresentation? = nil
     @State private var isRenameAlertPresented: Bool = false
     @State private var renameDraftTitle: String = ""
     @State private var draftState: ChatDraftUIState
@@ -404,6 +413,7 @@ public struct CascadeChatViewController: View {
         cascadeId: String
     ) async {
         hasSettledInitialScroll = false
+        scrollBookkeeping.hasSettledInitialScrollSnapshot = false
         scrollBookkeeping.initialSettleSnapCount = 0
 
         // IMPORTANT: Do NOT clobber `isContentOccludedBelowComposer = false` here while the
@@ -472,6 +482,7 @@ public struct CascadeChatViewController: View {
             if !isAwaitingHistoricalPrefix {
                 anchoredCascadeId = cascadeId
                 hasSettledInitialScroll = true
+                scrollBookkeeping.hasSettledInitialScrollSnapshot = true
             }
         }
     }
@@ -492,6 +503,7 @@ public struct CascadeChatViewController: View {
         scrollBookkeeping.isSettlingAutoScroll = false
         scrollBookkeeping.isForceSettlingAutoScroll = false
         scrollBookkeeping.settlingSnapCount = 0
+        scrollBookkeeping.isAutoScrollPinnedSnapshot = false
         store.isAutoScrollPinnedToBottom = false
         scrollBookkeeping.olderMessagesLoadTask?.cancel()
 
@@ -535,6 +547,7 @@ public struct CascadeChatViewController: View {
             scrollBookkeeping.olderMessagesLoadTask?.cancel()
             scrollBookkeeping.olderMessagesLoadTask = nil
             isLoadingOlderMessages = false
+            scrollBookkeeping.isAutoScrollPinnedSnapshot = true
             store.isAutoScrollPinnedToBottom = true
         } else if scrollBookkeeping.isForceSettlingAutoScroll {
             // An explicit user-send / backfill force-settle is already running; never downgrade
@@ -607,6 +620,26 @@ public struct CascadeChatViewController: View {
             trailingDisplayItemId: trailingDisplayItemId
         )
         let firstRenderedRowId = renderedRows.first?.id
+        let activeWorkspaceHasUri: Bool = {
+            if let ws = activeProjectWorkspace?.workspaceUri,
+               !ws.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return true
+            }
+            if let ws = store.activeSummary?.workspaceUri,
+               !ws.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return true
+            }
+            return false
+        }()
+        let latestConversationalStepIndex: Int = store.activeSteps.reversed().first(where: {
+            $0.type == .userInput || $0.type == .plannerResponse || $0.type == .notifyUser
+        })?.stepIndex ?? -1
+        let lastUserStepIndex: Int? = store.activeSteps.reversed().first(where: {
+            $0.type == .userInput
+        })?.stepIndex
+        let isCurrentTargetHostOnline = store.isDeviceNetworkReachable
+            && isActiveSessionHostOnline
+            && (isActiveSessionCloud || store.isLiveBackendConnected)
         let pullToRefreshPolicy = currentPullToRefreshPolicy(hiddenPrefixCount: hiddenPrefixCount)
         let floatingPill = floatingHistoryLoadingPillState
 
@@ -679,20 +712,36 @@ public struct CascadeChatViewController: View {
                                             .accessibilityLabel(lang.t("Load earlier messages", "加载更早消息"))
                                             .accessibilityIdentifier("btn-load-earlier-messages")
                                             .onAppear {
-                                                if hasSettledInitialScroll
-                                                    && !isLoadingOlderMessages
-                                                    && !isPullRefreshing
-                                                    && !scrollBookkeeping.isSettlingAutoScroll
-                                                    && !store.isLoadingSteps
-                                                    && !isAwaitingHistoricalPrefix
-                                                    && !store.isAutoScrollPinnedToBottom {
-                                                    loadOlderMessages(
-                                                        scrollProxy: scrollProxy,
-                                                        allItemIds: allItemIds,
-                                                        currentHiddenPrefixCount: hiddenPrefixCount,
-                                                        anchorItemId: renderedItems.first?.id
-                                                    )
+                                                scrollBookkeeping.isTopPaginationSentinelVisible = true
+                                                let triggerLoad: @MainActor () -> Void = {
+                                                    if hasSettledInitialScroll
+                                                        && !isLoadingOlderMessages
+                                                        && !isPullRefreshing
+                                                        && !scrollBookkeeping.isSettlingAutoScroll
+                                                        && !store.isLoadingSteps
+                                                        && !isAwaitingHistoricalPrefix
+                                                        && !store.isAutoScrollPinnedToBottom {
+                                                        loadOlderMessages(
+                                                            scrollProxy: scrollProxy,
+                                                            allItemIds: allItemIds,
+                                                            currentHiddenPrefixCount: hiddenPrefixCount,
+                                                            anchorItemId: renderedItems.first?.id
+                                                        )
+                                                    }
                                                 }
+                                                if scrollBookkeeping.isScrollPhaseIdle {
+                                                    scrollBookkeeping.deferredOlderLoadAction = nil
+                                                    triggerLoad()
+                                                } else {
+                                                    // Defer prepending older pages while status-bar scroll-to-top
+                                                    // (`.animating`) or fast upward deceleration is in flight so
+                                                    // UIKit glides smoothly to the top before loading earlier items.
+                                                    scrollBookkeeping.deferredOlderLoadAction = triggerLoad
+                                                }
+                                            }
+                                            .onDisappear {
+                                                scrollBookkeeping.isTopPaginationSentinelVisible = false
+                                                scrollBookkeeping.deferredOlderLoadAction = nil
                                             }
                                         }
 
@@ -709,11 +758,12 @@ public struct CascadeChatViewController: View {
                                                     CascadeStepCellView(
                                                         store: store,
                                                         step: step,
-                                                        isTargetHostOnline: store.isDeviceNetworkReachable
-                                                            && isActiveSessionHostOnline
-                                                            && (isActiveSessionCloud || store.isLiveBackendConnected),
+                                                        isTargetHostOnline: isCurrentTargetHostOnline,
                                                         isCloudConversation: isActiveSessionCloud,
                                                         isTrailingItem: isTrailingItem,
+                                                        precomputedHasWorkspace: activeWorkspaceHasUri,
+                                                        precomputedLatestConversationalStepIndex: latestConversationalStepIndex,
+                                                        precomputedLastUserStepIndex: lastUserStepIndex,
                                                         onRequestRevert: {
                                                             pendingRevertStep = step
                                                         }
@@ -754,15 +804,8 @@ public struct CascadeChatViewController: View {
                                                                     isCloudConversation: isActiveSessionCloud,
                                                                     isStepActivelyStreaming: false
                                                                 ) {
-                                                                    let activeSummary = store.summaries.first(where: {
-                                                                        $0.cascadeId == store.activeCascadeId
-                                                                            || AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, store.activeCascadeId)
-                                                                    })
-                                                                    let hasWorkspace = !(activeSummary?.workspaceUri
-                                                                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                                                                        .isEmpty ?? true)
                                                                     Menu {
-                                                                        ForEach(ForkConversationResult.availableTargets(hasWorkspace: hasWorkspace), id: \.self) { target in
+                                                                        ForEach(ForkConversationResult.availableTargets(hasWorkspace: activeWorkspaceHasUri), id: \.self) { target in
                                                                             Button {
                                                                                 store.forkConversation(fromStep: step, target: target)
                                                                             } label: {
@@ -952,13 +995,26 @@ public struct CascadeChatViewController: View {
                                 }
                             )
                         ) { isPinned in
+                            scrollBookkeeping.isAutoScrollPinnedSnapshot = isPinned
                             if store.isAutoScrollPinnedToBottom != isPinned {
                                 store.isAutoScrollPinnedToBottom = isPinned
                             }
                         }
+                        .onScrollPhaseChange { _, newPhase in
+                            let isIdle = (newPhase == .idle)
+                            scrollBookkeeping.isScrollPhaseIdle = isIdle
+                            if isIdle && scrollBookkeeping.isTopPaginationSentinelVisible {
+                                let deferred = scrollBookkeeping.deferredOlderLoadAction
+                                scrollBookkeeping.deferredOlderLoadAction = nil
+                                deferred?()
+                            }
+                        }
                         .onScrollGeometryChange(for: ChatScrollLayoutSnapshot.self) { geometry in
-                            ChatScrollLayoutSnapshot(
-                                contentHeight: Int(geometry.contentSize.height.rounded()),
+                            let trackContentHeight = !scrollBookkeeping.hasSettledInitialScrollSnapshot
+                                || scrollBookkeeping.isAutoScrollPinnedSnapshot
+                                || scrollBookkeeping.isSettlingAutoScroll
+                            return ChatScrollLayoutSnapshot(
+                                contentHeight: trackContentHeight ? Int(geometry.contentSize.height.rounded()) : 0,
                                 containerHeight: Int(geometry.containerSize.height.rounded()),
                                 isOccluded: AntigravityScrollOcclusionMetrics.isContentOccludedBelow(geometry)
                             )
@@ -1022,6 +1078,7 @@ public struct CascadeChatViewController: View {
                             guard anchoredCascadeId != targetCascadeId else {
                                 if !hasSettledInitialScroll {
                                     hasSettledInitialScroll = true
+                                    scrollBookkeeping.hasSettledInitialScrollSnapshot = true
                                 }
                                 return
                             }
@@ -1068,6 +1125,7 @@ public struct CascadeChatViewController: View {
                                 if !isAwaitingHistoricalPrefix {
                                     anchoredCascadeId = store.activeCascadeId
                                     hasSettledInitialScroll = true
+                                    scrollBookkeeping.hasSettledInitialScrollSnapshot = true
                                 }
                                 return
                             }
@@ -1086,6 +1144,7 @@ public struct CascadeChatViewController: View {
                                 if !isAwaitingHistoricalPrefix && !store.isLoadingSteps {
                                     anchoredCascadeId = store.activeCascadeId
                                     hasSettledInitialScroll = true
+                                    scrollBookkeeping.hasSettledInitialScrollSnapshot = true
                                 }
                                 return
                             }
@@ -1183,7 +1242,14 @@ public struct CascadeChatViewController: View {
                 ) {
                     scrollBookkeeping.cancelAllTasks()
                     isLoadingOlderMessages = false
+                    scrollBookkeeping.isAutoScrollPinnedSnapshot = true
                     store.isAutoScrollPinnedToBottom = true
+                }
+                .environment(\.antigravityInspectArtifact) { uri in
+                    inspectedArtifactURI = uri
+                }
+                .environment(\.antigravityOpenImagePreview) { presentation in
+                    imagePreviewPresentation = presentation
                 }
 
                 let hasInlineFailedBubble: Bool = {
@@ -1468,6 +1534,8 @@ public struct CascadeChatViewController: View {
             isLoadingOlderMessages = false
             isPullRefreshing = false
             scrollBookkeeping.isUserScrolling = false
+            scrollBookkeeping.isScrollPhaseIdle = true
+            scrollBookkeeping.isAutoScrollPinnedSnapshot = true
             store.isAutoScrollPinnedToBottom = true
             if windowStateCascadeId != store.activeCascadeId {
                 windowStateCascadeId = store.activeCascadeId
@@ -1477,6 +1545,7 @@ public struct CascadeChatViewController: View {
             }
             if anchoredCascadeId != store.activeCascadeId {
                 hasSettledInitialScroll = false
+                scrollBookkeeping.hasSettledInitialScrollSnapshot = false
                 scrollBookkeeping.initialSettleSnapCount = 0
                 if store.displayItems.isEmpty {
                     isContentOccludedBelowComposer = false
@@ -1527,9 +1596,11 @@ public struct CascadeChatViewController: View {
             anchoredHiddenPrefixCount = 0
             lastTotalDisplayItemCount = 0
             hasSettledInitialScroll = false
+            scrollBookkeeping.hasSettledInitialScrollSnapshot = false
             scrollBookkeeping.initialSettleSnapCount = 0
             scrollBookkeeping.latestScrollLayoutSnapshot = .empty
             scrollBookkeeping.isUserScrolling = false
+            scrollBookkeeping.isScrollPhaseIdle = true
             store.stopLiveChatStream()
         }
         .sheet(item: $pendingRevertStep) { target in
@@ -1545,6 +1616,45 @@ public struct CascadeChatViewController: View {
                 }
             )
             .antigravityAdaptiveSheet(detents: [.height(320), .medium])
+        }
+        .background {
+            // Dedicated sibling anchors for hoisted artifact & full-screen image preview modals
+            // (eliminates per-cell `.sheet` / `.fullScreenCover` hosts inside `LazyVStack`, CLI-IOS-008).
+            Color.clear
+                .frame(width: 0, height: 0)
+                .sheet(
+                    isPresented: Binding(
+                        get: { inspectedArtifactURI != nil },
+                        set: { if !$0 { inspectedArtifactURI = nil } }
+                    )
+                ) {
+                    if let uri = inspectedArtifactURI {
+                        RemoteArtifactPreviewSheet(uri: uri, store: store)
+                    }
+                }
+        }
+        .background {
+            #if os(iOS)
+            Color.clear
+                .frame(width: 0, height: 0)
+                .fullScreenCover(item: $imagePreviewPresentation) { presentation in
+                    FullScreenImagePreviewSheet(
+                        items: presentation.items,
+                        initialIndex: presentation.initialIndex,
+                        store: store
+                    )
+                }
+            #else
+            Color.clear
+                .frame(width: 0, height: 0)
+                .sheet(item: $imagePreviewPresentation) { presentation in
+                    FullScreenImagePreviewSheet(
+                        items: presentation.items,
+                        initialIndex: presentation.initialIndex,
+                        store: store
+                    )
+                }
+            #endif
         }
         .alert(lang.t("Rename Conversation", "重命名会话"), isPresented: $isRenameAlertPresented) {
             TextField(lang.t("Conversation name", "会话名称"), text: $renameDraftTitle)

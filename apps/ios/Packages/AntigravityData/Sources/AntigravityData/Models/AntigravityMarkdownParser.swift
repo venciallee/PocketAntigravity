@@ -134,7 +134,7 @@ public struct MarkdownFrontmatterEntry: Codable, Sendable, Equatable, Identifiab
     }
 }
 
-public indirect enum MarkdownInline: Sendable, Equatable {
+public indirect enum MarkdownInline: Sendable, Equatable, Hashable {
     case text(String)
     case softBreak
     case code(String)
@@ -150,6 +150,30 @@ public indirect enum MarkdownInline: Sendable, Equatable {
     case inlineMath(String)
     case inlineImage(alt: String, src: String)
     case footnoteRef(String)
+
+    /// Returns `true` only when `nodes` contains pill-styled inline elements (`code`, `keyboardKey`,
+    /// `highlight`, or `inlineImage`) that require custom TextKit `InlineCodePillLayoutManager`
+    /// rounded-pill rendering. Plain/rich text without pills can render via lightweight native SwiftUI
+    /// `Text(AttributedString)` without allocating a `UITextView`.
+    public static func requiresPillLayoutManager(_ nodes: [MarkdownInline]) -> Bool {
+        for node in nodes {
+            switch node {
+            case .code, .keyboardKey, .highlight, .inlineImage:
+                return true
+            case .strong(let children),
+                 .emphasis(let children),
+                 .strikethrough(let children),
+                 .underline(let children),
+                 .link(let children, _):
+                if requiresPillLayoutManager(children) {
+                    return true
+                }
+            case .text, .softBreak, .superscript, .subscriptText, .inlineMath, .footnoteRef:
+                continue
+            }
+        }
+        return false
+    }
 
     /// Plain-text projection used for accessibility, clipboard fallback, and testing.
     public var plainText: String {

@@ -40,22 +40,49 @@ internal struct RichMarkdownInlineBlockView: View {
         self.maxLayoutWidth = maxLayoutWidth
     }
 
+    private var frameAlignment: Alignment {
+        switch textAlignment {
+        case .leading: return .leading
+        case .center: return .center
+        case .trailing: return .trailing
+        }
+    }
+
     var body: some View {
         #if canImport(UIKit)
-        RichMarkdownTextViewRepresentable(
-            inlines: inlines,
-            baseSize: baseSize,
-            baseWeight: baseWeight,
-            defaultColor: defaultColor,
-            lineSpacing: lineSpacing,
-            textAlignment: textAlignment,
-            expandsToProposedWidth: expandsToProposedWidth,
-            maxLayoutWidth: maxLayoutWidth,
-            colorScheme: colorScheme
-        )
+        if MarkdownInline.requiresPillLayoutManager(inlines) {
+            RichMarkdownTextViewRepresentable(
+                inlines: inlines,
+                baseSize: baseSize,
+                baseWeight: baseWeight,
+                defaultColor: defaultColor,
+                lineSpacing: lineSpacing,
+                textAlignment: textAlignment,
+                expandsToProposedWidth: expandsToProposedWidth,
+                maxLayoutWidth: maxLayoutWidth,
+                colorScheme: colorScheme
+            )
+        } else {
+            Text(
+                MarkdownInlineBuilder.buildCached(
+                    inlines,
+                    baseSize: baseSize,
+                    baseWeight: baseWeight,
+                    defaultColor: defaultColor
+                )
+            )
+            .multilineTextAlignment(textAlignment)
+            .lineSpacing(lineSpacing)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(
+                maxWidth: maxLayoutWidth ?? (expandsToProposedWidth ? .infinity : nil),
+                alignment: frameAlignment
+            )
+            .textSelection(.enabled)
+        }
         #else
         Text(
-            MarkdownInlineBuilder.build(
+            MarkdownInlineBuilder.buildCached(
                 inlines,
                 baseSize: baseSize,
                 baseWeight: baseWeight,
@@ -65,6 +92,10 @@ internal struct RichMarkdownInlineBlockView: View {
         .multilineTextAlignment(textAlignment)
         .lineSpacing(lineSpacing)
         .fixedSize(horizontal: false, vertical: true)
+        .frame(
+            maxWidth: maxLayoutWidth ?? (expandsToProposedWidth ? .infinity : nil),
+            alignment: frameAlignment
+        )
         .textSelection(.enabled)
         #endif
     }
@@ -221,6 +252,10 @@ internal final class InlineCodePillLayoutManager: NSLayoutManager {
 
 internal final class RichMarkdownUITextView: UITextView {
     let pillLayoutManager: InlineCodePillLayoutManager
+    private var layoutGeneration: Int = 0
+    private var lastMeasuredGeneration: Int = -1
+    private var lastMeasuredWidthBucket: Int = -1
+    private var lastMeasuredSize: CGSize = .zero
 
     init() {
         let storage = NSTextStorage()
@@ -255,6 +290,11 @@ internal final class RichMarkdownUITextView: UITextView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    func markAttributedTextChanged() {
+        layoutGeneration &+= 1
+        lastMeasuredWidthBucket = -1
+    }
+
     func syncTextContainerWidthIfNeeded() {
         let horizontalInset = textContainerInset.left + textContainerInset.right
         guard bounds.width > horizontalInset + 1 else { return }
@@ -280,24 +320,24 @@ internal final class RichMarkdownUITextView: UITextView {
         } else {
             availableWidth = CGFloat.greatestFiniteMagnitude
         }
-        let previousSize = textContainer.size
-        defer {
-            if bounds.width > horizontalInset + 1 {
-                let targetWidth = bounds.width - horizontalInset
-                if abs(textContainer.size.width - targetWidth) > 0.5 {
-                    textContainer.size = CGSize(width: targetWidth, height: CGFloat.greatestFiniteMagnitude)
-                    pillLayoutManager.ensureLayout(for: textContainer)
-                }
-            } else if !availableWidth.isFinite {
-                textContainer.size = previousSize
-            }
+        let widthBucket = availableWidth.isFinite
+            ? Int((availableWidth * 2.0).rounded())
+            : Int.max
+        if lastMeasuredGeneration == layoutGeneration && lastMeasuredWidthBucket == widthBucket {
+            return lastMeasuredSize
         }
-        textContainer.size = CGSize(width: availableWidth, height: CGFloat.greatestFiniteMagnitude)
+        if abs(textContainer.size.width - availableWidth) > 0.5 {
+            textContainer.size = CGSize(width: availableWidth, height: CGFloat.greatestFiniteMagnitude)
+        }
         pillLayoutManager.ensureLayout(for: textContainer)
         let usedRect = pillLayoutManager.usedRect(for: textContainer)
         let finalWidth = min(availableWidth, ceil(usedRect.width)) + horizontalInset
         let finalHeight = ceil(max(usedRect.height, usedRect.maxY)) + verticalInset
-        return CGSize(width: max(1.0, finalWidth), height: max(1.0, finalHeight))
+        let measured = CGSize(width: max(1.0, finalWidth), height: max(1.0, finalHeight))
+        lastMeasuredGeneration = layoutGeneration
+        lastMeasuredWidthBucket = widthBucket
+        lastMeasuredSize = measured
+        return measured
     }
 }
 
@@ -314,12 +354,12 @@ internal struct RichMarkdownTextViewRepresentable: UIViewRepresentable {
 
     @Environment(\.openURL) private var openURL
 
-    struct RenderKey: Equatable {
+    struct RenderKey: Equatable, Hashable {
         let inlines: [MarkdownInline]
-        let baseSize: CGFloat
+        let baseSizeTenths: Int
         let weightTag: Int
         let colorHex: UInt32
-        let lineSpacing: CGFloat
+        let lineSpacingTenths: Int
         let alignmentTag: Int
         let isDarkMode: Bool
     }
@@ -332,10 +372,10 @@ internal struct RichMarkdownTextViewRepresentable: UIViewRepresentable {
         let traits = resolvedTraitCollection
         return RenderKey(
             inlines: inlines,
-            baseSize: baseSize,
+            baseSizeTenths: Int((baseSize * 10.0).rounded()),
             weightTag: UIKitInlineAttributedBuilder.weightTag(baseWeight),
             colorHex: UIKitInlineAttributedBuilder.colorSignature(defaultColor, traitCollection: traits),
-            lineSpacing: lineSpacing,
+            lineSpacingTenths: Int((lineSpacing * 10.0).rounded()),
             alignmentTag: UIKitInlineAttributedBuilder.alignmentTag(textAlignment),
             isDarkMode: colorScheme == .dark
         )
@@ -351,12 +391,14 @@ internal struct RichMarkdownTextViewRepresentable: UIViewRepresentable {
         let textView = RichMarkdownUITextView()
         textView.delegate = context.coordinator
         let traits = resolvedTraitCollection
+        let key = currentRenderKey
         textView.overrideUserInterfaceStyle = colorScheme == .dark ? .dark : .light
         textView.linkTextAttributes = [
             .foregroundColor: AntigravityTheme.accentPeriwinkleUIColor.resolvedColor(with: traits)
         ]
-        let attributed = UIKitInlineAttributedBuilder.build(
-            inlines,
+        let attributed = UIKitInlineAttributedBuilder.buildCached(
+            key: key,
+            inlines: inlines,
             baseSize: baseSize,
             baseWeight: baseWeight,
             defaultColor: defaultColor,
@@ -365,7 +407,8 @@ internal struct RichMarkdownTextViewRepresentable: UIViewRepresentable {
             traitCollection: traits
         )
         textView.attributedText = attributed
-        context.coordinator.lastRenderKey = currentRenderKey
+        textView.markAttributedTextChanged()
+        context.coordinator.lastRenderKey = key
         return textView
     }
 
@@ -380,8 +423,9 @@ internal struct RichMarkdownTextViewRepresentable: UIViewRepresentable {
             uiView.linkTextAttributes = [
                 .foregroundColor: AntigravityTheme.accentPeriwinkleUIColor.resolvedColor(with: traits)
             ]
-            uiView.attributedText = UIKitInlineAttributedBuilder.build(
-                inlines,
+            uiView.attributedText = UIKitInlineAttributedBuilder.buildCached(
+                key: key,
+                inlines: inlines,
                 baseSize: baseSize,
                 baseWeight: baseWeight,
                 defaultColor: defaultColor,
@@ -389,6 +433,7 @@ internal struct RichMarkdownTextViewRepresentable: UIViewRepresentable {
                 textAlignment: textAlignment,
                 traitCollection: traits
             )
+            uiView.markAttributedTextChanged()
             context.coordinator.lastRenderKey = key
             uiView.syncTextContainerWidthIfNeeded()
             uiView.invalidateIntrinsicContentSize()
@@ -561,6 +606,51 @@ internal enum UIKitInlineAttributedBuilder {
         }
     }
 
+    @MainActor
+    private static var attributedCache: [RichMarkdownTextViewRepresentable.RenderKey: NSAttributedString] = [:]
+    @MainActor
+    private static var attributedCacheOrder: [RichMarkdownTextViewRepresentable.RenderKey] = []
+    private static let attributedCacheCapacity: Int = 256
+
+    @MainActor
+    private static var widthCache: [RichMarkdownTextViewRepresentable.RenderKey: CGFloat] = [:]
+    @MainActor
+    private static var widthCacheOrder: [RichMarkdownTextViewRepresentable.RenderKey] = []
+    private static let widthCacheCapacity: Int = 512
+
+    @MainActor
+    static func buildCached(
+        key: RichMarkdownTextViewRepresentable.RenderKey,
+        inlines: [MarkdownInline],
+        baseSize: CGFloat,
+        baseWeight: Font.Weight,
+        defaultColor: Color,
+        lineSpacing: CGFloat,
+        textAlignment: TextAlignment,
+        traitCollection: UITraitCollection
+    ) -> NSAttributedString {
+        if let hit = attributedCache[key] {
+            return hit
+        }
+        let built = build(
+            inlines,
+            baseSize: baseSize,
+            baseWeight: baseWeight,
+            defaultColor: defaultColor,
+            lineSpacing: lineSpacing,
+            textAlignment: textAlignment,
+            traitCollection: traitCollection
+        )
+        attributedCache[key] = built
+        attributedCacheOrder.append(key)
+        if attributedCacheOrder.count > attributedCacheCapacity {
+            let evicted = attributedCacheOrder.removeFirst()
+            attributedCache.removeValue(forKey: evicted)
+        }
+        return built
+    }
+
+    @MainActor
     static func measureSingleLineWidth(
         _ nodes: [MarkdownInline],
         baseSize: CGFloat,
@@ -571,8 +661,21 @@ internal enum UIKitInlineAttributedBuilder {
         traitCollection: UITraitCollection
     ) -> CGFloat {
         guard !nodes.isEmpty else { return 0 }
-        let attributed = build(
-            nodes,
+        let key = RichMarkdownTextViewRepresentable.RenderKey(
+            inlines: nodes,
+            baseSizeTenths: Int((baseSize * 10.0).rounded()),
+            weightTag: weightTag(baseWeight),
+            colorHex: colorSignature(defaultColor, traitCollection: traitCollection),
+            lineSpacingTenths: Int((lineSpacing * 10.0).rounded()),
+            alignmentTag: alignmentTag(textAlignment),
+            isDarkMode: traitCollection.userInterfaceStyle == .dark
+        )
+        if let hit = widthCache[key] {
+            return hit
+        }
+        let attributed = buildCached(
+            key: key,
+            inlines: nodes,
             baseSize: baseSize,
             baseWeight: baseWeight,
             defaultColor: defaultColor,
@@ -587,7 +690,14 @@ internal enum UIKitInlineAttributedBuilder {
             context: nil
         )
         // Include breathing room for rounded inline code pill outsets (`leftOutset + rightOutset`) + rounding.
-        return ceil(rect.width) + 6.0
+        let width = ceil(rect.width) + 6.0
+        widthCache[key] = width
+        widthCacheOrder.append(key)
+        if widthCacheOrder.count > widthCacheCapacity {
+            let evicted = widthCacheOrder.removeFirst()
+            widthCache.removeValue(forKey: evicted)
+        }
+        return width
     }
 
     static func build(

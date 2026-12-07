@@ -622,12 +622,29 @@ internal enum MarkdownSyntaxHighlighter {
         "JOIN", "LEFT", "INNER", "ON", "GROUP", "ORDER", "BY", "LIMIT", "AS", "AND", "OR", "NOT"
     ]
 
+    private struct HighlightCacheKey: Hashable {
+        let language: String
+        let code: String
+    }
+
+    @MainActor
+    private static var highlightCache: [HighlightCacheKey: AttributedString] = [:]
+    @MainActor
+    private static var highlightCacheOrder: [HighlightCacheKey] = []
+    private static let highlightCacheCapacity: Int = 128
+
+    @MainActor
     static func highlight(code: String, language: String) -> AttributedString {
         guard code.count <= 12_000 else {
             var plain = AttributedString(code)
             plain.swiftUI.font = monoFont
             plain.swiftUI.foregroundColor = AntigravityTheme.syntaxPlain
             return plain
+        }
+
+        let cacheKey = HighlightCacheKey(language: language, code: code)
+        if let hit = highlightCache[cacheKey] {
+            return hit
         }
 
         let hashComments = ["python", "py", "bash", "sh", "zsh", "shell", "yaml", "yml", "ruby", "toml"].contains(language)
@@ -741,6 +758,12 @@ internal enum MarkdownSyntaxHighlighter {
             appendToken(String(chars[start..<i]), color: AntigravityTheme.syntaxPlain)
         }
 
+        highlightCache[cacheKey] = out
+        highlightCacheOrder.append(cacheKey)
+        if highlightCacheOrder.count > highlightCacheCapacity {
+            let evicted = highlightCacheOrder.removeFirst()
+            highlightCache.removeValue(forKey: evicted)
+        }
         return out
     }
 }

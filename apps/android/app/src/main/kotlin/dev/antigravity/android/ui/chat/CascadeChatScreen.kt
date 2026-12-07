@@ -2862,9 +2862,11 @@ fun CascadeChatScreen(
                         chatState.isLoadingSteps ||
                         isAwaitingHistoricalPrefix
                     ) return@LaunchedEffect
-                    snapshotFlow { listState.firstVisibleItemIndex }
+                    snapshotFlow {
+                        listState.firstVisibleItemIndex == 0 && !listState.isScrollInProgress
+                    }
                         .distinctUntilChanged()
-                        .filter { it == 0 }
+                        .filter { it }
                         .collect {
                             if (!isLoadingOlderMessages &&
                                 !isPullRefreshing &&
@@ -2882,6 +2884,17 @@ fun CascadeChatScreen(
                         coordinator.resolveEmbedResource(uri = uri, cascadeId = activeCascadeId)
                     }
                     fn
+                }
+
+                val lastUserStepIndex = remember(chatState.activeSteps) {
+                    chatState.activeSteps.lastOrNull { it.type == CortexStepType.USER_INPUT }?.stepIndex
+                }
+                val latestConversationalStepIndex = remember(chatState.activeSteps) {
+                    chatState.activeSteps.lastOrNull {
+                        it.type == CortexStepType.USER_INPUT ||
+                            it.type == CortexStepType.PLANNER_RESPONSE ||
+                            it.type == CortexStepType.NOTIFY_USER
+                    }?.stepIndex ?: -1
                 }
 
                 CompositionLocalProvider(
@@ -2965,11 +2978,8 @@ fun CascadeChatScreen(
                                     } else if (step.stepIndex == failed.stepIndex) {
                                         failed
                                     } else {
-                                        val lastUserIdx = chatState.activeSteps.lastOrNull {
-                                            it.type == CortexStepType.USER_INPUT
-                                        }?.stepIndex
                                         val trimmedFailed = failed.message.trim()
-                                        if (step.stepIndex == lastUserIdx &&
+                                        if (step.stepIndex == lastUserStepIndex &&
                                             trimmedFailed.isNotEmpty() &&
                                             step.userInput?.trim() == trimmedFailed
                                         ) {
@@ -3024,8 +3034,10 @@ fun CascadeChatScreen(
                                             )
                                         }
                                     },
-                                    isTerminalError = CascadeStep.isTerminalErrorStep(chatState.activeSteps, step.stepIndex),
+                                    isTerminalError = (step.isErrorMessageStep || step.status == CortexStepStatus.ERROR) &&
+                                        CascadeStep.isTerminalErrorStep(chatState.activeSteps, step.stepIndex),
                                     canRetryError = !isCascadeStreaming &&
+                                        (step.isErrorMessageStep || step.status == CortexStepStatus.ERROR) &&
                                         CascadeStep.canRetryErrorStep(chatState.activeSteps, step.stepIndex),
                                     isVerificationMode = coordinator.isVerificationMode,
                                     isDockedLiveApproval = !coordinator.isVerificationMode &&
@@ -3114,13 +3126,7 @@ fun CascadeChatScreen(
                                     } else {
                                         emptyList()
                                     },
-                                    isHistoricalFork = chatState.activeSteps.any { other ->
-                                        other.stepIndex > step.stepIndex && (
-                                            other.type == CortexStepType.USER_INPUT ||
-                                                other.type == CortexStepType.PLANNER_RESPONSE ||
-                                                other.type == CortexStepType.NOTIFY_USER
-                                            )
-                                    },
+                                    isHistoricalFork = step.stepIndex < latestConversationalStepIndex,
                                     isForkingConversation = chatState.isForkingConversation,
                                     onForkConversation = { forkTarget ->
                                         scope.launch(start = CoroutineStart.UNDISPATCHED) {
