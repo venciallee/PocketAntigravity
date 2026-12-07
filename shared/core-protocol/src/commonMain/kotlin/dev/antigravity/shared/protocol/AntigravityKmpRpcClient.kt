@@ -13958,6 +13958,7 @@ public class AntigravityKmpRpcClient(
         cronExpression: String = "",
         projectSlug: String = "",
         paused: Boolean? = null,
+        modelArg: String? = null,
         instanceUuidOverride: String? = null,
     ) {
         val isCloudTrigger = DirectOnePlatformCodec.isCloudTriggerAutomationId(automationId, instanceUuidOverride) ||
@@ -13998,6 +13999,7 @@ public class AntigravityKmpRpcClient(
 
         val relayUuid = instanceUuidOverride?.takeIf { it != DirectOnePlatformCodec.CLOUD_TRIGGER_ORIGIN_UUID }
         val resolvedCron = cronExpression.ifBlank { V233RpcPayloadCodec.inferCronAndScheduleLabel(prompt).first }
+        val normalizedModelArg = modelArg?.trim()?.takeIf { it.isNotEmpty() }
         val sidecarBody = buildJsonObject {
             put("sidecarId", automationId)
             put("action", SidecarManageAction.UPDATE.wireValue)
@@ -14014,6 +14016,9 @@ public class AntigravityKmpRpcClient(
                             add(JsonPrimitive(resolvedCron))
                             add(JsonPrimitive("agentapi"))
                             add(JsonPrimitive("new-conversation"))
+                            if (normalizedModelArg != null) {
+                                add(JsonPrimitive("--model=$normalizedModelArg"))
+                            }
                             add(JsonPrimitive("--"))
                             add(JsonPrimitive(prompt.trim()))
                         },
