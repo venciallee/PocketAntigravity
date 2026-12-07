@@ -1814,10 +1814,10 @@ public object DirectOnePlatformCodec {
                     val entryBytes = r.readLengthDelimited() ?: continue
                     decodeTurnDiffMapEntry(entryBytes)?.let { entries.add(it) }
                 }
-                field == 2 && wire == 0 -> totalAdditions = (r.readVarint() ?: 0L).toInt()
-                field == 3 && wire == 0 -> totalDeletions = (r.readVarint() ?: 0L).toInt()
-                field == 5 && wire == 0 -> turnStartIndex = (r.readVarint() ?: 0L).toInt()
-                field == 6 && wire == 0 -> turnEndIndexExclusive = (r.readVarint() ?: 0L).toInt()
+                field == 2 && wire == 0 -> totalAdditions = r.readVarint()?.toInt() ?: 0
+                field == 3 && wire == 0 -> totalDeletions = r.readVarint()?.toInt() ?: 0
+                field == 5 && wire == 0 -> turnStartIndex = r.readVarint()?.toInt() ?: 0
+                field == 6 && wire == 0 -> turnEndIndexExclusive = r.readVarint()?.toInt() ?: 0
                 else -> r.skipField(wire)
             }
         }
@@ -1853,11 +1853,11 @@ public object DirectOnePlatformCodec {
             while (vr.hasRemaining) {
                 val (vField, vWire) = vr.readTag() ?: break
                 when {
-                    vField == 1 && vWire == 0 -> additions = (vr.readVarint() ?: 0L).toInt()
-                    vField == 2 && vWire == 0 -> deletions = (vr.readVarint() ?: 0L).toInt()
+                    vField == 1 && vWire == 0 -> additions = vr.readVarint()?.toInt() ?: 0
+                    vField == 2 && vWire == 0 -> deletions = vr.readVarint()?.toInt() ?: 0
                     vField == 3 && vWire == 2 -> originalContents = vr.readString() ?: ""
                     vField == 4 && vWire == 2 -> modifiedContents = vr.readString() ?: ""
-                    vField == 5 && vWire == 0 -> isArtifactFile = (vr.readVarint() ?: 0L) != 0L
+                    vField == 5 && vWire == 0 -> isArtifactFile = (vr.readVarint() ?: 0UL) != 0UL
                     else -> vr.skipField(vWire)
                 }
             }

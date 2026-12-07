@@ -11752,7 +11752,7 @@ public class AntigravityKmpRpcClient(
                         continue
                     }
                     is DirectOnePlatformUnaryResult.Unavailable -> {
-                        lastErrorDetail = directRes.detail
+                        lastErrorDetail = directRes.reason
                         break
                     }
                 }
