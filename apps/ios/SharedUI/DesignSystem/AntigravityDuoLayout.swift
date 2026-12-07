@@ -143,6 +143,7 @@ private struct AntigravityDuoIOS27LayoutProfileProviderModifier: ViewModifier {
     let horizontalSizeClass: UserInterfaceSizeClass?
     let verticalSizeClass: UserInterfaceSizeClass?
     @Environment(\.toolbarVerticalEdge) private var systemToolbarVerticalEdge
+    @State private var isHingePartiallyOpen: Bool = false
 
     private var resolvedVerticalBarEdge: AntigravityVerticalBarEdge {
         guard let edge = systemToolbarVerticalEdge else { return .none }
@@ -155,14 +156,22 @@ private struct AntigravityDuoIOS27LayoutProfileProviderModifier: ViewModifier {
     }
 
     func body(content: Content) -> some View {
-        content.environment(
-            \.antigravityDuoLayoutProfile,
-            AntigravityDuoLayoutProfile(
-                horizontalSizeClass: horizontalSizeClass,
-                verticalSizeClass: verticalSizeClass,
-                verticalBarEdge: resolvedVerticalBarEdge
+        content
+            .environment(
+                \.antigravityDuoLayoutProfile,
+                AntigravityDuoLayoutProfile(
+                    horizontalSizeClass: horizontalSizeClass,
+                    verticalSizeClass: verticalSizeClass,
+                    verticalBarEdge: resolvedVerticalBarEdge,
+                    hasActiveFoldDivision: isHingePartiallyOpen && horizontalSizeClass == .regular
+                )
             )
-        )
+            .onHingeChange { _, newContext in
+                let partiallyOpen = (newContext.hinge?.status == .partiallyOpen)
+                if isHingePartiallyOpen != partiallyOpen {
+                    isHingePartiallyOpen = partiallyOpen
+                }
+            }
     }
 }
 #endif
@@ -364,13 +373,15 @@ public struct AntigravityDuoNavigationBarVisibilityModifier: ViewModifier {
     }
 }
 
-/// Half-folded `.overlay` layout container for iPhone Duo (iOS 27.1+).
+/// Half-folded layout container for chat transcript + bottom-docked composer/approval bar.
 ///
-/// When compiled with the iOS 27 SDK (`ANTIGRAVITY_IOS27_SDK`) on iOS 27.1+, wraps `primary`
-/// (e.g. scrolling chat transcript) and `overlay` (e.g. bottom-docked approval card or composer)
-/// inside SwiftUI's `ArrangementView` with `.overlay` style so the hinge never splits interactive
-/// controls. On iOS 18–26 and flat screens, renders a zero-overhead `VStack(spacing: 0)`.
+/// On all flat displays (standard iPhone, iPhone Duo outer display, and fully open inner display),
+/// renders a standard `VStack(spacing: 0)` so the bottom-docked composer never overlaps the message
+/// list. Only when iPhone Duo is actively half-folded (`duoLayout.isPartiallyFolded == true`) does
+/// it hand off to SwiftUI's `ArrangementView(.split)` so the hinge cleanly separates transcript and
+/// interactive controls.
 public struct AntigravityDuoFoldedOverlayContainer<Primary: View, Overlay: View>: View {
+    @Environment(\.antigravityDuoLayoutProfile) private var duoLayout
     private let primary: () -> Primary
     private let overlay: () -> Overlay
 
@@ -384,13 +395,13 @@ public struct AntigravityDuoFoldedOverlayContainer<Primary: View, Overlay: View>
 
     public var body: some View {
         #if ANTIGRAVITY_IOS27_SDK && os(iOS)
-        if #available(iOS 27.1, *) {
+        if duoLayout.isPartiallyFolded, #available(iOS 27.1, *) {
             ArrangementView {
                 primary()
             } secondary: {
                 overlay()
             }
-            .arrangementViewStyle(.overlay)
+            .arrangementViewStyle(.split)
         } else {
             VStack(spacing: 0) {
                 primary()
@@ -409,9 +420,12 @@ public struct AntigravityDuoFoldedOverlayContainer<Primary: View, Overlay: View>
 /// Half-folded `.split` layout container for iPhone Duo (iOS 27.1+).
 ///
 /// Places `primary` (read-only context, prompt, or code diff) on the upper side of the folding
-/// hinge and `secondary` (interactive response / comment controls) on the lower side when the
-/// device is partially folded. Falls back to `VStack(spacing: 0)` on iOS 18–26 and flat screens.
+/// hinge and `secondary` (interactive response / comment controls) on the lower side **only**
+/// when the device is actively partially folded (`duoLayout.isPartiallyFolded`). On all flat
+/// displays (standard iPhone, outer display, fully open inner display), renders `VStack(spacing: 0)`
+/// so tall cards are never clipped into a 50/50 split.
 public struct AntigravityDuoFoldedSplitContainer<Primary: View, Secondary: View>: View {
+    @Environment(\.antigravityDuoLayoutProfile) private var duoLayout
     private let primary: () -> Primary
     private let secondary: () -> Secondary
 
@@ -425,7 +439,7 @@ public struct AntigravityDuoFoldedSplitContainer<Primary: View, Secondary: View>
 
     public var body: some View {
         #if ANTIGRAVITY_IOS27_SDK && os(iOS)
-        if #available(iOS 27.1, *) {
+        if duoLayout.isPartiallyFolded, #available(iOS 27.1, *) {
             ArrangementView {
                 primary()
             } secondary: {

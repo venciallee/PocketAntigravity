@@ -86,15 +86,22 @@ jobs:
           chmod +x ./gradlew
           ./gradlew :shared:umbrella:assembleAntigravitySharedDebugXCFramework --no-daemon 2>&1 | tee verification/output/duo-simulator/kmp-xcframework.log
 
-      - name: Install XcodeGen & Pillow
+      - name: Install XcodeGen, Pillow & iPhone Duo Hinge CLI
         run: |
           set -euo pipefail
           if ! command -v xcodegen >/dev/null 2>&1; then
             brew install xcodegen
           fi
           python3 -m pip install --break-system-packages --quiet pillow || pip3 install --quiet pillow
+          if ! command -v hinge >/dev/null 2>&1; then
+            brew install artemnovichkov/tap/hinge || {
+              git clone --depth 1 https://github.com/artemnovichkov/hinge.git /tmp/hinge-cli
+              sudo ln -sf /tmp/hinge-cli/bin/hinge /usr/local/bin/hinge
+            }
+          fi
+          hinge --help | head -n 5 || true
 
-      - name: Build & Capture Real iPhone Duo Simulator Screenshots (with ANTIGRAVITY_IOS27_SDK)
+      - name: Build & Capture Real iPhone Duo Simulator Screenshots (Outer, Unfolded Inner & Half-Folded)
         env:
           DUO_SCREENS_CSV: ${{ inputs.screens_csv || 'UE01_AGENTS_HOME,UE07_CHAT_AND_COMPOSER,UE10_STRUCTURED_QUESTION,UE12_TURN_DIFF_REVIEW,UE06B_AUTOMATION_DETAIL,UE14_RULES_AND_SKILLS,settings' }}
         run: |
@@ -105,10 +112,13 @@ jobs:
           python3 - <<'PY'
           import json
           import os
+          import re
+          import shutil
           import subprocess
           import sys
           import time
           from pathlib import Path
+          from PIL import Image, ImageDraw, ImageStat
 
           out_dir = Path("verification/output/duo-simulator")
           out_dir.mkdir(parents=True, exist_ok=True)
@@ -120,7 +130,6 @@ jobs:
               raw_devices = json.loads(
                   subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"], text=True)
               )["devices"]
-              # 1. Prefer an existing available iPhone Duo simulator
               for runtime in sorted(raw_devices.keys(), reverse=True):
                   if "iOS" not in runtime:
                       continue
@@ -128,7 +137,6 @@ jobs:
                       if dev.get("isAvailable") and "duo" in dev.get("name", "").lower():
                           return dev["udid"], dev["name"], runtime
 
-              # 2. Try creating an iPhone Duo simulator from available devicetypes + runtimes
               raw_types = json.loads(
                   subprocess.check_output(["xcrun", "simctl", "list", "devicetypes", "-j"], text=True)
               )["devicetypes"]
@@ -198,9 +206,6 @@ jobs:
           app_path = next((derived / "Build" / "Products" / "Debug-iphonesimulator").glob("PocketAGY.app"))
           subprocess.run(["xcrun", "simctl", "install", udid, str(app_path)], check=True)
 
-          import re
-          from PIL import Image, ImageDraw, ImageStat
-
           def discover_displays(sim_udid):
               probe_path = out_dir / "_display_probe.png"
               probe = subprocess.run(
@@ -233,10 +238,27 @@ jobs:
               stat = ImageStat.Stat(Image.open(path).convert("RGB"))
               return max(stat.stddev) > 1.5
 
+          hinge_bin = shutil.which("hinge")
           displays = discover_displays(udid)
           captured = []
+          posture_log = []
 
-          def capture_screen(screen_id: str, appearance: str):
+          def set_posture(posture_name: str, angle_arg: str) -> bool:
+              if not hinge_bin:
+                  print(f"  [HINGE] binary unavailable, skipping posture {posture_name}", flush=True)
+                  return False
+              cmd = [hinge_bin, "-d", udid, angle_arg]
+              res = subprocess.run(cmd, capture_output=True, text=True)
+              print(f"  [HINGE] {posture_name} ({angle_arg}) rc={res.returncode} out={res.stdout.strip()} err={res.stderr.strip()}", flush=True)
+              if res.returncode != 0:
+                  return False
+              time.sleep(2.5)
+              p = subprocess.run([hinge_bin, "-d", udid, "posture"], capture_output=True, text=True)
+              posture_log.append({"posture": posture_name, "angle": angle_arg, "info": p.stdout.strip()})
+              print(f"  [HINGE] posture now: {p.stdout.strip()}", flush=True)
+              return True
+
+          def capture_screen(screen_id: str, appearance: str, posture_tag: str):
               subprocess.run(["xcrun", "simctl", "terminate", udid, bundle_id], check=False)
               subprocess.run(
                   ["xcrun", "simctl", "launch", udid, bundle_id, "--ui-verify", screen_id, "--ui-appearance", appearance],
@@ -246,42 +268,51 @@ jobs:
               suffix = "" if appearance == "dark" else f"_{appearance.upper()}"
               screen_hits = 0
               for disp_id, disp_tag in displays:
-                  shot_path = out_dir / f"DUO_{screen_id}{suffix}_{disp_tag}.png"
+                  shot_path = out_dir / f"DUO_{posture_tag}_{screen_id}{suffix}_{disp_tag}.png"
                   cmd = ["xcrun", "simctl", "io", udid, "screenshot"]
                   if disp_id is not None:
                       cmd.append(f"--display={disp_id}")
                   cmd.append(str(shot_path))
                   res = subprocess.run(cmd, capture_output=True, text=True)
                   if res.returncode == 0 and is_non_blank_png(shot_path):
-                      label = f"{screen_id}{suffix} [{disp_tag}]"
+                      label = f"[{posture_tag}] {screen_id}{suffix} ({disp_tag})"
                       captured.append((label, shot_path))
                       screen_hits += 1
                       print(f"  [CAPTURED] {label} -> {shot_path}", flush=True)
                   else:
                       shot_path.unlink(missing_ok=True)
-                      print(
-                          f"  [SKIPPED] {screen_id}{suffix} [{disp_tag}] rc={res.returncode} {res.stderr.strip()}",
-                          flush=True,
-                      )
               if screen_hits == 0:
-                  raise RuntimeError(f"No non-blank display screenshot captured for {screen_id} ({appearance})")
+                  raise RuntimeError(f"No non-blank display screenshot captured for {posture_tag}/{screen_id} ({appearance})")
 
+          # 1. Closed / Outer Display (0 deg, 1398x2034)
+          print("=== Phase 1: Outer Display (Closed 0 deg) ===", flush=True)
+          set_posture("OUTER", "close")
           for screen_id in screens:
-              capture_screen(screen_id, "dark")
+              capture_screen(screen_id, "dark", "OUTER")
+          capture_screen("UE07_CHAT_AND_COMPOSER", "light", "OUTER")
 
-          # Also capture Light mode for Chat & Home
-          for screen_id in ("UE01_AGENTS_HOME", "UE07_CHAT_AND_COMPOSER"):
-              capture_screen(screen_id, "light")
+          # 2. Fully Open / Unfolded Inner Display (180 deg, 2007x2853, Regular x Regular)
+          print("=== Phase 2: Unfolded Inner Display (Open 180 deg) ===", flush=True)
+          if set_posture("INNER_OPEN", "open"):
+              for screen_id in ("UE01_AGENTS_HOME", "UE07_CHAT_AND_COMPOSER", "UE12_TURN_DIFF_REVIEW", "UE10_STRUCTURED_QUESTION", "settings"):
+                  capture_screen(screen_id, "dark", "INNER_OPEN")
+              capture_screen("UE01_AGENTS_HOME", "light", "INNER_OPEN")
+
+          # 3. Half-Folded Pose (~125 deg, Inner Display divided by hinge)
+          print("=== Phase 3: Half-Folded Inner Display (125 deg) ===", flush=True)
+          if set_posture("HALF_FOLDED", "125"):
+              for screen_id in ("UE07_CHAT_AND_COMPOSER", "UE10_STRUCTURED_QUESTION"):
+                  capture_screen(screen_id, "dark", "HALF_FOLDED")
 
           # Build composite contact sheet
           cols = 3
           rows = (len(captured) + cols - 1) // cols
-          thumb_w, thumb_h = 420, 720
+          thumb_w, thumb_h = 460, 720
           pad_x, pad_y, header_h = 28, 64, 96
           board = Image.new("RGB", (pad_x + cols * (thumb_w + pad_x), header_h + pad_y + rows * (thumb_h + pad_y)), (11, 12, 16))
           draw = ImageDraw.Draw(board)
           draw.text((pad_x, 24), f"PocketAGY — Real iPhone Duo Simulator E2E ({sim_name} · {sim_runtime})", fill=(245, 247, 250))
-          draw.text((pad_x, 54), "Built with Xcode 27 + ANTIGRAVITY_IOS27_SDK", fill=(142, 180, 255))
+          draw.text((pad_x, 54), "Outer (0°) + Unfolded Inner (180°) + Half-Folded (125°) · Xcode 27 + ANTIGRAVITY_IOS27_SDK", fill=(142, 180, 255))
           for idx, (label, path) in enumerate(captured):
               if not path.is_file():
                   continue
@@ -303,6 +334,7 @@ jobs:
                       "simulatorRuntime": sim_runtime,
                       "simulatorUDID": udid,
                       "displays": [{"id": d, "tag": t} for d, t in displays],
+                      "postures": posture_log,
                       "captured": [label for label, _ in captured],
                   },
                   indent=2,

@@ -1248,6 +1248,20 @@ public struct AntigravityRootContainerView: View {
 
     @ViewBuilder
     private func isolatedESDDSceneView(for verifyCase: ESDDVerifySceneCase) -> some View {
+        AntigravityDuoVerifySceneHost(
+            verifyCase: verifyCase,
+            store: store,
+            sidebarBuilder: {
+                sidebarPanelView(isDocked: true)
+            },
+            rawSceneBuilder: {
+                rawIsolatedESDDSceneView(for: verifyCase)
+            }
+        )
+    }
+
+    @ViewBuilder
+    private func rawIsolatedESDDSceneView(for verifyCase: ESDDVerifySceneCase) -> some View {
         switch verifyCase {
         case .agentsHome:
             AgentsHomeViewController(store: store)
@@ -1308,6 +1322,93 @@ public struct AntigravityRootContainerView: View {
                 .onAppear {
                     LiveActivityCoordinator.shared.startShowcaseDemoActivity()
                 }
+        }
+    }
+}
+
+/// Hosts isolated `--ui-verify` scenes inside the real iPhone Duo adaptive container when running
+/// on iPhone Duo (unfolded Regular workbench `NavigationSplitView` + trailing `.inspector`, or
+/// outer/vertical-bar `NavigationStack` so `.toolbar` items render in the iOS 27 side bar), while
+/// remaining a zero-overhead pass-through on standard compact iPhones.
+private struct AntigravityDuoVerifySceneHost<Sidebar: View, RawScene: View>: View {
+    let verifyCase: ESDDVerifySceneCase
+    @Bindable var store: AntigravitySessionStore
+    @ViewBuilder let sidebarBuilder: () -> Sidebar
+    @ViewBuilder let rawSceneBuilder: () -> RawScene
+
+    @Environment(\.antigravityDuoLayoutProfile) private var duoLayout
+    @State private var splitVisibility: NavigationSplitViewVisibility = .all
+
+    private var needsVerticalBarNavigationHost: Bool {
+        switch verifyCase {
+        case .chatAndComposer, .automationDetail, .rulesAndSkills, .settings:
+            return true
+        default:
+            return false
+        }
+    }
+
+    var body: some View {
+        if duoLayout.isExpandedWorkbench {
+            switch verifyCase {
+            case .agentsHome:
+                NavigationSplitView(columnVisibility: $splitVisibility) {
+                    sidebarBuilder()
+                        .navigationSplitViewColumnWidth(min: 220, ideal: 248, max: 276)
+                        .toolbar(.hidden, for: .navigationBar)
+                } detail: {
+                    NavigationStack {
+                        AgentsHomeViewController(store: store)
+                            .antigravityDuoNavigationBarVisibility()
+                    }
+                }
+                .navigationSplitViewStyle(.balanced)
+            case .chatAndComposer:
+                NavigationSplitView(columnVisibility: $splitVisibility) {
+                    sidebarBuilder()
+                        .navigationSplitViewColumnWidth(min: 220, ideal: 248, max: 276)
+                        .toolbar(.hidden, for: .navigationBar)
+                } detail: {
+                    NavigationStack {
+                        CascadeChatViewController(store: store)
+                            .antigravityDuoNavigationBarVisibility()
+                    }
+                }
+                .navigationSplitViewStyle(.balanced)
+            case .turnDiffReview:
+                NavigationSplitView(columnVisibility: $splitVisibility) {
+                    sidebarBuilder()
+                        .navigationSplitViewColumnWidth(min: 220, ideal: 248, max: 276)
+                        .toolbar(.hidden, for: .navigationBar)
+                } detail: {
+                    NavigationStack {
+                        CascadeChatViewController(store: store)
+                            .antigravityDuoNavigationBarVisibility()
+                    }
+                    .inspector(isPresented: .constant(true)) {
+                        TurnDiffReviewViewController(store: store)
+                            .inspectorColumnWidth(min: 260, ideal: 300, max: 340)
+                            .background(AntigravityTheme.canvasObsidian.ignoresSafeArea())
+                    }
+                }
+                .navigationSplitViewStyle(.balanced)
+            default:
+                if duoLayout.usesVerticalSystemBar && needsVerticalBarNavigationHost {
+                    NavigationStack {
+                        rawSceneBuilder()
+                            .antigravityDuoNavigationBarVisibility()
+                    }
+                } else {
+                    rawSceneBuilder()
+                }
+            }
+        } else if duoLayout.usesVerticalSystemBar && needsVerticalBarNavigationHost {
+            NavigationStack {
+                rawSceneBuilder()
+                    .antigravityDuoNavigationBarVisibility()
+            }
+        } else {
+            rawSceneBuilder()
         }
     }
 }
