@@ -83,15 +83,6 @@ public struct DisplayOptionsSheetView: View {
         }
     }
 
-    private func localizedDensity(_ raw: String) -> String {
-        if raw.hasPrefix("Comfortable") {
-            return lang.t("Comfortable · Previews", "舒适 · 显示预览")
-        }
-        if raw.hasPrefix("Compact") {
-            return lang.t("Compact · Titles only", "紧凑 · 仅标题")
-        }
-        return raw
-    }
 
     private func setSortPopoverPresented(_ presented: Bool) {
         if store.isVerificationMode {
@@ -432,36 +423,6 @@ public struct DisplayOptionsSheetView: View {
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("row-filter-scope")
-
-            Divider()
-                .overlay(AntigravityTheme.subtleDivider)
-
-            Button {
-                let nextDensity = store.displayOptions.densityLabel.hasPrefix("Comfortable")
-                    ? "Compact · Titles only"
-                    : "Comfortable · Previews"
-                store.updateDisplayOptions { $0.densityLabel = nextDensity }
-            } label: {
-                HStack {
-                    Text(lang.t("Display", "视图密度"))
-                        .font(.system(size: 16, weight: .regular))
-                        .foregroundStyle(AntigravityTheme.textPrimary)
-                    Spacer()
-                    HStack(spacing: 6) {
-                        Text(localizedDensity(store.displayOptions.densityLabel))
-                            .font(.system(size: 15.5, weight: .regular))
-                            .foregroundStyle(AntigravityTheme.textSecondary)
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(AntigravityTheme.textMuted)
-                    }
-                }
-                .padding(.horizontal, 16)
-                .frame(minHeight: 48)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("row-display-density")
         }
         .antigravityGlassSheetCard(cornerRadius: 18)
     }
