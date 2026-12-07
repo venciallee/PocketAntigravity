@@ -60,6 +60,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -593,6 +594,12 @@ fun SideQuestionSheet(
 
             val sideScrollState = rememberScrollState()
             val isSideContentOccludedBelow by rememberIsScrollStateContentOccludedBelow(sideScrollState)
+            LaunchedEffect(thread.messages.size) {
+                if (thread.messages.isNotEmpty()) {
+                    withFrameNanos { }
+                    sideScrollState.animateScrollTo(sideScrollState.maxValue)
+                }
+            }
 
             Box(modifier = Modifier.weight(1f)) {
                 Column(

@@ -2052,6 +2052,61 @@ public class CascadeChatDomainStore(
         onCascadeIdAllocated: ((oldId: String, newId: String) -> Unit)? = null,
         onInFlightSendReadyForStream: ((String) -> Unit)? = null,
         clientMessageId: String? = null,
+    ): SendMessageOutcome = sendMessageWithDeferredClient(
+        client = client,
+        cascadeId = cascadeId,
+        message = message,
+        workspaceUri = workspaceUri,
+        attachments = attachments,
+        modelId = modelId,
+        effort = effort,
+        mode = mode,
+        agentPersona = agentPersona,
+        isCloud = isCloud,
+        cloudProjectId = cloudProjectId,
+        localProjectId = localProjectId,
+        permissionPreset = permissionPreset,
+        instanceUuidOverride = instanceUuidOverride,
+        isDeviceNetworkReachable = isDeviceNetworkReachable,
+        isOptimisticDraft = isOptimisticDraft,
+        isVerificationMode = isVerificationMode,
+        isModelAlias = isModelAlias,
+        knownStepCount = knownStepCount,
+        deliveryStrategy = deliveryStrategy,
+        preserveDraftInput = preserveDraftInput,
+        onCascadeIdAllocated = onCascadeIdAllocated,
+        onInFlightSendReadyForStream = onInFlightSendReadyForStream,
+        clientMessageId = clientMessageId,
+    )
+
+    @Throws(Throwable::class)
+    internal suspend fun sendMessageWithDeferredClient(
+        client: AntigravityKmpRpcClient?,
+        cascadeId: String,
+        message: String,
+        workspaceUri: String = "",
+        attachments: List<ComposerAttachmentChip> = emptyList(),
+        modelId: String = "MODEL_PLACEHOLDER_M37",
+        effort: ThinkingEffortLevel = ThinkingEffortLevel.HIGH,
+        mode: CascadeExecutionMode = CascadeExecutionMode.PLANNING,
+        agentPersona: String = "Default",
+        isCloud: Boolean = false,
+        cloudProjectId: String? = null,
+        localProjectId: String? = null,
+        permissionPreset: AgentPermissionPreset? = null,
+        instanceUuidOverride: String? = null,
+        isDeviceNetworkReachable: Boolean = true,
+        isOptimisticDraft: Boolean = false,
+        isVerificationMode: Boolean = this.isVerificationMode,
+        isModelAlias: Boolean = false,
+        knownStepCount: Int = 0,
+        deliveryStrategy: MessageDeliveryStrategy = MessageDeliveryStrategy.UNSPECIFIED,
+        preserveDraftInput: Boolean = false,
+        onCascadeIdAllocated: ((oldId: String, newId: String) -> Unit)? = null,
+        onInFlightSendReadyForStream: ((String) -> Unit)? = null,
+        clientMessageId: String? = null,
+        resolveClient: (suspend () -> AntigravityKmpRpcClient?)? = null,
+        isDeviceNetworkReachableProvider: (() -> Boolean)? = null,
     ): SendMessageOutcome {
         val trimmed = message.trim()
         if (trimmed.isEmpty() && attachments.isEmpty()) {
@@ -2090,7 +2145,7 @@ public class CascadeChatDomainStore(
             baselineMaxStepIndex + 1,
             (existingSteps.maxOfOrNull { it.stepIndex } ?: -1) + 1,
         )
-        val isOfflineVerification = client == null && isVerificationMode
+        val isOfflineVerification = client == null && resolveClient == null && isVerificationMode
         val nowMs = currentTimeMillis()
         val optimisticMedia = attachments.mapIndexedNotNull { idx, chip ->
             StepMediaAttachment.fromComposerChip(chip, idx)
@@ -2107,7 +2162,7 @@ public class CascadeChatDomainStore(
             userInput = effectiveMessage,
             attachedMentions = attachments.map { it.label },
             attachedMedia = optimisticMedia,
-            isQueuedInOutbox = !isOfflineVerification && (!isDeviceNetworkReachable || client == null),
+            isQueuedInOutbox = !isOfflineVerification && (!isDeviceNetworkReachable || (client == null && resolveClient == null)),
             deliveryStrategy = deliveryStrategy,
             recordedExecutionMode = mode,
             recordedModelId = modelId,
@@ -2175,7 +2230,9 @@ public class CascadeChatDomainStore(
                 return@withContext SendMessageOutcome(targetCascadeId, dispatchedLive = false, queuedInOutbox = false)
             }
 
-            val attemptingOnlineNow = client != null && isDeviceNetworkReachable
+            val resolvedClient = client ?: resolveClient?.invoke()
+            val effectiveNetworkReachable = isDeviceNetworkReachableProvider?.invoke() ?: isDeviceNetworkReachable
+            val attemptingOnlineNow = resolvedClient != null && effectiveNetworkReachable
             var currentOutboxEntry = DurableOutboxEntry(
                 id = "outbox-${currentTimeMillis()}-${Random.nextInt(1000, 9999)}",
                 cascadeId = targetCascadeId,
@@ -2204,10 +2261,17 @@ public class CascadeChatDomainStore(
                 baselineMaxStepIndex = baselineMaxStepIndex,
                 wasDispatchedOnline = attemptingOnlineNow,
             )
-            if (client == null || !isDeviceNetworkReachable) {
-                val offlineReason = if (!isDeviceNetworkReachable) "No internet connection" else "Host is offline"
+            if (resolvedClient == null || !effectiveNetworkReachable) {
+                val offlineReason = if (!effectiveNetworkReachable) "No internet connection" else "Host is offline"
                 currentOutboxEntry = currentOutboxEntry.copy(lastErrorMessage = offlineReason)
-                if (!hasMissingHistoricalPrefix) {
+                if (!optimisticStep.isQueuedInOutbox) {
+                    markStepQueued(
+                        cascadeId = targetCascadeId,
+                        stepIndex = nextStepIndex,
+                        queued = true,
+                        persistToDisk = !hasMissingHistoricalPrefix,
+                    )
+                } else if (!hasMissingHistoricalPrefix) {
                     projectionStorage.saveSteps(targetCascadeId, updatedSteps)
                 }
                 projectionStorage.enqueueOutbox(currentOutboxEntry)
@@ -2228,7 +2292,7 @@ public class CascadeChatDomainStore(
                     dispatchedLive = false,
                     queuedInOutbox = true,
                     errorMessage = offlineReason,
-                    hostOfflineDetected = isDeviceNetworkReachable && client == null,
+                    hostOfflineDetected = effectiveNetworkReachable && resolvedClient == null,
                 )
             }
 
@@ -2253,7 +2317,7 @@ public class CascadeChatDomainStore(
             if (targetCascadeId.isEmpty() || isOptimisticDraft) {
                 didCallStartCascade = true
                 val atomicCreatedId = if (isCloud) {
-                    client.tryStartAndSendDirectCloudCascade(
+                    resolvedClient.tryStartAndSendDirectCloudCascade(
                         workspaceUri = workspaceUri,
                         message = effectiveMessage,
                         attachments = attachments,
@@ -2269,7 +2333,7 @@ public class CascadeChatDomainStore(
                     directCloudAtomicSent = true
                     atomicCreatedId
                 } else {
-                    client.startCascade(
+                    resolvedClient.startCascade(
                         workspaceUri = workspaceUri,
                         initialPrompt = "",
                         modelId = modelId,
@@ -2310,7 +2374,7 @@ public class CascadeChatDomainStore(
                     null
                 }
                 try {
-                    client.sendUserCascadeMessage(
+                    resolvedClient.sendUserCascadeMessage(
                         cascadeId = cid,
                         message = effectiveMessage,
                         attachments = attachments,
@@ -2348,7 +2412,7 @@ public class CascadeChatDomainStore(
                         // failure): allocate a fresh server cascade transparently and deliver the user's message.
                         didCallStartCascade = true
                         val atomicFreshId = if (isCloud) {
-                            client.tryStartAndSendDirectCloudCascade(
+                            resolvedClient.tryStartAndSendDirectCloudCascade(
                                 workspaceUri = workspaceUri,
                                 message = effectiveMessage,
                                 attachments = attachments,
@@ -2364,7 +2428,7 @@ public class CascadeChatDomainStore(
                             directCloudAtomicSent = true
                             atomicFreshId
                         } else {
-                            client.startCascade(
+                            resolvedClient.startCascade(
                                 workspaceUri = workspaceUri,
                                 initialPrompt = "",
                                 modelId = modelId,
@@ -2447,10 +2511,10 @@ public class CascadeChatDomainStore(
                 return@coroutineScope SendMessageOutcome(targetCascadeId, dispatchedLive = true, queuedInOutbox = false)
             }
             val isInstanceUnregistered = ProtocolCompatibilityEngine.isInstanceNotRegisteredError(e)
-            val isOffline = if (isCloud && isDeviceNetworkReachable) {
+            val isOffline = if (isCloud && effectiveNetworkReachable) {
                 false
             } else {
-                shouldQueueSendFailureInOutbox(e, isDeviceNetworkReachable = isDeviceNetworkReachable)
+                shouldQueueSendFailureInOutbox(e, isDeviceNetworkReachable = effectiveNetworkReachable)
             }
             val formattedError = ProtocolCompatibilityEngine.formatUserFacingSendError(e)
             if (isOffline) {

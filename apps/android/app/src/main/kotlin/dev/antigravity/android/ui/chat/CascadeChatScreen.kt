@@ -257,12 +257,26 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+
+private data class ChatTimelineScrollCounts(
+    val renderedRowCount: Int,
+    val hiddenPrefixCount: Int,
+    val subagentWaitingItemCount: Int,
+    val hasWorkingFooter: Boolean,
+) {
+    val expectedLastIndex: Int
+        get() = (renderedRowCount - 1) +
+            (if (hiddenPrefixCount > 0) 1 else 0) +
+            subagentWaitingItemCount +
+            (if (hasWorkingFooter) 1 else 0)
+}
 
 /**
  * Pure policy governing pull-to-refresh eligibility on the conversation screen.
@@ -817,6 +831,7 @@ fun CascadeChatScreen(
     }
 
     fun steerOrSendQueued(queued: dev.antigravity.shared.model.QueuedMessageItem) {
+        isAutoScrollPinnedToBottom = true
         effectiveSendScope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
                 coordinator.steerQueuedMessage(
@@ -838,6 +853,7 @@ fun CascadeChatScreen(
                 // Surfaced via chatStore.stepLoadErrorText
             }
         }
+        userSendScrollNonce += 1
     }
 
     // Automatically flush the next queued follow-up once the active turn finishes and target host is online,
@@ -1008,6 +1024,8 @@ fun CascadeChatScreen(
                 localDraftText = ""
                 coordinator.chatStore.setDraftInputText("")
                 coordinator.workspaceStore.clearComposerChips()
+                isAutoScrollPinnedToBottom = true
+                userSendScrollNonce += 1
                 return
             }
             if (shouldSteerMidTurn) {
@@ -2675,20 +2693,31 @@ fun CascadeChatScreen(
                 val isUserDragging by listState.interactionSource.collectIsDraggedAsState()
                 var programmaticScrollDepth by remember(activeCascadeId, listState) { mutableIntStateOf(0) }
                 var scrollToBottomJob by remember(activeCascadeId, listState) { mutableStateOf<Job?>(null) }
+                var autoSnapJob by remember(activeCascadeId, listState) { mutableStateOf<Job?>(null) }
+                var activeSnapInterruptsScroll by remember(activeCascadeId, listState) { mutableStateOf(false) }
                 var lastScrollToBottomTapMs by remember(activeCascadeId, listState) { mutableStateOf(0L) }
                 DisposableEffect(activeCascadeId) {
                     onDispose {
                         coordinator.chatStore.flushPendingDraftPersistence()
                     }
                 }
-                LaunchedEffect(isUserDragging) {
-                    if (isUserDragging) {
+                DisposableEffect(activeCascadeId, listState) {
+                    onDispose {
+                        autoSnapJob?.cancel()
+                        autoSnapJob = null
+                        activeSnapInterruptsScroll = false
                         scrollToBottomJob?.cancel()
                         scrollToBottomJob = null
                     }
                 }
-                val occlusionThresholdPx = with(LocalDensity.current) {
-                    AntigravityScrollOcclusionMetrics.DefaultOcclusionThreshold.roundToPx()
+                LaunchedEffect(isUserDragging) {
+                    if (isUserDragging) {
+                        scrollToBottomJob?.cancel()
+                        scrollToBottomJob = null
+                        autoSnapJob?.cancel()
+                        autoSnapJob = null
+                        activeSnapInterruptsScroll = false
+                    }
                 }
                 val lastActiveStep = chatState.activeSteps.lastOrNull()
                 val trailingDisplayItemId = displayItems.lastOrNull()?.id
@@ -2738,6 +2767,29 @@ fun CascadeChatScreen(
                         isTrailingItem = true,
                         isSessionStreaming = isCascadeStreaming,
                     ) == true
+                val inlineSubagentWaitings = remember(
+                    pendingSubagentWaitingSteps,
+                    pendingWaitingStep?.waitingInteractionKey,
+                    coordinator.isVerificationMode,
+                ) {
+                    if (pendingSubagentWaitingSteps.isEmpty()) {
+                        emptyList()
+                    } else {
+                        val dockedWaitingKey = if (!coordinator.isVerificationMode) {
+                            pendingWaitingStep?.waitingInteractionKey
+                        } else {
+                            null
+                        }
+                        pendingSubagentWaitingSteps.filter {
+                            it.waitingInteractionKey != dockedWaitingKey
+                        }
+                    }
+                }
+                val subagentWaitingItemCount = if (pendingSubagentWaitingSteps.isNotEmpty()) {
+                    1 + inlineSubagentWaitings.size
+                } else {
+                    0
+                }
                 val hasWorkingFooter = isCascadeStreaming && !coordinator.isVerificationMode && !lastItemShowsActiveProgress
                 val tailFollowSignature = remember(
                     chatState.activeSteps.size,
@@ -2753,6 +2805,7 @@ fun CascadeChatScreen(
                     renderedRows.lastOrNull()?.id,
                     renderedRows.size,
                     hiddenPrefixCount > 0,
+                    subagentWaitingItemCount,
                     hasWorkingFooter,
                     isCascadeStreaming,
                 ) {
@@ -2768,55 +2821,84 @@ fun CascadeChatScreen(
                     h = h * 31 + (renderedRows.lastOrNull()?.id?.hashCode() ?: 0)
                     h = h * 31 + renderedRows.size
                     h = h * 31 + if (hiddenPrefixCount > 0) 1 else 0
+                    h = h * 31 + subagentWaitingItemCount
                     h = h * 31 + if (hasWorkingFooter) 1 else 0
                     h = h * 31 + if (isCascadeStreaming) 1 else 0
                     h
                 }
 
                 val latestScrollCounts = androidx.compose.runtime.rememberUpdatedState(
-                    Triple(renderedRows.size, hiddenPrefixCount, hasWorkingFooter),
+                    ChatTimelineScrollCounts(
+                        renderedRowCount = renderedRows.size,
+                        hiddenPrefixCount = hiddenPrefixCount,
+                        subagentWaitingItemCount = subagentWaitingItemCount,
+                        hasWorkingFooter = hasWorkingFooter,
+                    ),
                 )
 
                 suspend fun snapListToBottom(
                     maxPasses: Int = 2,
                     requiredSettledFrames: Int = 1,
+                    interruptActiveScroll: Boolean = false,
                 ) {
+                    val effectiveInterrupt = interruptActiveScroll || activeSnapInterruptsScroll
+                    val previousSnap = autoSnapJob
+                    if (effectiveInterrupt) {
+                        scrollToBottomJob?.cancel()
+                        scrollToBottomJob = null
+                    }
                     programmaticScrollDepth += 1
+                    if (effectiveInterrupt) {
+                        activeSnapInterruptsScroll = true
+                    }
+                    var snapJob: Job? = null
                     try {
-                        var consecutiveSettledFrames = 0
-                        for (pass in 0 until maxPasses) {
-                            if (isUserDragging || listState.isScrollInProgress) break
-                            val (renderedCount, hiddenCount, workingFooter) = latestScrollCounts.value
-                            if (renderedCount <= 0) return
-                            val expectedLastIdx = (renderedCount - 1) +
-                                (if (hiddenCount > 0) 1 else 0) +
-                                (if (workingFooter) 1 else 0)
-                            val layoutLastIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
-                            val targetIdx = maxOf(expectedLastIdx, layoutLastIdx)
-                            listState.scrollToItem(targetIdx)
-                            val remainingPx = AntigravityScrollOcclusionMetrics.lazyListDistanceFromBottomPx(
-                                listState.layoutInfo,
-                            )
-                            if (remainingPx in 1 until Int.MAX_VALUE) {
-                                listState.scrollBy(remainingPx.toFloat())
-                            }
-                            if (pass + 1 < maxPasses) {
-                                withFrameNanos { }
-                                val settledRemainingPx = AntigravityScrollOcclusionMetrics.lazyListDistanceFromBottomPx(
+                        val launched = scope.launch {
+                            previousSnap?.cancelAndJoin()
+                            var consecutiveSettledFrames = 0
+                            for (pass in 0 until maxPasses) {
+                                if (isUserDragging) break
+                                if (!effectiveInterrupt && listState.isScrollInProgress) break
+                                val counts = latestScrollCounts.value
+                                if (counts.renderedRowCount <= 0) return@launch
+                                val expectedLastIdx = counts.expectedLastIndex
+                                val layoutLastIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+                                val targetIdx = maxOf(expectedLastIdx, layoutLastIdx)
+                                listState.scrollToItem(targetIdx)
+                                val remainingPx = AntigravityScrollOcclusionMetrics.lazyListDistanceFromBottomPx(
                                     listState.layoutInfo,
                                 )
-                                val viewportMeasured = listState.layoutInfo.viewportEndOffset > 0
-                                if (viewportMeasured && settledRemainingPx <= occlusionThresholdPx) {
-                                    consecutiveSettledFrames += 1
-                                    if (consecutiveSettledFrames >= requiredSettledFrames) {
-                                        break
+                                if (remainingPx in 1 until Int.MAX_VALUE) {
+                                    listState.scrollBy(remainingPx.toFloat())
+                                }
+                                if (pass + 1 < maxPasses) {
+                                    withFrameNanos { }
+                                    val updatedExpectedLastIdx = latestScrollCounts.value.expectedLastIndex
+                                    val settledRemainingPx = AntigravityScrollOcclusionMetrics.lazyListDistanceFromBottomPx(
+                                        listState.layoutInfo,
+                                    )
+                                    val viewportMeasured = listState.layoutInfo.viewportEndOffset > 0
+                                    val hasTargetItem = listState.layoutInfo.totalItemsCount > updatedExpectedLastIdx
+                                    if (viewportMeasured && hasTargetItem && settledRemainingPx <= 1) {
+                                        consecutiveSettledFrames += 1
+                                        if (consecutiveSettledFrames >= requiredSettledFrames) {
+                                            break
+                                        }
+                                    } else {
+                                        consecutiveSettledFrames = 0
                                     }
-                                } else {
-                                    consecutiveSettledFrames = 0
                                 }
                             }
                         }
+                        snapJob = launched
+                        autoSnapJob = launched
+                        launched.join()
                     } finally {
+                        if (snapJob != null && autoSnapJob === snapJob) {
+                            snapJob.cancel()
+                            autoSnapJob = null
+                            activeSnapInterruptsScroll = false
+                        }
                         programmaticScrollDepth = (programmaticScrollDepth - 1).coerceAtLeast(0)
                     }
                 }
@@ -2842,13 +2924,9 @@ fun CascadeChatScreen(
                 LaunchedEffect(activeCascadeId, userSendScrollNonce) {
                     if (userSendScrollNonce <= 0) return@LaunchedEffect
                     isAutoScrollPinnedToBottom = true
-                    withFrameNanos { }
-                    snapListToBottom(maxPasses = 4)
-                    if (!coordinator.isVerificationMode) {
-                        delay(32L)
-                        if (!isUserDragging && !listState.isScrollInProgress && isAutoScrollPinnedToBottom) {
-                            snapListToBottom(maxPasses = 2)
-                        }
+                    snapListToBottom(maxPasses = 4, interruptActiveScroll = true)
+                    if (!isUserDragging) {
+                        isAutoScrollPinnedToBottom = true
                     }
                     anchoredCascadeId = activeCascadeId
                 }
@@ -2862,12 +2940,10 @@ fun CascadeChatScreen(
                             previousViewportHeight = currentHeight
                             if (shrank &&
                                 !coordinator.isVerificationMode &&
-                                hasSettledInitialScroll &&
                                 isAutoScrollPinnedToBottom &&
                                 !isUserDragging &&
-                                !listState.isScrollInProgress &&
                                 !isLoadingOlderMessages &&
-                                renderedItems.isNotEmpty()
+                                latestScrollCounts.value.renderedRowCount > 0
                             ) {
                                 snapListToBottom(maxPasses = 3)
                             }
@@ -3319,14 +3395,6 @@ fun CascadeChatScreen(
                                 )
                             }
                         }
-                        val dockedWaitingKey = if (!coordinator.isVerificationMode) {
-                            pendingWaitingStep?.waitingInteractionKey
-                        } else {
-                            null
-                        }
-                        val inlineSubagentWaitings = pendingSubagentWaitingSteps.filter {
-                            it.waitingInteractionKey != dockedWaitingKey
-                        }
                         items(
                             items = inlineSubagentWaitings,
                             key = { "subagent-waiting-${it.waitingInteractionKey}" },
@@ -3372,6 +3440,9 @@ fun CascadeChatScreen(
                             return@AntigravityScrollToBottomOverlay
                         }
                         lastScrollToBottomTapMs = nowMs
+                        autoSnapJob?.cancel()
+                        autoSnapJob = null
+                        activeSnapInterruptsScroll = false
                         isAutoScrollPinnedToBottom = true
                         scrollToBottomJob?.cancel()
                         scrollToBottomJob = scope.launch {
