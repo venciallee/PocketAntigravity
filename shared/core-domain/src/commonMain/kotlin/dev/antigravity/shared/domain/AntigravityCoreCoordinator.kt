@@ -340,6 +340,7 @@ public class AntigravityCoreCoordinator(
      * Ideal for first-time exploration and App Store / Google Play review without a paired PC.
      */
     public fun enterInteractiveDemoMode() {
+        chatStore.flushPendingDraftPersistence()
         EsddVerificationFixtures.seedCoordinator(this, isDemoMode = true)
         chatStore.setHomeDraftInputText("")
         chatStore.setDraftInputText("")
@@ -6381,6 +6382,7 @@ public class AntigravityCoreCoordinator(
     }
 
     public fun onBackground() {
+        chatStore.flushPendingDraftPersistence()
         isAppInForegroundState.value = false
         lastBackgroundedAtMs = currentTimeMillis()
         val activeStreamTarget = liveChatStreamCascadeId
@@ -6738,6 +6740,7 @@ public class AntigravityCoreCoordinator(
         cloudBackfillJob = null
         hostSwitchJob?.cancel()
         hostSwitchJob = null
+        chatStore.closeDraftPersistence()
         stopForegroundConnectivityLoop()
         stopConversationPreload()
         stopLiveChatStream()
