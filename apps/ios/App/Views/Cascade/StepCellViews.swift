@@ -1519,7 +1519,7 @@ public struct CascadeEvidenceGroupHeaderView: View, Equatable {
     public let onTogglePlanExpanded: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    public static func == (lhs: CascadeEvidenceGroupHeaderView, rhs: CascadeEvidenceGroupHeaderView) -> Bool {
+    nonisolated public static func == (lhs: CascadeEvidenceGroupHeaderView, rhs: CascadeEvidenceGroupHeaderView) -> Bool {
         lhs.groupId == rhs.groupId
             && lhs.stepCount == rhs.stepCount
             && lhs.hasActiveStep == rhs.hasActiveStep
@@ -1708,7 +1708,7 @@ public struct CascadeEvidenceStepRowView: View, Equatable {
     public let onOpenViewFile: (ViewFilePayload, Int) -> Void
     public let onToggleTerminalOutput: (String) -> Void
 
-    public static func == (lhs: CascadeEvidenceStepRowView, rhs: CascadeEvidenceStepRowView) -> Bool {
+    nonisolated public static func == (lhs: CascadeEvidenceStepRowView, rhs: CascadeEvidenceStepRowView) -> Bool {
         lhs.step == rhs.step
             && lhs.position == rhs.position
             && lhs.isTerminalExpanded == rhs.isTerminalExpanded
