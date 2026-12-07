@@ -465,25 +465,39 @@ fun CascadeChatScreen(
     // Keep per-keystroke composer edits local and debounce store writes (180ms) so typing
     // never forces full-store StateFlow emissions across unrelated chat observers on every key.
     var localDraftText by remember(activeCascadeId) { mutableStateOf(chatState.draftInputText) }
+    var hasPendingLocalDraftEdit by remember(activeCascadeId) { mutableStateOf(false) }
     LaunchedEffect(chatState.draftInputText) {
         if (chatState.draftInputText != localDraftText) {
             localDraftText = chatState.draftInputText
+            hasPendingLocalDraftEdit = false
         }
     }
     LaunchedEffect(localDraftText, coordinator.isVerificationMode) {
-        if (localDraftText == coordinator.chatState.value.draftInputText) return@LaunchedEffect
+        if (localDraftText == coordinator.chatState.value.draftInputText) {
+            hasPendingLocalDraftEdit = false
+            return@LaunchedEffect
+        }
         if (localDraftText.isEmpty() || coordinator.isVerificationMode) {
             coordinator.chatStore.setDraftInputText(localDraftText)
+            hasPendingLocalDraftEdit = false
         } else {
             delay(180)
-            if (localDraftText != coordinator.chatState.value.draftInputText) {
+            if (coordinator.chatState.value.activeCascadeId == activeCascadeId &&
+                localDraftText != coordinator.chatState.value.draftInputText
+            ) {
                 coordinator.chatStore.setDraftInputText(localDraftText)
             }
+            hasPendingLocalDraftEdit = false
         }
     }
     DisposableEffect(activeCascadeId) {
         onDispose {
-            if (localDraftText != coordinator.chatState.value.draftInputText) {
+            // Only flush unpersisted local keystrokes back to the SAME cascade when leaving the screen;
+            // when switching to another cascade or PendingDraftConversation, the store already holds the new draft.
+            if (hasPendingLocalDraftEdit &&
+                coordinator.chatState.value.activeCascadeId == activeCascadeId &&
+                localDraftText != coordinator.chatState.value.draftInputText
+            ) {
                 coordinator.chatStore.setDraftInputText(localDraftText)
             }
         }
@@ -892,6 +906,8 @@ fun CascadeChatScreen(
 
     fun handleChatClientSlashAction(cmd: SlashCommandItem): Boolean {
         if (cmd.executionKind != SlashCommandExecutionKind.CLIENT_ACTION) return false
+        localDraftText = ""
+        hasPendingLocalDraftEdit = false
         coordinator.chatStore.setDraftInputText("")
         isSlashPopupDismissed = false
         when (cmd.command.lowercase()) {
@@ -1731,6 +1747,7 @@ fun CascadeChatScreen(
                         draftText = localDraftText,
                         onDraftChange = { updated ->
                             localDraftText = updated
+                            hasPendingLocalDraftEdit = true
                             voiceController.handleUserDraftChanged(updated)
                             isSlashPopupDismissed = false
                             isSlashPopupForced = false
@@ -2675,33 +2692,38 @@ fun CascadeChatScreen(
                 }
                 val lastActiveStep = chatState.activeSteps.lastOrNull()
                 val trailingDisplayItemId = displayItems.lastOrNull()?.id
-                val shouldOffloadRowFlatten = !coordinator.isVerificationMode && renderedItems.size > 40
-                val renderedRows by produceState(
-                    initialValue = if (shouldOffloadRowFlatten) {
-                        emptyList()
+                val shouldOffloadRowFlatten = !coordinator.isVerificationMode &&
+                    (renderedItems.size > 120 || (chatState.expandedEvidenceGroupIds.isNotEmpty() && renderedItems.size > 40))
+                val syncFlattenedRows = remember(
+                    shouldOffloadRowFlatten,
+                    renderedItems,
+                    chatState.expandedEvidenceGroupIds,
+                    trailingDisplayItemId,
+                ) {
+                    if (shouldOffloadRowFlatten) {
+                        null
                     } else {
                         CascadeTimelineRow.flatten(
                             items = renderedItems,
                             expandedEvidenceGroupIds = chatState.expandedEvidenceGroupIds,
                             trailingDisplayItemId = trailingDisplayItemId,
                         )
-                    },
-                    key1 = renderedItems,
-                    key2 = chatState.expandedEvidenceGroupIds,
-                    key3 = trailingDisplayItemId,
+                    }
+                }
+                val asyncFlattenedRows by produceState<List<CascadeTimelineRow>>(
+                    initialValue = syncFlattenedRows.orEmpty(),
+                    key1 = shouldOffloadRowFlatten,
+                    key2 = renderedItems,
+                    key3 = chatState.expandedEvidenceGroupIds,
                 ) {
+                    if (!shouldOffloadRowFlatten) {
+                        value = syncFlattenedRows.orEmpty()
+                        return@produceState
+                    }
                     val expandedIds = chatState.expandedEvidenceGroupIds
                     val trailingId = trailingDisplayItemId
                     val itemsSnapshot = renderedItems
-                    value = if (!coordinator.isVerificationMode && itemsSnapshot.size > 40) {
-                        withContext(Dispatchers.Default) {
-                            CascadeTimelineRow.flatten(
-                                items = itemsSnapshot,
-                                expandedEvidenceGroupIds = expandedIds,
-                                trailingDisplayItemId = trailingId,
-                            )
-                        }
-                    } else {
+                    value = withContext(Dispatchers.Default) {
                         CascadeTimelineRow.flatten(
                             items = itemsSnapshot,
                             expandedEvidenceGroupIds = expandedIds,
@@ -2709,6 +2731,7 @@ fun CascadeChatScreen(
                         )
                     }
                 }
+                val renderedRows = syncFlattenedRows ?: asyncFlattenedRows
                 val firstRenderedRowId = renderedRows.firstOrNull()?.id
                 val lastItemShowsActiveProgress = renderedItems.lastOrNull()
                     ?.isActivelyShowingInlineProgress(
@@ -2727,6 +2750,8 @@ fun CascadeChatScreen(
                     lastActiveStep?.status,
                     renderedItems.lastOrNull()?.id,
                     renderedItems.size,
+                    renderedRows.lastOrNull()?.id,
+                    renderedRows.size,
                     hiddenPrefixCount > 0,
                     hasWorkingFooter,
                     isCascadeStreaming,
@@ -2740,6 +2765,8 @@ fun CascadeChatScreen(
                     h = h * 31 + (lastActiveStep?.status?.ordinal ?: 0)
                     h = h * 31 + (renderedItems.lastOrNull()?.id?.hashCode() ?: 0)
                     h = h * 31 + renderedItems.size
+                    h = h * 31 + (renderedRows.lastOrNull()?.id?.hashCode() ?: 0)
+                    h = h * 31 + renderedRows.size
                     h = h * 31 + if (hiddenPrefixCount > 0) 1 else 0
                     h = h * 31 + if (hasWorkingFooter) 1 else 0
                     h = h * 31 + if (isCascadeStreaming) 1 else 0
@@ -2853,7 +2880,7 @@ fun CascadeChatScreen(
                     anchoredHiddenPrefixCount = tailWindow.nextAnchoredHiddenPrefixCount
                     lastTotalDisplayItemCount = displayItems.size
 
-                    if (!coordinator.isVerificationMode && renderedItems.isNotEmpty()) {
+                    if (!coordinator.isVerificationMode && renderedRows.isNotEmpty()) {
                         val isInitialAnchor = anchoredCascadeId != activeCascadeId
                         if (isInitialAnchor || didBackfillHistoryPrepend || (isAutoScrollPinnedToBottom && !isLoadingOlderMessages)) {
                             snapListToBottom(

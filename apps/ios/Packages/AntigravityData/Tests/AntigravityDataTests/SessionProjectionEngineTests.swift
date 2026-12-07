@@ -7,6 +7,7 @@ final class SessionProjectionEngineTests: XCTestCase {
         let cascadeId = "cas-proj-1"
         let steps: [CascadeStep] = (0..<12).map { idx in
             CascadeStep(
+                cascadeId: cascadeId,
                 stepIndex: idx,
                 type: idx.isMultiple(of: 2) ? .userInput : .plannerResponse,
                 status: .done,
@@ -39,18 +40,23 @@ final class SessionProjectionEngineTests: XCTestCase {
     }
 
     func testExtractEmbedResourcesDeduplicatesByNormalizedPath() {
+        let cascadeId = "cas-embed-1"
         let steps = [
             CascadeStep(
+                cascadeId: cascadeId,
                 stepIndex: 0,
                 type: .codeAction,
                 status: .done,
                 codeAction: CodeActionPayload(
                     targetFileUri: "file:///workspace/demo.svg",
-                    diffSummary: "create",
+                    description: "create",
+                    additions: 1,
+                    deletions: 0,
                     fileContent: "<svg>v1</svg>"
                 )
             ),
             CascadeStep(
+                cascadeId: cascadeId,
                 stepIndex: 1,
                 type: .viewFile,
                 status: .done,
@@ -71,13 +77,17 @@ final class SessionProjectionEngineTests: XCTestCase {
     func testFilterConversationsRespectsQueryAndLimit() async {
         let engine = SessionProjectionEngine()
         let summaries: [CascadeSummary] = (0..<25).map { idx in
-            CascadeSummary(
+            let title = idx == 17 ? "Fix Scroll Jank Pipeline" : "Routine Task \(idx)"
+            let projectSlug = idx == 17 ? "PocketAntigravity" : "other-repo"
+            return CascadeSummary(
                 cascadeId: "cas-\(idx)",
-                title: idx == 17 ? "Fix Scroll Jank Pipeline" : "Routine Task \(idx)",
-                projectSlug: idx == 17 ? "PocketAntigravity" : "other-repo",
+                title: title,
+                projectSlug: projectSlug,
+                workspaceUri: "file:///workspace/\(projectSlug)",
                 status: .done,
-                statusSubtitle: "Done",
-                updatedAtEpochMs: Int64(1_700_000_000_000 + idx)
+                stepCount: 4,
+                updatedAt: Date(timeIntervalSince1970: Double(1_700_000_000 + idx)),
+                statusSubtitle: "Done"
             )
         }
 
