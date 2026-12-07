@@ -43,6 +43,7 @@ public struct CascadeChatViewController: View {
         var isTopPaginationSentinelVisible: Bool = false
         var isAutoScrollPinnedSnapshot: Bool = true
         var hasSettledInitialScrollSnapshot: Bool = false
+        var lastExplicitScrollToBottomUptime: TimeInterval = 0
         var deferredOlderLoadAction: (@MainActor () -> Void)? = nil
 
         func cancelAutoScrollSettle() {
@@ -67,38 +68,6 @@ public struct CascadeChatViewController: View {
             if scrollView.isDecelerating || scrollView.isDragging {
                 scrollView.setContentOffset(scrollView.contentOffset, animated: false)
             }
-        }
-
-        func remainingDistanceFromBottomPt() -> CGFloat {
-            guard let scrollView = attachedScrollView,
-                  scrollView.bounds.height > 0,
-                  scrollView.contentSize.height > 0 else { return 0 }
-            let insets = scrollView.adjustedContentInset
-            let minOffsetY = -insets.top
-            let maxOffsetY = max(
-                minOffsetY,
-                scrollView.contentSize.height - scrollView.bounds.height + insets.bottom
-            )
-            return max(0, maxOffsetY - scrollView.contentOffset.y)
-        }
-
-        @discardableResult
-        func snapToBottomContentOffsetIfNeeded(threshold: CGFloat = 1.0) -> Bool {
-            guard let scrollView = attachedScrollView,
-                  scrollView.bounds.height > 0,
-                  scrollView.contentSize.height > 0 else { return false }
-            let insets = scrollView.adjustedContentInset
-            let minOffsetY = -insets.top
-            let maxOffsetY = max(
-                minOffsetY,
-                scrollView.contentSize.height - scrollView.bounds.height + insets.bottom
-            )
-            guard maxOffsetY - scrollView.contentOffset.y > threshold else { return false }
-            scrollView.setContentOffset(
-                CGPoint(x: scrollView.contentOffset.x, y: maxOffsetY),
-                animated: false
-            )
-            return true
         }
         #endif
     }
@@ -570,6 +539,14 @@ public struct CascadeChatViewController: View {
         forceSettle: Bool,
         preferTrailingAnchor: Bool = false
     ) {
+        if forceSettle && preferTrailingAnchor {
+            let nowUptime = ProcessInfo.processInfo.systemUptime
+            if scrollBookkeeping.isForceSettlingAutoScroll
+                && nowUptime - scrollBookkeeping.lastExplicitScrollToBottomUptime < 0.12 {
+                return
+            }
+            scrollBookkeeping.lastExplicitScrollToBottomUptime = nowUptime
+        }
         #if canImport(UIKit)
         if forceSettle {
             scrollBookkeeping.haltScrollDeceleration()
@@ -583,12 +560,7 @@ public struct CascadeChatViewController: View {
             store.isAutoScrollPinnedToBottom = true
         } else if scrollBookkeeping.isForceSettlingAutoScroll {
             // An explicit user-send / backfill / tap-to-bottom force-settle is already running;
-            // never downgrade or cancel it when `streamingFollowSignature` fires in the same frame.
-            snapToBottomEdge(
-                scrollProxy: scrollProxy,
-                alwaysTargetBottomAnchor: true,
-                useTrailingAnchor: preferTrailingAnchor
-            )
+            // let it converge instead of stacking redundant LazyVStack scrollTo passes.
             return
         }
 
@@ -596,14 +568,13 @@ public struct CascadeChatViewController: View {
         scrollBookkeeping.isSettlingAutoScroll = true
         scrollBookkeeping.isForceSettlingAutoScroll = forceSettle
         scrollBookkeeping.settlingSnapCount = 0
-        // Always snap without animation on a mutating LazyVStack so SwiftUI materializes the
-        // tail cleanly. When jumping via the scroll-to-bottom button (`preferTrailingAnchor`),
-        // target the always-mounted 1pt `chat-bottom-anchor` directly below `LazyVStack` so
-        // multi-screen tall cells never bounce back.
+        // Always materialize the concrete tail row inside LazyVStack first (never jump straight
+        // to the external 1pt `chat-bottom-anchor` or mutate UIKit `contentOffset` directly, which
+        // desyncs LazyVStack virtualization and flashes a blank viewport during history hydration).
         snapToBottomEdge(
             scrollProxy: scrollProxy,
             alwaysTargetBottomAnchor: true,
-            useTrailingAnchor: preferTrailingAnchor
+            useTrailingAnchor: false
         )
 
         scrollBookkeeping.autoScrollSettleTask?.cancel()
@@ -613,7 +584,7 @@ public struct CascadeChatViewController: View {
                 scrollBookkeeping.isForceSettlingAutoScroll = false
                 scrollBookkeeping.settlingSnapCount = 0
             }
-            let settleDelaysMs = shouldAnimateLive ? [32, 90, 180, 300] : [20, 60]
+            let settleDelaysMs = shouldAnimateLive ? [60, 180] : [20, 60]
             for (idx, delayMs) in settleDelaysMs.enumerated() {
                 try? await Task.sleep(for: .milliseconds(delayMs))
                 guard !Task.isCancelled,
@@ -627,26 +598,15 @@ public struct CascadeChatViewController: View {
                 } else {
                     guard store.isAutoScrollPinnedToBottom else { return }
                 }
-                #if canImport(UIKit)
-                let hasRemainingScrollViewOffset = scrollBookkeeping.remainingDistanceFromBottomPt() > 2.0
-                #else
-                let hasRemainingScrollViewOffset = false
-                #endif
                 let currentlyOccluded = isContentOccludedBelowComposer
                     || scrollBookkeeping.latestScrollLayoutSnapshot.isOccluded
-                    || hasRemainingScrollViewOffset
                 if currentlyOccluded {
                     snapToBottomEdge(
                         scrollProxy: scrollProxy,
                         alwaysTargetBottomAnchor: true,
-                        useTrailingAnchor: preferTrailingAnchor || idx > 0
+                        useTrailingAnchor: preferTrailingAnchor && idx > 0
                     )
-                    #if canImport(UIKit)
-                    if forceSettle && (preferTrailingAnchor || idx > 0) {
-                        scrollBookkeeping.snapToBottomContentOffsetIfNeeded(threshold: 1.0)
-                    }
-                    #endif
-                } else if idx > 0 || !forceSettle {
+                } else {
                     return
                 }
             }
@@ -1098,7 +1058,7 @@ public struct CascadeChatViewController: View {
                             let contentExpanded = newSnapshot.contentHeight > oldSnapshot.contentHeight
                             if !hasSettledInitialScroll {
                                 let shouldSnapInitial = newSnapshot.isOccluded || viewportShrank
-                                if shouldSnapInitial && scrollBookkeeping.initialSettleSnapCount < 8 {
+                                if shouldSnapInitial && scrollBookkeeping.initialSettleSnapCount < 3 {
                                     scrollBookkeeping.initialSettleSnapCount += 1
                                     snapToBottomEdge(scrollProxy: scrollProxy)
                                 }
@@ -1109,20 +1069,20 @@ public struct CascadeChatViewController: View {
                                 snapToBottomEdge(
                                     scrollProxy: scrollProxy,
                                     alwaysTargetBottomAnchor: true,
-                                    useTrailingAnchor: true
+                                    useTrailingAnchor: false
                                 )
                                 return
                             }
 
                             if scrollBookkeeping.isSettlingAutoScroll
-                                && scrollBookkeeping.settlingSnapCount < 8
+                                && scrollBookkeeping.settlingSnapCount < 2
                                 && newSnapshot.isOccluded
-                                && (contentExpanded || !oldSnapshot.isOccluded) {
+                                && contentExpanded {
                                 scrollBookkeeping.settlingSnapCount += 1
                                 snapToBottomEdge(
                                     scrollProxy: scrollProxy,
                                     alwaysTargetBottomAnchor: true,
-                                    useTrailingAnchor: true
+                                    useTrailingAnchor: false
                                 )
                             }
                         }
@@ -3227,6 +3187,9 @@ private struct CascadeComposerDockSection<Header: View>: View {
             if draftState.draftText != newValue {
                 draftState.draftText = newValue
             }
+        }
+        .onDisappear {
+            store.flushPendingComposerDraftPersistence()
         }
     }
 }
