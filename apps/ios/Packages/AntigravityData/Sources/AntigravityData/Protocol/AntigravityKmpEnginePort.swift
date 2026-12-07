@@ -433,8 +433,9 @@ public protocol AntigravityKmpEnginePort: Sendable {
     func fetchUserDisplayName() async -> String?
 
     /// Fetches the live account model catalog, disabled/tier-locked models, and quota via KMP
-    /// (`GetUserStatus` / `GetCascadeModelConfigData` / `GetCascadeModelConfigs` / `GetAvailableModels`).
+    /// (`GetUserStatus` / `GetCascadeModelConfigData` / `GetCascadeModelConfigs` / `GetAvailableModels` / Cloud `ListAvailableModels`).
     func fetchModelCatalog(forceRefresh: Bool) async -> AntigravityRPCClient.LiveModelCatalogResult?
+    func fetchModelCatalog(forceRefresh: Bool, preferCloud: Bool) async -> AntigravityRPCClient.LiveModelCatalogResult?
 
     /// Resolves live GitHub Pull Request states (`OPEN` / `DRAFT` / `MERGED` / `CLOSED`) via KMP.
     func resolveGitHubPullRequests(
@@ -651,6 +652,9 @@ public extension AntigravityKmpEnginePort {
     ) async throws -> ForkConversationResult? { nil }
     func fetchUserDisplayName() async -> String? { nil }
     func fetchModelCatalog(forceRefresh: Bool) async -> AntigravityRPCClient.LiveModelCatalogResult? { nil }
+    func fetchModelCatalog(forceRefresh: Bool, preferCloud: Bool) async -> AntigravityRPCClient.LiveModelCatalogResult? {
+        await fetchModelCatalog(forceRefresh: forceRefresh)
+    }
     func resolveGitHubPullRequests(
         _ pullRequests: [GitHubPullRequestInfo],
         forceRefresh: Bool

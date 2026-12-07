@@ -7562,6 +7562,231 @@ final class AntigravityCompatibilityTests: XCTestCase {
         XCTAssertEqual(firstCall?.1, 1)
         XCTAssertEqual(firstCall?.2, "FORK_TARGET_NEW_WORKTREE")
     }
+
+    func testDirectOnePlatformListAvailableModelsAndCloudModelResolution() async throws {
+        func pbVarintField(_ field: Int, _ value: Int) -> Data {
+            var d = Data()
+            d.append(contentsOf: ProtobufStepCodec.encodeVarint(UInt64((field << 3) | 0)))
+            d.append(contentsOf: ProtobufStepCodec.encodeVarint(UInt64(value)))
+            return d
+        }
+        func pbStringField(_ field: Int, _ value: String) -> Data {
+            let bytes = Data(value.utf8)
+            var d = Data()
+            d.append(contentsOf: ProtobufStepCodec.encodeVarint(UInt64((field << 3) | 2)))
+            d.append(contentsOf: ProtobufStepCodec.encodeVarint(UInt64(bytes.count)))
+            d.append(bytes)
+            return d
+        }
+        func pbBytesField(_ field: Int, _ payload: Data) -> Data {
+            var d = Data()
+            d.append(contentsOf: ProtobufStepCodec.encodeVarint(UInt64((field << 3) | 2)))
+            d.append(contentsOf: ProtobufStepCodec.encodeVarint(UInt64(payload.count)))
+            d.append(payload)
+            return d
+        }
+        func encodeModelOption(_ modelEnum: Int, _ displayName: String, isDefault: Bool = false) -> Data {
+            var out = Data()
+            out.append(pbVarintField(1, modelEnum))
+            out.append(pbStringField(2, displayName))
+            out.append(pbStringField(3, "Cloud hosted model"))
+            if isDefault { out.append(pbVarintField(4, 1)) }
+            return out
+        }
+
+        let listPayload: Data = {
+            var d = Data()
+            d.append(pbBytesField(1, encodeModelOption(1250, "Gemini 4 Neon (High)")))
+            d.append(pbBytesField(1, encodeModelOption(1249, "Gemini 4 Neon (Medium)")))
+            d.append(pbBytesField(1, encodeModelOption(1260, "Gemini 4 Hydrogen (High)", isDefault: true)))
+            return d
+        }()
+
+        XCTAssertEqual(ProtobufStepCodec.modelEnumName(fromProtoInt: 1250), "MODEL_PLACEHOLDER_M250")
+        XCTAssertEqual(ProtobufStepCodec.modelEnumInt(fromProtoName: "MODEL_PLACEHOLDER_M250"), 1250)
+
+        let decoded = DirectOnePlatformCodec.decodeListAvailableModelsResponse(listPayload)
+        XCTAssertEqual(decoded.validModelIds, Set(["MODEL_PLACEHOLDER_M250", "MODEL_PLACEHOLDER_M249", "MODEL_PLACEHOLDER_M260"]))
+        XCTAssertEqual(decoded.defaultModelId, "MODEL_PLACEHOLDER_M260")
+        XCTAssertEqual(decoded.groupedModels.count, 2)
+        let neonGroup = try XCTUnwrap(decoded.groupedModels.first(where: { $0.displayName == "Gemini 4 Neon" }))
+        XCTAssertEqual(neonGroup.resolvedModelId(for: .high), "MODEL_PLACEHOLDER_M250")
+        XCTAssertEqual(neonGroup.resolvedModelId(for: .medium), "MODEL_PLACEHOLDER_M249")
+
+        @Sendable func extractConfigOverrideModelEnum(_ startPayload: Data) -> Int? {
+            var offset = 0
+            while offset < startPayload.count {
+                guard let tag = ProtobufStepCodec.readVarint(from: startPayload, offset: &offset) else { break }
+                let field = Int(tag >> 3)
+                let wire = Int(tag & 0x07)
+                if field == 6 && wire == 2,
+                   let lenU64 = ProtobufStepCodec.readVarint(from: startPayload, offset: &offset) {
+                    let len = Int(lenU64)
+                    guard offset + len <= startPayload.count else { break }
+                    let cfg = startPayload.subdata(in: (startPayload.startIndex + offset)..<(startPayload.startIndex + offset + len))
+                    offset += len
+                    var cOff = 0
+                    while cOff < cfg.count {
+                        guard let cTag = ProtobufStepCodec.readVarint(from: cfg, offset: &cOff) else { break }
+                        let cField = Int(cTag >> 3)
+                        let cWire = Int(cTag & 0x07)
+                        if cField == 1 && cWire == 0,
+                           let val = ProtobufStepCodec.readVarint(from: cfg, offset: &cOff) {
+                            return Int(val)
+                        } else if cWire == 0 {
+                            _ = ProtobufStepCodec.readVarint(from: cfg, offset: &cOff)
+                        } else if cWire == 2, let sLen = ProtobufStepCodec.readVarint(from: cfg, offset: &cOff) {
+                            cOff += Int(sLen)
+                        } else {
+                            break
+                        }
+                    }
+                } else if wire == 0 {
+                    _ = ProtobufStepCodec.readVarint(from: startPayload, offset: &offset)
+                } else if wire == 2, let len = ProtobufStepCodec.readVarint(from: startPayload, offset: &offset) {
+                    offset += Int(len)
+                } else {
+                    break
+                }
+            }
+            return nil
+        }
+
+        let observedModels = LockedArray<Int>()
+        let listCounter = CompatRequestCounter()
+        let aceConnected = pbBytesField(1, pbBytesField(3, pbStringField(1, "vm-swift-cloud-1") + pbVarintField(2, 4)) + pbVarintField(4, 2))
+        let startOkPayload = pbStringField(1, "3p:swift-cloud-ok")
+        let session = makeMockSession { req in
+            let path = req.url?.path ?? ""
+            if path.hasSuffix("/ListAvailableModels") {
+                listCounter.record(path: path)
+                let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/x-protobuf"])!
+                return (resp, listPayload)
+            }
+            if path.hasSuffix("/EnsureEnvironment") {
+                let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/x-protobuf"])!
+                return (resp, aceConnected)
+            }
+            if path.hasSuffix("/StartCascade") {
+                let body = CompatMockURLProtocol.readBody(from: req)
+                if let m = extractConfigOverrideModelEnum(body) {
+                    observedModels.append(m)
+                }
+                let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/x-protobuf"])!
+                return (resp, startOkPayload)
+            }
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 404, httpVersion: "HTTP/1.1", headerFields: nil)!
+            return (resp, Data())
+        }
+
+        let client = AntigravityRPCClient(
+            host: RemoteHostInstance(
+                instanceId: "offline-mac-1",
+                hostname: "Mac Mini",
+                channel: .cloudRelay,
+                endpointURL: URL(string: "https://antigravity.google.com/r/offline-mac-1")!,
+                isOnline: false
+            ),
+            sessionCookie: "SAPISID=test_sapisid; SID=test_sid",
+            relayApiKey: "AI" + "zaSyVALIDKEY0000000000000000000000000",
+            urlSession: session
+        )
+
+        let catalog = await client.fetchModelCatalog(forceRefresh: false, preferCloud: true)
+        XCTAssertTrue(catalog.isFromLiveServer)
+        XCTAssertEqual(catalog.defaultModelId, "MODEL_PLACEHOLDER_M260")
+        XCTAssertEqual(listCounter.count(forSuffix: "/ListAvailableModels"), 1)
+
+        let id1 = try await client.tryStartAndSendDirectCloudCascade(
+            workspaceUri: "",
+            message: "Cloud Only synthetic model test",
+            modelId: "MODEL_GOOGLE_GEMINI_4_NEON"
+        )
+        XCTAssertEqual(id1, "3p:swift-cloud-ok")
+
+        let id2 = try await client.tryStartAndSendDirectCloudCascade(
+            workspaceUri: "",
+            message: "Cloud Only unsupported desktop enum test",
+            modelId: "MODEL_PLACEHOLDER_M41"
+        )
+        XCTAssertEqual(id2, "3p:swift-cloud-ok")
+        XCTAssertEqual(observedModels.snapshot(), [1250, 1260])
+        XCTAssertEqual(listCounter.count(forSuffix: "/ListAvailableModels"), 1)
+    }
+
+    @MainActor
+    func testCloudOnlyProjectSwitchingAndCloudModelRefresh() async {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pa-cloud-only-proj-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let offlineMac = RemoteHostInstance(
+            instanceId: "uuid-offline-mac",
+            hostname: "MacBook-Offline",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/uuid-offline-mac")!,
+            isOnline: false
+        )
+        let store = AntigravitySessionStore(
+            hosts: [offlineMac],
+            activeHost: offlineMac,
+            projectionStore: LocalProjectionStore(storageDirectory: tempDir)
+        )
+        store.isVerificationMode = false
+        store.hasPairedBackend = true
+        store.isDeviceNetworkReachable = true
+        store.isLiveBackendConnected = false
+        store.isCloudOnline = true
+        store.isCloudReauthRequired = false
+        store.availableRelayInstances = [
+            RelayInstanceInfo(uuid: offlineMac.instanceId, name: offlineMac.hostname, status: .disconnected)
+        ]
+        XCTAssertTrue(store.isCloudOnlyConnected)
+
+        let localRepo = ProjectWorkspace(
+            id: "host:uuid-offline-mac:sample-svc",
+            name: "sample-svc",
+            pathDisplay: "~/code/sample-svc",
+            workspaceUri: "file:///Users/dev/code/sample-svc",
+            runtime: .macBookPro,
+            hostName: "MacBook-Offline",
+            activeBranch: "main",
+            originInstanceUuid: offlineMac.instanceId
+        )
+        let cloudRepo = ProjectWorkspace(
+            id: "cloud:demo/cloud-app",
+            name: "demo/cloud-app",
+            pathDisplay: "Cloud · demo/cloud-app",
+            workspaceUri: "cloud://demo/cloud-app",
+            runtime: .cloud,
+            hostName: "Antigravity Cloud",
+            activeBranch: "main",
+            cloudProjectId: "cp-demo-cloud-app"
+        )
+
+        // 1. Cloud-only AllHosts with only offline local projects clears fallback to "" (Cloud No Project)
+        store.projects = [localRepo]
+        store.selectedProjectId = ""
+        store.selectedHostScope = .allHosts
+        store.reconcileSelectedProjectForCurrentHostScope()
+        XCTAssertEqual(store.selectedProjectId, "")
+
+        // 2. When a Cloud project exists, Cloud-only AllHosts prefers Cloud over offline localRepo
+        store.projects = [localRepo, cloudRepo]
+        store.reconcileSelectedProjectForCurrentHostScope()
+        XCTAssertEqual(store.selectedProjectId, cloudRepo.id)
+
+        // 3. Cross-scope switch restores persisted local project and Cloud project cleanly
+        let localScope = AgentsHostFilterScope.localHost(id: offlineMac.instanceId, name: offlineMac.hostname)
+        store.selectHostScope(localScope)
+        store.selectHomeProject(localRepo.id, workspaceUri: localRepo.workspaceUri)
+        XCTAssertEqual(store.selectedProjectId, localRepo.id)
+
+        store.selectHostScope(.antigravityCloud)
+        XCTAssertEqual(store.selectedProjectId, cloudRepo.id)
+
+        store.selectHostScope(localScope)
+        XCTAssertEqual(store.selectedProjectId, localRepo.id)
+    }
 }
 
 private final class LockedArray<Element>: @unchecked Sendable {
