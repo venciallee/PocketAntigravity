@@ -7236,6 +7236,10 @@ final class AntigravityProtocolTests: XCTestCase {
             var probeResponses: [Result<HostReachabilityProbeResult, Error>] = []
             var refreshCalls: Int = 0
             var probeCalls: Int = 0
+            var deferFlags: [Bool] = []
+            var ensureStreamCalls: Int = 0
+            var stopStreamCalls: Int = 0
+            var streamHealthyFlag: Bool = true
 
             nonisolated var engineName: String { "SoftOfflineEngineDouble" }
             nonisolated var lastHandshakeDiagnostic: String { "" }
@@ -7247,16 +7251,46 @@ final class AntigravityProtocolTests: XCTestCase {
                 self.probeResponses = responses
             }
 
-            func probeHostReachability(allowCrossHostFallback: Bool, verifyEndToEnd: Bool) async throws -> HostReachabilityProbeResult {
+            func probeHostReachability(
+                allowCrossHostFallback: Bool,
+                verifyEndToEnd: Bool,
+                deferOfflineTransition: Bool
+            ) async throws -> HostReachabilityProbeResult {
                 probeCalls += 1
+                deferFlags.append(deferOfflineTransition)
                 guard !probeResponses.isEmpty else {
                     return HostReachabilityProbeResult(latencyMs: 25, isSelectedHostOnline: true, isCloudReachable: true)
                 }
                 return try probeResponses.removeFirst().get()
             }
 
+            func probeHostReachability(allowCrossHostFallback: Bool, verifyEndToEnd: Bool) async throws -> HostReachabilityProbeResult {
+                try await probeHostReachability(
+                    allowCrossHostFallback: allowCrossHostFallback,
+                    verifyEndToEnd: verifyEndToEnd,
+                    deferOfflineTransition: false
+                )
+            }
+
             func probeHostReachability(allowCrossHostFallback: Bool) async throws -> HostReachabilityProbeResult {
-                try await probeHostReachability(allowCrossHostFallback: allowCrossHostFallback, verifyEndToEnd: false)
+                try await probeHostReachability(
+                    allowCrossHostFallback: allowCrossHostFallback,
+                    verifyEndToEnd: false,
+                    deferOfflineTransition: false
+                )
+            }
+
+            func ensureSummaryStreamRunning(forceRestart: Bool) async -> Bool {
+                ensureStreamCalls += 1
+                return true
+            }
+
+            nonisolated func stopSummaryStream() {
+                Task { await self.recordStopStream() }
+            }
+
+            private func recordStopStream() {
+                stopStreamCalls += 1
             }
 
             func refreshWorkspacesAndSummaries(hostScope: AgentsHostFilterScope, skipRelayListRefresh: Bool) async throws -> KmpFederatedSyncResult {
@@ -7316,13 +7350,29 @@ final class AntigravityProtocolTests: XCTestCase {
         XCTAssertTrue(store.activeHost.isOnline)
         let probeCallsAfterAbsorb = await engine.probeCalls
         XCTAssertEqual(probeCallsAfterAbsorb, 2)
+        let deferFlagsAfterAbsorb = await engine.deferFlags
+        XCTAssertEqual(
+            deferFlagsAfterAbsorb,
+            [true, false],
+            "First heartbeat probe on an online Relay host must pass deferOfflineTransition=true so KMP does not flash UI offline before confirmation"
+        )
 
         // 2. Transient probe timeout in refreshWorkspacesAndSummaries counts ONCE (does NOT call refreshWorkspacesAndSummaries)
+        //    and does not leave connectionLifecyclePhase stranded in .connecting.
+        store.connectionLifecyclePhase = .connecting
         await engine.setProbeResponses([.failure(URLError(.timedOut))])
         await store.refreshWorkspacesAndSummaries(forceFullSync: true, includeAutomations: false)
         let refreshCallsAfterProbeErr = await engine.refreshCalls
         XCTAssertEqual(refreshCallsAfterProbeErr, 0, "Transient probe error must return early instead of double-counting via sync")
         XCTAssertTrue(store.isLiveBackendConnected, "Single transient timeout must stay below Cloud Relay 2-strike threshold")
+        XCTAssertEqual(store.connectionLifecyclePhase, .onlineIdle, "Transient 1st-strike probe error must restore onlineIdle instead of sticking in .connecting")
+
+        // 2b. Cloud Relay URLError failure threshold: transient DNS/host errors require 2 strikes (only notConnectedToInternet is 1)
+        XCTAssertEqual(ConnectionPowerPolicy.networkUnsatisfiedDebounceSeconds, 3.0)
+        XCTAssertEqual(ConnectionPowerPolicy.offlineFailureThreshold(channel: .cloudRelay, error: URLError(.cannotConnectToHost)), 2)
+        XCTAssertEqual(ConnectionPowerPolicy.offlineFailureThreshold(channel: .cloudRelay, error: URLError(.dnsLookupFailed)), 2)
+        XCTAssertEqual(ConnectionPowerPolicy.offlineFailureThreshold(channel: .cloudRelay, error: URLError(.cannotFindHost)), 2)
+        XCTAssertEqual(ConnectionPowerPolicy.offlineFailureThreshold(channel: .cloudRelay, error: URLError(.notConnectedToInternet)), 1)
 
         // 3. Confirmed two consecutive DISCONNECTED probes mark host offline cleanly
         await engine.setProbeResponses([
@@ -7806,6 +7856,109 @@ final class AntigravityProtocolTests: XCTestCase {
             lastStartBody.get().contains(alphaProjId),
             "Explicit localProjectId must survive empty workspaceUri, got: \(lastStartBody.get())"
         )
+    }
+
+    @MainActor
+    func testSubagentWaitingStepDecodingAndStoreApprovalRouting() {
+        // 1. Decode StreamAgentStateUpdates frame carrying subtrajectoryUpdates + waitingSteps
+        let rawJson: [String: JSONValue] = [
+            "update": .object([
+                "conversationId": .string("cas-parent-ios"),
+                "status": .string("CASCADE_RUN_STATUS_IDLE"),
+                "subtrajectoryUpdates": .object([
+                    "cas-sub-ios": .object([
+                        "metadata": .object([
+                            "parentConversationId": .string("cas-parent-ios"),
+                            "subagentSpec": .object([
+                                "typeName": .string("browser"),
+                                "role": .string("Antigravity Browser UI Inspector")
+                            ])
+                        ]),
+                        "waitingSteps": .array([
+                            .object([
+                                "stepIndex": .int(2),
+                                "step": .object([
+                                    "type": .string("CORTEX_STEP_TYPE_GENERIC"),
+                                    "status": .string("CORTEX_STEP_STATUS_WAITING"),
+                                    "requestedInteraction": .object([
+                                        "permission": .object([
+                                            "resource": .object([
+                                                "action": .string("execute_url"),
+                                                "target": .string("https://antigravity.google.com")
+                                            ]),
+                                            "suggestedPersistPattern": .string("google.com"),
+                                            "persistSuggestionType": .string("PERSIST_SUGGESTION_TYPE_SUGGESTED"),
+                                            "actionDescription": .string("Allow executing actions on this URL?")
+                                        ])
+                                    ])
+                                ])
+                            ])
+                        ])
+                    ])
+                ])
+            ])
+        ]
+
+        let decoded = AntigravityRPCClient.decodeAgentStateStepsUpdate(rawJson, cascadeId: "cas-parent-ios")
+        XCTAssertTrue(decoded.hasSubtrajectoryUpdates)
+        let subWaitings = decoded.subtrajectoryWaitingStepsByKey["cas-sub-ios"] ?? []
+        XCTAssertEqual(subWaitings.count, 1)
+        let subStep = subWaitings[0]
+        XCTAssertEqual(subStep.sourceCascadeId, "cas-sub-ios")
+        XCTAssertEqual(subStep.sourceTrajectoryId, "cas-sub-ios")
+        XCTAssertEqual(subStep.sourceStepIndex, 2)
+        XCTAssertEqual(subStep.subagentRole, "Antigravity Browser UI Inspector")
+        XCTAssertEqual(subStep.subagentTypeName, "browser")
+        XCTAssertTrue(subStep.isSubagentWaitingStep)
+
+        // 2. Store receives KmpLiveChatUpdate with subagent waiting step -> pendingWaitingStep & resolveWaitingStep route to child
+        let store = AntigravitySessionStore.makeLiveStore()
+        store.isVerificationMode = false
+        store.activeCascadeId = "cas-parent-ios"
+        store.summaries = [
+            CascadeSummary(
+                cascadeId: "cas-parent-ios",
+                title: "Optimize chat UI",
+                workspaceUri: "file:///Users/dev/code/demo-app",
+                status: .done,
+                stepCount: 5,
+                trajectoryId: "traj-parent-ios"
+            )
+        ]
+        store.stepsByCascadeId["cas-parent-ios"] = [
+            CascadeStep(
+                cascadeId: "cas-parent-ios",
+                stepIndex: 0,
+                type: .plannerResponse,
+                status: .done,
+                plannerResponse: PlannerResponsePayload(response: "Checking browser UI...")
+            )
+        ]
+
+        store.applyKmpLiveChatUpdate(
+            KmpLiveChatUpdate(
+                cascadeId: "cas-parent-ios",
+                steps: store.stepsByCascadeId["cas-parent-ios"] ?? [],
+                totalLength: 1,
+                runStatus: "CASCADE_RUN_STATUS_WAITING_FOR_USER",
+                isSnapshotComplete: true,
+                pendingWaitingSteps: subWaitings,
+                hasWaitingStepsUpdate: true
+            )
+        )
+
+        XCTAssertEqual(store.activeSubagentWaitingSteps.count, 1)
+        XCTAssertEqual(store.pendingWaitingStep?.sourceCascadeId, "cas-sub-ios")
+        XCTAssertEqual(store.summaries.first?.status, .waiting)
+        XCTAssertEqual(store.summaries.first?.blockedSubagentCount, 1)
+
+        store.resolveWaitingStep(stepIndex: subStep.stepIndex, decision: .allowInConversation, stepOverride: subStep)
+        XCTAssertEqual(store.lastDispatchedInteraction?.cascadeId, "cas-sub-ios")
+        XCTAssertEqual(store.lastDispatchedInteraction?.effectiveTrajectoryId, "cas-sub-ios")
+        XCTAssertEqual(store.lastDispatchedInteraction?.stepIndex, 2)
+        XCTAssertEqual(store.lastDispatchedInteraction?.permission?.grantPatterns, ["execute_url(google.com)"])
+        XCTAssertEqual(store.lastDispatchedInteraction?.permission?.scope, "PERMISSION_SCOPE_CONVERSATION")
+        XCTAssertTrue(store.activeSubagentWaitingSteps.isEmpty)
     }
 }
 

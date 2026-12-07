@@ -2995,6 +2995,48 @@ final class AntigravityV233Tests: XCTestCase {
         XCTAssertEqual(loadedFromDisk.first?.attachedMedia[1].inlineBase64Data, "R0lGODlh")
     }
 
+    @MainActor
+    func testContextualNotificationPermissionCallbackFiresOnTaskDispatchNotLaunchOrSlashClientAction() {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AntigravityV233ContextualNotif-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = AntigravitySessionStore.makeLiveStore(
+            projectionStore: LocalProjectionStore(storageDirectory: tempDir),
+            secretStore: InMemorySecretStore(),
+            networkMonitor: NoopNetworkReachabilityMonitor(),
+            powerStateProvider: StaticPowerStateProvider(),
+            preferencesStore: InMemoryPreferencesStore()
+        )
+        var dispatchCount = 0
+        store.onUserTaskDispatched = {
+            dispatchCount += 1
+        }
+
+        // 1. Pairing alone (cold launch / restore) must NOT trigger contextual notification prompt.
+        store.hasPairedBackend = true
+        XCTAssertEqual(dispatchCount, 0)
+
+        // 2. Local-only client slash actions (e.g. /model) must NOT trigger notification prompt.
+        store.composerDraftText = "/model"
+        XCTAssertTrue(store.sendCurrentDraft())
+        XCTAssertEqual(dispatchCount, 0)
+
+        // 3. Sending a real user prompt in a paired session MUST trigger contextual notification prompt.
+        store.activeCascadeId = "cas-contextual-notif"
+        store.composerDraftText = "Run the unit test suite"
+        XCTAssertTrue(store.sendCurrentDraft())
+        XCTAssertEqual(dispatchCount, 1)
+
+        // 4. Enqueueing a follow-up prompt also emits task dispatch.
+        store.enqueueFollowUpMessage("Then summarize failures")
+        XCTAssertEqual(dispatchCount, 2)
+
+        // 5. Verification mode suppresses contextual notification prompts.
+        store.isVerificationMode = true
+        store.enqueueFollowUpMessage("Should be suppressed in verify mode")
+        XCTAssertEqual(dispatchCount, 2)
+    }
+
     // MARK: - Waiting Summary Decoding, Preload Hydration & Approval Display Formatting
 
     @MainActor
@@ -3119,6 +3161,49 @@ final class AntigravityV233Tests: XCTestCase {
         store.applyJetboxSummaryEvent(advancedEvent)
         XCTAssertEqual(store.summaries.first?.status, .done)
         XCTAssertNil(store.summaries.first?.pendingInteractionTitle)
+    }
+
+    @MainActor
+    func testApplyKmpChatDeliveryStateIsIdempotentOnUnchangedSnapshots() {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("delivery-idempotent-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = AntigravitySessionStore.makeLiveStore(
+            projectionStore: LocalProjectionStore(storageDirectory: dir),
+            secretStore: InMemorySecretStore(),
+            networkMonitor: NoopNetworkReachabilityMonitor(),
+            powerStateProvider: StaticPowerStateProvider(),
+            preferencesStore: InMemoryPreferencesStore()
+        )
+        let retryInfo = KmpOutboxRetryInfo(
+            cascadeId: "cas-retry-1",
+            stepIndex: 0,
+            attemptCount: 1,
+            maxAttempts: 4,
+            nextRetryAt: Date(timeIntervalSince1970: 1_750_000_100),
+            isRetryingNow: false,
+            lastErrorMessage: "Temporary timeout"
+        )
+        let snapshot = KmpChatDeliveryStateSnapshot(
+            pendingOutboxCount: 1,
+            failedSendsByCascadeId: [:],
+            retryingByCascadeId: ["cas-retry-1": retryInfo],
+            migratedCascadeIds: [:]
+        )
+
+        store.applyKmpChatDeliveryState(snapshot)
+        XCTAssertEqual(store.pendingOutboxCount, 1)
+        XCTAssertEqual(store.retryingOutboxByCascadeId["cas-retry-1"], retryInfo)
+
+        // Applying an identical snapshot keeps state stable without clobbering or mutating
+        store.applyKmpChatDeliveryState(snapshot)
+        XCTAssertEqual(store.pendingOutboxCount, 1)
+        XCTAssertEqual(store.retryingOutboxByCascadeId["cas-retry-1"], retryInfo)
+
+        // Clearing transitions cleanly back to 0
+        store.applyKmpChatDeliveryState(KmpChatDeliveryStateSnapshot())
+        XCTAssertEqual(store.pendingOutboxCount, 0)
+        XCTAssertTrue(store.retryingOutboxByCascadeId.isEmpty)
     }
 }
 

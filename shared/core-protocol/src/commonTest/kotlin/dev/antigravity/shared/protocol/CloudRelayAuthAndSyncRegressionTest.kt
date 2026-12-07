@@ -2455,6 +2455,62 @@ class CloudRelayAuthAndSyncRegressionTest {
             assertEquals(1, server504Calls, "Server-returned HTTP 504 must fail fast without retrying")
             assertEquals(0, failFastClient.unaryPoolResetCount)
             failFastClient.close()
+
+            // 4. Client-side timeout on idempotent read ProxyCommand (e.g. GetWorkspaceInfos on a
+            //    half-open 5G/VPN HTTP/2 socket) must reset ONLY the unary pool and recover on retry.
+            var proxyAttempts = 0
+            val proxyTimeoutEngine = MockEngine { req ->
+                val path = req.url.encodedPath
+                when {
+                    path.endsWith("/ListInstances") -> respond(
+                        content = """[[["$hostUuid",["devmac01a2-dark-ray","2.36.0",true],1,[1740000000,0]]],5]""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                    )
+                    path.endsWith("/ProxyCommand") -> {
+                        proxyAttempts += 1
+                        if (proxyAttempts == 1) {
+                            delay(200L)
+                        }
+                        val payloadB64 = ByteString.of(*"""{"workspaceInfos":[]}""".encodeToByteArray()).base64()
+                        respond(
+                            content = """["$payloadB64",[["content-type","application/json"]]]""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                        )
+                    }
+                    else -> respond(
+                        content = "{}",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                }
+            }
+            val proxyRetryClient = AntigravityKmpRpcClient(
+                host = host,
+                sessionCookie = "SAPISID=sap_live; SID=sid_live",
+                relayApiKey = validKey,
+                httpClientOverride = HttpClient(proxyTimeoutEngine),
+            )
+            proxyRetryClient.seedRelayState(
+                resolvedInstanceUuid = hostUuid,
+                authUser = "0",
+                relayApiKey = validKey,
+                relayInstances = listOf(
+                    RelayInstanceInfo(
+                        uuid = hostUuid,
+                        name = "devmac01a2-dark-ray",
+                        version = "2.36.0",
+                        status = RelayInstanceStatus.CONNECTED,
+                    )
+                ),
+            )
+            val workspaces = proxyRetryClient.getWorkspaceInfos(perCallTimeoutMs = 60L)
+            assertEquals(0, workspaces.size)
+            assertEquals(2, proxyAttempts, "Client-side timeout on GetWorkspaceInfos must retry once on a fresh unary socket")
+            assertEquals(1, proxyRetryClient.unaryPoolResetCount, "Timeout retry must reset unary pool once")
+            assertEquals(0, proxyRetryClient.streamingPoolResetCount, "Unary timeout retry must never reset streaming pool")
+            proxyRetryClient.close()
         }
     }
 }

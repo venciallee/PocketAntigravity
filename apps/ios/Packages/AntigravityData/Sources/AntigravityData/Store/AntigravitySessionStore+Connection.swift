@@ -1720,6 +1720,7 @@ extension AntigravitySessionStore {
             lastFailedSendByCascadeId.removeAll()
             activeArtifacts = []
             activeTurnDiffs = []
+            turnDiffLoadFailure = nil
             planChanges = []
             planComments = []
             composerAttachments = []
@@ -2068,7 +2069,7 @@ extension AntigravitySessionStore {
                 await self?.refreshPermissionSettings()
             }
         }
-        startSummarySubscriptionStream()
+        startSummarySubscriptionStream(preserveKmpStream: true)
 
         if case .cascadeChat(let cid) = activeRoute, !cid.isEmpty {
             syncStepsForCascade(
@@ -2154,6 +2155,7 @@ extension AntigravitySessionStore {
             // Device lost IP connectivity (e.g. elevator / Airplane Mode): stop all timers & streams (0 packets)
             recordConnectionDiagnostic(code: "network-lost", detail: "Device network path unsatisfied")
             cancelAllSummaryStreams()
+            kmpEngine?.stopSummaryStream()
             summaryPollingTask?.cancel()
             summaryPollingTask = nil
             stepPollingTask?.cancel()
@@ -3619,6 +3621,7 @@ extension AntigravitySessionStore {
         planComments = []
         conversationOverview = ConversationOverviewSnapshot()
         activeTurnDiffs = []
+        turnDiffLoadFailure = nil
         if !isEditingPendingDraft {
             pendingDraftConversation = nil
             composerWorkflowCommand = nil

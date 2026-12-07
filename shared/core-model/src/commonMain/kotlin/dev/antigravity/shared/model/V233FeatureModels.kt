@@ -767,10 +767,14 @@ public object NotificationTransitionPolicy {
         wasManuallyCancelled: Boolean,
         notificationsEnabled: Boolean = true,
         suppressManualStopNotification: Boolean = true,
+        hasNewWaitingInteraction: Boolean = false,
     ): Boolean {
         if (!notificationsEnabled) return false
         if (wasManuallyCancelled && suppressManualStopNotification) return false
-        if (previousStatus == newStatus) return false
+        if (previousStatus == newStatus) {
+            return hasNewWaitingInteraction &&
+                (newStatus == CortexStepStatus.WAITING || newStatus == CortexStepStatus.BLOCKED)
+        }
         val settledFromActiveRun = (
             previousStatus == CortexStepStatus.IN_PROGRESS ||
                 previousStatus == CortexStepStatus.PENDING

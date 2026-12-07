@@ -50,7 +50,7 @@ public enum UserGreetingFormatter: Sendable {
         return extractFromEmail(fallbackEmail)
     }
 
-    /// Builds the centered Home (`UE01`) hero greeting copy.
+    /// Builds the centered Home (`UE01`) hero greeting headline.
     public static func homeHeroGreeting(
         displayName: String?,
         language: AppLanguage = .english
@@ -58,14 +58,24 @@ public enum UserGreetingFormatter: Sendable {
         let clean = formatGreetingName(displayName)
         if language.isChinese {
             if let clean {
-                return "欢迎回来，\(clean)。\n有什么可以帮你？"
+                return "欢迎回来，\(clean)。"
             }
-            return "欢迎回来。\n有什么可以帮你？"
+            return "欢迎回来。"
         }
         if let clean {
-            return "Welcome back, \(clean).\nWhat can I help with?"
+            return "Welcome back, \(clean)."
         }
-        return "Welcome back.\nWhat can I help with?"
+        return "Welcome back."
+    }
+
+    /// Builds the subtle Home (`UE01`) hero subtitle rendered below the greeting headline.
+    public static func homeHeroSubtitle(
+        language: AppLanguage = .english
+    ) -> String {
+        if language.isChinese {
+            return "你的个人开发智能体"
+        }
+        return "Your personal dev agent"
     }
 
     /// Builds the dimmed Add Context popover backdrop greeting copy.

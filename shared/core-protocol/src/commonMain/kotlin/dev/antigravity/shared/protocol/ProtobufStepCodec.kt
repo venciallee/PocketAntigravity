@@ -263,6 +263,9 @@ public object ProtobufStepCodec {
         public val sawMainTrajectory: Boolean,
         public val runStatus: CortexStepStatus? = null,
         public val fullyIdle: Boolean = false,
+        public val mainWaitingSteps: List<CascadeStep> = emptyList(),
+        public val subtrajectoryWaitingStepsByKey: Map<String, List<CascadeStep>> = emptyMap(),
+        public val hasSubtrajectoryUpdates: Boolean = false,
     )
 
     public data class DecodedAgentStateUpdate(
@@ -272,6 +275,9 @@ public object ProtobufStepCodec {
         public val sawMainTrajectory: Boolean,
         public val runStatus: CortexStepStatus?,
         public val fullyIdle: Boolean,
+        public val mainWaitingSteps: List<CascadeStep> = emptyList(),
+        public val subtrajectoryWaitingStepsByKey: Map<String, List<CascadeStep>> = emptyMap(),
+        public val hasSubtrajectoryUpdates: Boolean = false,
     )
 
     /**
@@ -332,6 +338,9 @@ public object ProtobufStepCodec {
         var sawMainTrajectory = false
         var runStatus: CortexStepStatus? = null
         var fullyIdle = false
+        var mainWaitingSteps: List<CascadeStep> = emptyList()
+        val subtrajWaitingByKey = linkedMapOf<String, List<CascadeStep>>()
+        var hasSubtrajectoryUpdates = false
 
         while (cursor.offset < data.size) {
             val tag = readVarint(data, cursor) ?: break
@@ -352,6 +361,11 @@ public object ProtobufStepCodec {
                     if (parsed.steps.isNotEmpty()) steps = parsed.steps
                     if (parsed.runStatus != null) runStatus = parsed.runStatus
                     if (parsed.fullyIdle) fullyIdle = true
+                    if (parsed.mainWaitingSteps.isNotEmpty()) mainWaitingSteps = parsed.mainWaitingSteps
+                    if (parsed.hasSubtrajectoryUpdates) {
+                        hasSubtrajectoryUpdates = true
+                        subtrajWaitingByKey.putAll(parsed.subtrajectoryWaitingStepsByKey)
+                    }
                 }
                 fieldNumber == 3 && wireType == 2 -> {
                     val sub = readLengthDelimited(data, cursor) ?: break
@@ -374,13 +388,23 @@ public object ProtobufStepCodec {
             sawMainTrajectory = sawMainTrajectory,
             runStatus = runStatus,
             fullyIdle = fullyIdle,
+            mainWaitingSteps = mainWaitingSteps,
+            subtrajectoryWaitingStepsByKey = subtrajWaitingByKey,
+            hasSubtrajectoryUpdates = hasSubtrajectoryUpdates,
         )
     }
 
-    private data class DecodedMainTrajectory(
+    private data class DecodedTrajectoryUpdate(
         val steps: List<CascadeStep>,
         val totalLength: Int?,
         val sawMainTrajectory: Boolean,
+        val waitingSteps: List<CascadeStep>,
+        val parentConversationId: String?,
+        val subagentRole: String?,
+        val subagentTypeName: String?,
+        val status: CortexStepStatus?,
+        val fullyIdle: Boolean,
+        val killed: Boolean,
     )
 
     public fun decodeAgentStateUpdate(
@@ -389,11 +413,15 @@ public object ProtobufStepCodec {
     ): DecodedAgentStateUpdate {
         val cursor = Cursor(0)
         var conversationId = cascadeId
+        var mainTrajectoryId: String? = null
         var steps: List<CascadeStep> = emptyList()
         var totalLength: Int? = null
         var sawMainTrajectory = false
         var runStatus: CortexStepStatus? = null
         var fullyIdle = false
+        var mainWaitingSteps: List<CascadeStep> = emptyList()
+        val subtrajWaitingByKey = linkedMapOf<String, List<CascadeStep>>()
+        var hasSubtrajectoryUpdates = false
         while (cursor.offset < data.size) {
             val tag = readVarint(data, cursor) ?: break
             val fieldNumber = (tag shr 3).toInt()
@@ -403,6 +431,10 @@ public object ProtobufStepCodec {
                     val sub = readLengthDelimited(data, cursor) ?: break
                     val s = sub.decodeToString()
                     if (s.isNotEmpty()) conversationId = s
+                }
+                fieldNumber == 2 && wireType == 2 -> {
+                    val sub = readLengthDelimited(data, cursor) ?: break
+                    nonEmpty(sub.decodeToString())?.let { mainTrajectoryId = it }
                 }
                 fieldNumber == 3 && wireType == 0 -> {
                     val raw = readVarint(data, cursor)?.toInt() ?: 0
@@ -415,10 +447,53 @@ public object ProtobufStepCodec {
                 }
                 fieldNumber == 7 && wireType == 2 -> {
                     val mainTrajBytes = readLengthDelimited(data, cursor) ?: break
-                    val parsed = decodeMainTrajectoryUpdate(mainTrajBytes, cascadeId)
+                    val parsed = decodeTrajectoryUpdate(
+                        data = mainTrajBytes,
+                        ownerCascadeId = cascadeId,
+                        defaultTargetCascadeId = cascadeId,
+                        defaultTrajectoryId = mainTrajectoryId,
+                    )
                     if (parsed.sawMainTrajectory) sawMainTrajectory = true
                     if (parsed.totalLength != null) totalLength = parsed.totalLength
                     if (parsed.steps.isNotEmpty()) steps = parsed.steps
+                    if (parsed.waitingSteps.isNotEmpty()) mainWaitingSteps = parsed.waitingSteps
+                }
+                fieldNumber == 8 && wireType == 2 -> {
+                    val entryBytes = readLengthDelimited(data, cursor) ?: break
+                    val subKey = nonEmpty(extractStringField(entryBytes, 1))
+                    val subValBytes = extractMessageField(entryBytes, 2)
+                    if (subKey != null && subValBytes != null) {
+                        hasSubtrajectoryUpdates = true
+                        val parsed = decodeTrajectoryUpdate(
+                            data = subValBytes,
+                            ownerCascadeId = cascadeId,
+                            defaultTargetCascadeId = null,
+                            defaultTrajectoryId = subKey,
+                        )
+                        val isTerminal = parsed.killed ||
+                            parsed.fullyIdle ||
+                            parsed.status == CortexStepStatus.DONE ||
+                            parsed.status == CortexStepStatus.CANCELLED ||
+                            parsed.status == CortexStepStatus.ERROR
+                        if (isTerminal) {
+                            subtrajWaitingByKey[subKey] = emptyList()
+                        } else {
+                            val subTargetCascadeId = if (!parsed.parentConversationId.isNullOrBlank()) subKey else null
+                            val rawWaiting = parsed.waitingSteps.ifEmpty {
+                                parsed.steps.filter { it.isWaitingForUser }
+                            }
+                            subtrajWaitingByKey[subKey] = rawWaiting.map { ws ->
+                                ws.copy(
+                                    cascadeId = cascadeId,
+                                    sourceCascadeId = ws.sourceCascadeId ?: subTargetCascadeId,
+                                    sourceTrajectoryId = ws.sourceTrajectoryId ?: subKey,
+                                    sourceStepIndex = ws.sourceStepIndex ?: ws.stepIndex,
+                                    subagentRole = ws.subagentRole ?: parsed.subagentRole,
+                                    subagentTypeName = ws.subagentTypeName ?: parsed.subagentTypeName,
+                                )
+                            }
+                        }
+                    }
                 }
                 fieldNumber == 18 && wireType == 0 -> {
                     val v = readVarint(data, cursor) ?: break
@@ -437,30 +512,95 @@ public object ProtobufStepCodec {
             sawMainTrajectory = sawMainTrajectory,
             runStatus = runStatus,
             fullyIdle = fullyIdle,
+            mainWaitingSteps = mainWaitingSteps,
+            subtrajectoryWaitingStepsByKey = subtrajWaitingByKey,
+            hasSubtrajectoryUpdates = hasSubtrajectoryUpdates,
         )
     }
 
-    private fun decodeMainTrajectoryUpdate(
+    private fun decodeTrajectoryUpdate(
         data: ByteArray,
-        cascadeId: String,
-    ): DecodedMainTrajectory {
+        ownerCascadeId: String,
+        defaultTargetCascadeId: String?,
+        defaultTrajectoryId: String?,
+    ): DecodedTrajectoryUpdate {
         val cursor = Cursor(0)
         var steps: List<CascadeStep> = emptyList()
         var totalLength: Int? = null
+        val waitingSteps = mutableListOf<CascadeStep>()
+        var parentConversationId: String? = null
+        var subagentRole: String? = null
+        var subagentTypeName: String? = null
+        var status: CortexStepStatus? = null
+        var fullyIdle = false
+        var killed = false
+
         while (cursor.offset < data.size) {
             val tag = readVarint(data, cursor) ?: break
             val fieldNumber = (tag shr 3).toInt()
             val wireType = (tag and 0x07UL).toInt()
-            if (fieldNumber == 1 && wireType == 2) {
-                val stepsUpdateBytes = readLengthDelimited(data, cursor) ?: break
-                val parsed = decodeStepsUpdate(stepsUpdateBytes, cascadeId)
-                steps = parsed.first
-                totalLength = parsed.second
-            } else {
-                skipField(wireType, data, cursor)
+            when {
+                fieldNumber == 1 && wireType == 2 -> {
+                    val stepsUpdateBytes = readLengthDelimited(data, cursor) ?: break
+                    val parsed = decodeStepsUpdate(stepsUpdateBytes, ownerCascadeId)
+                    steps = parsed.first
+                    totalLength = parsed.second
+                }
+                fieldNumber == 5 && wireType == 2 -> {
+                    val metaBytes = readLengthDelimited(data, cursor) ?: break
+                    nonEmpty(extractStringField(metaBytes, 5))?.let { parentConversationId = it }
+                    if (parentConversationId == null) {
+                        nonEmpty(extractStringField(metaBytes, 6))?.let { parentConversationId = it }
+                    }
+                    extractMessageField(metaBytes, 8)?.let { specBytes ->
+                        nonEmpty(extractStringField(specBytes, 1))?.let { subagentTypeName = it }
+                        nonEmpty(extractStringField(specBytes, 2))?.let { subagentRole = it }
+                    }
+                }
+                fieldNumber == 6 && wireType == 0 -> {
+                    val raw = readVarint(data, cursor)?.toInt() ?: 0
+                    status = CortexStepStatus.fromCascadeRunStatusCode(raw)
+                }
+                fieldNumber == 9 && wireType == 2 -> {
+                    val swiBytes = readLengthDelimited(data, cursor) ?: break
+                    val stepBytes = extractMessageField(swiBytes, 1)
+                    val idx = extractVarintField(swiBytes, 2)?.toInt() ?: waitingSteps.size
+                    if (stepBytes != null) {
+                        decodeSingleStep(stepBytes, ownerCascadeId, idx)?.let { decoded ->
+                            waitingSteps.add(
+                                decoded.copy(
+                                    cascadeId = ownerCascadeId,
+                                    stepIndex = idx,
+                                    status = if (decoded.isWaitingForUser) decoded.status else CortexStepStatus.WAITING,
+                                    sourceCascadeId = decoded.sourceCascadeId ?: defaultTargetCascadeId,
+                                    sourceTrajectoryId = decoded.sourceTrajectoryId ?: defaultTrajectoryId,
+                                    sourceStepIndex = decoded.sourceStepIndex ?: idx,
+                                )
+                            )
+                        }
+                    }
+                }
+                fieldNumber == 10 && wireType == 0 -> {
+                    if ((readVarint(data, cursor) ?: 0UL) != 0UL) fullyIdle = true
+                }
+                fieldNumber == 11 && wireType == 0 -> {
+                    if ((readVarint(data, cursor) ?: 0UL) != 0UL) killed = true
+                }
+                else -> skipField(wireType, data, cursor)
             }
         }
-        return DecodedMainTrajectory(steps, totalLength, true)
+        return DecodedTrajectoryUpdate(
+            steps = steps,
+            totalLength = totalLength,
+            sawMainTrajectory = true,
+            waitingSteps = waitingSteps,
+            parentConversationId = parentConversationId,
+            subagentRole = subagentRole ?: subagentTypeName,
+            subagentTypeName = subagentTypeName,
+            status = status,
+            fullyIdle = fullyIdle,
+            killed = killed,
+        )
     }
 
     private fun decodeStepsUpdate(
@@ -839,6 +979,7 @@ public object ProtobufStepCodec {
         var deferredCodeActionBytes: ByteArray? = null
         var sourceTrajectoryId: String? = null
         var sourceStepIndex: Int? = null
+        var sourceCascadeId: String? = null
 
         while (cursor.offset < data.size) {
             val tag = readVarint(data, cursor) ?: break
@@ -863,10 +1004,11 @@ public object ProtobufStepCodec {
                 fieldNumber == 5 && wireType == 2 -> {
                     readLengthDelimited(data, cursor)?.let { nested ->
                         extractTimestampEpochMs(nested, targetField = 1)?.let { createdAtEpochMs = it }
-                        // CortexStepMetadata field 20 = SourceTrajectoryStepInfo { 1: trajectory_id, 2: step_index }
+                        // CortexStepMetadata field 20 = SourceTrajectoryStepInfo { 1: trajectory_id, 2: step_index, 4: cascade_id }
                         extractMessageField(nested, 20)?.let { srcInfo ->
                             nonEmpty(extractStringField(srcInfo, 1))?.let { sourceTrajectoryId = it }
                             extractVarintField(srcInfo, 2)?.toInt()?.let { sourceStepIndex = it }
+                            nonEmpty(extractStringField(srcInfo, 4))?.let { sourceCascadeId = it }
                         }
                     }
                 }
@@ -1261,6 +1403,7 @@ public object ProtobufStepCodec {
             fallbackSummary = finalFallbackSummary,
             sourceTrajectoryId = sourceTrajectoryId,
             sourceStepIndex = sourceStepIndex,
+            sourceCascadeId = sourceCascadeId,
         )
     }
 

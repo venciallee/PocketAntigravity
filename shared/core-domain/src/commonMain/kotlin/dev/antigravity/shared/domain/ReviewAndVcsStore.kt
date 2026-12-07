@@ -10,6 +10,7 @@ import dev.antigravity.shared.model.GitCommitResult
 import dev.antigravity.shared.model.PlanInlineComment
 import dev.antigravity.shared.model.PlanProposedFileChange
 import dev.antigravity.shared.protocol.AntigravityKmpRpcClient
+import dev.antigravity.shared.protocol.AntigravityRpcError
 import dev.antigravity.shared.protocol.HostCapability
 import dev.antigravity.shared.protocol.ProtocolCompatibilityEngine
 import dev.antigravity.shared.protocol.currentTimeMillis
@@ -36,12 +37,47 @@ public data class ReviewAndVcsState(
     public val diffLineComments: List<DiffLineComment> = emptyList(),
     public val lastCommitResult: GitCommitResult? = null,
     public val lastCapabilityError: String? = null,
+    /** `true` while a live `GetTurnDiff` request is in flight. */
+    public val isLoadingTurnDiff: Boolean = false,
+    /** Why the last live turn-diff load failed (cleared on the next attempt); `diffs` may still hold a fallback. */
+    public val turnDiffLoadFailure: DiffLoadFailure? = null,
 ) {
     public val selectedArtifact: ArtifactSnapshot?
         get() = artifacts.firstOrNull { it.artifactPath == selectedArtifactPath } ?: artifacts.firstOrNull()
 
     public val selectedDiffFile: FilePatchDiff?
         get() = diffs.getOrNull(selectedDiffFileIndex) ?: diffs.firstOrNull()
+}
+
+/**
+ * Why a live turn-diff load failed, rendered inline by the diff screens so a failure never reads
+ * as "no changed files".
+ */
+public data class DiffLoadFailure(
+    public val kind: Kind,
+    public val detail: String,
+) {
+    public enum class Kind {
+        /** HTTP 401/403: the host rejected this session. */
+        AUTH,
+
+        /** The host does not implement `GetTurnDiff`; retrying will not help. */
+        UNSUPPORTED,
+        OTHER,
+    }
+
+    public companion object {
+        public fun from(error: Throwable, unsupportedMessage: String): DiffLoadFailure {
+            val isAuth = error is AntigravityRpcError.Unauthorized ||
+                (error is AntigravityRpcError.HttpError && (error.statusCode == 401 || error.statusCode == 403))
+            return when {
+                isAuth -> DiffLoadFailure(Kind.AUTH, error.message?.takeIf { it.isNotBlank() } ?: "Unauthorized (401/403)")
+                ProtocolCompatibilityEngine.isMethodUnimplementedError(error) ->
+                    DiffLoadFailure(Kind.UNSUPPORTED, unsupportedMessage)
+                else -> DiffLoadFailure(Kind.OTHER, error.message?.takeIf { it.isNotBlank() } ?: "Failed to load turn diff")
+            }
+        }
+    }
 }
 
 /**
@@ -81,6 +117,7 @@ public class ReviewAndVcsStore(
                 diffLineComments = diffLineComments,
                 lastCommitResult = null,
                 lastCapabilityError = null,
+                turnDiffLoadFailure = null,
             )
         }
     }
@@ -198,6 +235,7 @@ public class ReviewAndVcsStore(
                 selectedDiffFileIndex = 0,
                 selectedDiffLineNumber = -1,
                 lastCapabilityError = null,
+                turnDiffLoadFailure = null,
             )
         }
     }
@@ -237,6 +275,7 @@ public class ReviewAndVcsStore(
             }
             return _state.value.diffs
         }
+        _state.update { it.copy(isLoadingTurnDiff = true, turnDiffLoadFailure = null) }
         return try {
             val fetched = client.getTurnDiff(
                 cascadeId = cascadeId,
@@ -267,6 +306,13 @@ public class ReviewAndVcsStore(
         } catch (c: CancellationException) {
             throw c
         } catch (e: Throwable) {
+            val unsupportedMessage = if (ProtocolCompatibilityEngine.isMethodUnimplementedError(e)) {
+                client.capabilityProfile().userFacingUnsupportedMessage(HostCapability.TURN_DIFF)
+            } else {
+                ""
+            }
+            val failure = DiffLoadFailure.from(e, unsupportedMessage)
+            _state.update { it.copy(turnDiffLoadFailure = failure) }
             val synthesized = if (fallbackSteps.isNotEmpty()) {
                 FilePatchDiff.synthesizeFromSteps(fallbackSteps)
             } else {
@@ -287,13 +333,10 @@ public class ReviewAndVcsStore(
                 }
                 return synthesized
             }
-            val msg = if (ProtocolCompatibilityEngine.isMethodUnimplementedError(e)) {
-                client.capabilityProfile().userFacingUnsupportedMessage(HostCapability.TURN_DIFF)
-            } else {
-                e.message ?: "Failed to load turn diff"
-            }
-            recordCapabilityError(msg)
+            recordCapabilityError(failure.detail)
             _state.value.diffs
+        } finally {
+            _state.update { it.copy(isLoadingTurnDiff = false) }
         }
     }
 

@@ -182,19 +182,25 @@ public struct KmpLiveChatUpdate: Sendable, Equatable {
     public let totalLength: Int?
     public let runStatus: String?
     public let isSnapshotComplete: Bool
+    public let pendingWaitingSteps: [CascadeStep]
+    public let hasWaitingStepsUpdate: Bool
 
     public init(
         cascadeId: String,
         steps: [CascadeStep],
         totalLength: Int? = nil,
         runStatus: String? = nil,
-        isSnapshotComplete: Bool = false
+        isSnapshotComplete: Bool = false,
+        pendingWaitingSteps: [CascadeStep] = [],
+        hasWaitingStepsUpdate: Bool = false
     ) {
         self.cascadeId = cascadeId
         self.steps = steps
         self.totalLength = totalLength
         self.runStatus = runStatus
         self.isSnapshotComplete = isSnapshotComplete
+        self.pendingWaitingSteps = pendingWaitingSteps
+        self.hasWaitingStepsUpdate = hasWaitingStepsUpdate
     }
 }
 
@@ -230,6 +236,11 @@ public protocol AntigravityKmpEnginePort: Sendable {
 
     func probeHostReachability(allowCrossHostFallback: Bool) async throws -> HostReachabilityProbeResult
     func probeHostReachability(allowCrossHostFallback: Bool, verifyEndToEnd: Bool) async throws -> HostReachabilityProbeResult
+    func probeHostReachability(
+        allowCrossHostFallback: Bool,
+        verifyEndToEnd: Bool,
+        deferOfflineTransition: Bool
+    ) async throws -> HostReachabilityProbeResult
 
     func refreshWorkspacesAndSummaries(
         hostScope: AgentsHostFilterScope,
@@ -412,6 +423,8 @@ public protocol AntigravityKmpEnginePort: Sendable {
 
     func onBackground()
     func onForeground() async
+    func ensureSummaryStreamRunning(forceRestart: Bool) async -> Bool
+    func stopSummaryStream()
     func resetTransportConnectionPool(reason: String, force: Bool) async
     func renewCloudSessionIfStale(force: Bool) async -> Bool
     func disconnectAndClearCredentials() async
@@ -760,6 +773,17 @@ public extension AntigravityKmpEnginePort {
         try await probeHostReachability(allowCrossHostFallback: allowCrossHostFallback)
     }
 
+    func probeHostReachability(
+        allowCrossHostFallback: Bool,
+        verifyEndToEnd: Bool,
+        deferOfflineTransition: Bool
+    ) async throws -> HostReachabilityProbeResult {
+        try await probeHostReachability(
+            allowCrossHostFallback: allowCrossHostFallback,
+            verifyEndToEnd: verifyEndToEnd
+        )
+    }
+
     func forceSyncSteps(
         cascadeId: String,
         knownStepCount: Int,
@@ -859,6 +883,8 @@ public extension AntigravityKmpEnginePort {
     var isUsingShortPollingFallback: Bool { false }
     var connectionDiagnosticsReport: String { "" }
     var hasActiveBackendClient: Bool { true }
+    func ensureSummaryStreamRunning(forceRestart: Bool) async -> Bool { false }
+    func stopSummaryStream() {}
     func resetTransportConnectionPool(reason: String, force: Bool) async {}
     func renewCloudSessionIfStale(force: Bool) async -> Bool { false }
 

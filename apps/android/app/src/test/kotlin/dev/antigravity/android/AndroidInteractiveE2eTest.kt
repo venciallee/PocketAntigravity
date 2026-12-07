@@ -64,6 +64,10 @@ import dev.antigravity.shared.model.RemoteConnectionChannel
 import dev.antigravity.shared.model.RemoteHostInstance
 import dev.antigravity.shared.model.RequestedInteraction
 import dev.antigravity.shared.model.ThinkingEffortLevel
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.http.HttpStatusCode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -599,11 +603,14 @@ class AndroidInteractiveE2eTest {
         }
 
         composeRule.onNodeWithTag("diff-summary-pill").assertIsDisplayed()
-        composeRule.onNodeWithTag("diff-file-switcher").assertIsDisplayed()
-        composeRule.onNodeWithTag("diff-file-chip-0").assertIsDisplayed()
-        composeRule.onNodeWithTag("diff-active-file-bar").assertIsDisplayed()
+        composeRule.onNodeWithTag("diff-file-header-0").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-open-file-0").assertIsDisplayed()
         composeRule.onNodeWithTag("diff-line-29").assertIsDisplayed()
-        composeRule.onNodeWithTag("diff-tap-line-hint").assertIsDisplayed()
+        // The Go-to-file list stays closed until the summary pill is tapped.
+        composeRule.onNodeWithTag("diff-file-switcher").assertDoesNotExist()
+        composeRule.onNodeWithTag("diff-file-chip-0").assertDoesNotExist()
+        // Verification mode has no live host, so there is no revert menu.
+        composeRule.onNodeWithTag("btn-file-menu-0").assertDoesNotExist()
 
         // Non-protocol clutter & default-open comment card must NOT exist
         composeRule.onNodeWithTag("btn-accept-all-diffs").assertDoesNotExist()
@@ -620,10 +627,31 @@ class AndroidInteractiveE2eTest {
         composeRule.waitForIdle()
         assertTrue(coordinator.reviewStore.state.value.diffLineComments.any { it.lineNumber == 29 && it.sentToAgent })
 
-        // Switch files via file chip strip
-        composeRule.onNodeWithTag("diff-file-chip-1").performClick()
+        // All files are in one list; the tap hint closes it.
+        composeRule.onNodeWithTag("diff-file-list").performScrollToNode(hasTestTag("diff-file-header-3"))
+        composeRule.onNodeWithTag("diff-file-list").performScrollToNode(hasTestTag("diff-tap-line-hint"))
+        composeRule.onNodeWithTag("diff-tap-line-hint").assertIsDisplayed()
+
+        // Go to file: summary pill -> list -> row 1 scrolls to that file's header.
+        composeRule.onNodeWithTag("diff-summary-pill").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("diff-file-switcher").assertIsDisplayed()
+        composeRule.onNodeWithTag("diff-file-row-3").assertIsDisplayed()
+        composeRule.onNodeWithTag("diff-file-row-1").performClick()
         composeRule.waitForIdle()
         assertEquals(1, coordinator.reviewStore.state.value.selectedDiffFileIndex)
+        composeRule.onNodeWithTag("diff-file-switcher").assertDoesNotExist()
+        composeRule.onNodeWithTag("diff-file-header-1").assertIsDisplayed()
+
+        // The header's open button shows that file alone, without offering the full review again.
+        composeRule.onNodeWithTag("btn-open-file-1").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("sheet-single-file-diff").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-single-file-open-full-review").assertDoesNotExist()
+        composeRule.onNodeWithTag("btn-single-file-done").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("sheet-single-file-diff").assertDoesNotExist()
+        composeRule.onNodeWithTag("diff-file-header-1").assertIsDisplayed()
     }
 
     @Test
@@ -2357,9 +2385,11 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("settings-permissions-scope-local").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("settings-permissions-scope-remote").performScrollTo().assertIsDisplayed()
 
-        // Local tab updates global localPermissionPreset
+        // Local tab updates global localPermissionPreset (preset writes run on the coordinator's work dispatcher)
         composeRule.onNodeWithTag("permission-preset-auto").performScrollTo().performClick()
-        composeRule.waitForIdle()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            coordinator.settingsStore.state.value.localPermissionPreset == AgentPermissionPreset.AUTO
+        }
         assertEquals(AgentPermissionPreset.AUTO, coordinator.settingsStore.state.value.localPermissionPreset)
 
         // Switching to Remote tab shows 3 Remote presets (no Auto) and updates remotePermissionPreset
@@ -2367,7 +2397,9 @@ class AndroidInteractiveE2eTest {
         composeRule.waitForIdle()
         assertEquals(0, composeRule.onAllNodesWithTag("permission-preset-remote-auto").fetchSemanticsNodes().size)
         composeRule.onNodeWithTag("permission-preset-remote-request_review").performScrollTo().performClick()
-        composeRule.waitForIdle()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            coordinator.settingsStore.state.value.remotePermissionPreset == AgentPermissionPreset.REQUEST_REVIEW
+        }
         assertEquals(AgentPermissionPreset.REQUEST_REVIEW, coordinator.settingsStore.state.value.remotePermissionPreset)
         assertEquals(AgentPermissionPreset.AUTO, coordinator.settingsStore.state.value.localPermissionPreset)
     }
@@ -4079,6 +4111,88 @@ class AndroidInteractiveE2eTest {
     }
 
     @Test
+    fun liveTurnDiffLoadFailureShowsReasonAndRetryInsteadOfEmptyState() {
+        val coordinator = AntigravityCoreCoordinator()
+        coordinator.isVerificationMode = false
+        val cid = "live-review-auth-failed"
+        coordinator.chatStore.setActiveCascade(cid, markLoadingIfEmpty = false)
+        coordinator.reviewStore.resetForConversation()
+        kotlinx.coroutines.runBlocking {
+            coordinator.reviewStore.refreshTurnDiff(
+                client = rpcClientRespondingWith(HttpStatusCode.Unauthorized),
+                cascadeId = cid,
+            )
+        }
+
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                dev.antigravity.android.ui.review.TurnDiffReviewScreen(coordinator = coordinator, onBack = {})
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("diff-load-failed").assertIsDisplayed()
+        composeRule.onNodeWithText("The host rejected access", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-diff-retry").assertIsDisplayed()
+        composeRule.onNodeWithTag("diff-empty-state").assertDoesNotExist()
+    }
+
+    @Test
+    fun liveTurnDiffRefreshFailureKeepsRecordedEditsAndShowsBanner() {
+        val coordinator = AntigravityCoreCoordinator()
+        coordinator.isVerificationMode = false
+        val cid = "live-review-refresh-failed"
+        coordinator.chatStore.setActiveCascade(cid, markLoadingIfEmpty = false)
+        coordinator.reviewStore.resetForConversation()
+        val editStep = CascadeStep(
+            cascadeId = cid,
+            stepIndex = 1,
+            type = CortexStepType.CODE_ACTION,
+            status = CortexStepStatus.DONE,
+            codeAction = dev.antigravity.shared.model.CodeActionPayload(
+                targetFileUri = "file:///Users/dev/workspace/sample-svc/middleware/ratelimit.go",
+                description = "Add per-tenant bucket",
+                additions = 1,
+                deletions = 0,
+                diffPreviewLines = listOf("@@ -18,2 +18,3 @@", " type bucket struct {", "+    mu sync.Mutex", " }"),
+            ),
+        )
+        kotlinx.coroutines.runBlocking {
+            coordinator.reviewStore.refreshTurnDiff(
+                client = rpcClientRespondingWith(HttpStatusCode.GatewayTimeout),
+                cascadeId = cid,
+                fallbackSteps = listOf(editStep),
+            )
+        }
+
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                dev.antigravity.android.ui.review.TurnDiffReviewScreen(coordinator = coordinator, onBack = {})
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("diff-refresh-failed-banner").assertIsDisplayed()
+        composeRule.onNodeWithText("    mu sync.Mutex", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("diff-hunk-gap", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("17 unchanged lines", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("diff-load-failed").assertDoesNotExist()
+    }
+
+    /** Client for a stand-in host that answers every RPC with [status]. */
+    private fun rpcClientRespondingWith(status: HttpStatusCode) =
+        dev.antigravity.shared.protocol.AntigravityKmpRpcClient(
+            host = RemoteHostInstance(
+                instanceId = "lan-dev",
+                hostname = "dev-mac",
+                channel = RemoteConnectionChannel.DIRECT_HOST,
+                endpointUrl = "http://127.0.0.1:9",
+                isOnline = true,
+            ),
+            httpClientOverride = HttpClient(MockEngine { respond("host error", status) }),
+        )
+
+    @Test
     fun atc56_cloudOnlyOnlineShowsCloudHeroInSettingsAndCloudOnlyPillOnHomeWhileLocalMacsStayOffline() {
         val offlineMacUuid = "offline-mac-android-e2e-1"
         val coordinator = AntigravityCoreCoordinator(
@@ -4602,7 +4716,13 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("home-demo-mode-banner").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
 
-        // 3. Tapping the Demo banner cleanly exits Demo Mode and returns to Pairing ready for real hosts
+        // 3. Tapping the Demo banner cleanly exits Demo Mode and returns to Pairing ready for real hosts.
+        //    Credential teardown runs on the coordinator's background work dispatcher, so wait for the
+        //    Pairing route (which is only shown once exitInteractiveDemoMode() completes).
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            !coordinator.isInteractiveDemoMode &&
+                composeRule.onAllNodesWithTag("welcome-pairing-screen").fetchSemanticsNodes().isNotEmpty()
+        }
         assertFalse(coordinator.isInteractiveDemoMode)
         assertFalse(coordinator.isVerificationMode)
         assertFalse(coordinator.connectionState.value.hasPairedBackend)

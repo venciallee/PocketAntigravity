@@ -605,8 +605,24 @@ fun CascadeChatScreen(
 
     val isCascadeStreaming = coordinator.isCascadeActivelyStreaming(activeCascadeId)
     val isMidTurnStreaming = coordinator.isMidTurnStreamingForComposer(activeCascadeId)
-    val pendingWaitingStep = remember(chatState.activeSteps) {
-        chatState.activeSteps.lastOrNull { it.isWaitingForUser }
+    val pendingSubagentWaitingSteps = remember(
+        chatState.activeSteps,
+        chatState.pendingSubagentWaitingStepsByCascadeId,
+        activeSummary?.pendingWaitingSteps,
+        activeCascadeId,
+    ) {
+        val mainKeys = chatState.activeSteps
+            .filter { it.isWaitingForUser }
+            .mapTo(HashSet()) { it.waitingInteractionKey }
+        val fromChat = chatState.pendingSubagentWaitingStepsByCascadeId[activeCascadeId].orEmpty()
+        val fromSummary = activeSummary?.pendingWaitingSteps.orEmpty()
+        (fromChat + fromSummary)
+            .filter { it.isWaitingForUser && (it.isSubagentWaitingStep || it.waitingInteractionKey !in mainKeys) }
+            .distinctBy { it.waitingInteractionKey }
+    }
+    val pendingWaitingStep = remember(chatState.activeSteps, pendingSubagentWaitingSteps) {
+        pendingSubagentWaitingSteps.lastOrNull()
+            ?: chatState.activeSteps.lastOrNull { it.isWaitingForUser }
     }
 
     fun dispatchWaitingInteractionDecision(step: CascadeStep, decision: InteractionDecision) {
@@ -621,6 +637,7 @@ fun CascadeChatScreen(
                         cascadeId = activeCascadeId,
                         stepIndex = step.stepIndex,
                         approved = true,
+                        waitingInteractionKey = step.waitingInteractionKey,
                     )
                 }
             } else {
@@ -628,6 +645,7 @@ fun CascadeChatScreen(
                     cascadeId = activeCascadeId,
                     stepIndex = step.stepIndex,
                     approved = decision != InteractionDecision.Reject,
+                    waitingInteractionKey = step.waitingInteractionKey,
                 )
             }
             return
@@ -638,6 +656,7 @@ fun CascadeChatScreen(
             cascadeId = activeCascadeId,
             stepIndex = step.stepIndex,
             approved = decision != InteractionDecision.Reject,
+            waitingInteractionKey = step.waitingInteractionKey,
         )
         scope.launch {
             var approvalFailed = false
@@ -3053,6 +3072,62 @@ fun CascadeChatScreen(
                                             }
                                         }
                                     },
+                                )
+                            }
+                        }
+                    }
+
+                    if (pendingSubagentWaitingSteps.isNotEmpty()) {
+                        item(key = "chat-subagent-blocked-header") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 4.dp, vertical = 4.dp)
+                                    .testTag("chat-subagent-blocked-header"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(colors.statusWaiting),
+                                )
+                                Text(
+                                    text = if (pendingSubagentWaitingSteps.size == 1) {
+                                        tr("1 subagent blocked", "1 个子代理等待审批")
+                                    } else {
+                                        tr(
+                                            "${pendingSubagentWaitingSteps.size} subagents blocked",
+                                            "${pendingSubagentWaitingSteps.size} 个子代理等待审批",
+                                        )
+                                    },
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.inkSecondary,
+                                )
+                            }
+                        }
+                        val dockedWaitingKey = if (!coordinator.isVerificationMode) {
+                            pendingWaitingStep?.waitingInteractionKey
+                        } else {
+                            null
+                        }
+                        val inlineSubagentWaitings = pendingSubagentWaitingSteps.filter {
+                            it.waitingInteractionKey != dockedWaitingKey
+                        }
+                        items(
+                            items = inlineSubagentWaitings,
+                            key = { "subagent-waiting-${it.waitingInteractionKey}" },
+                        ) { subStep ->
+                            val req = subStep.effectiveRequestedInteraction
+                            if (req != null) {
+                                GenericFallbackInteractionCard(
+                                    step = subStep,
+                                    requested = req,
+                                    onResolve = { decision ->
+                                        dispatchWaitingInteractionDecision(step = subStep, decision = decision)
+                                    },
+                                    onRefresh = { onRetryLoadSteps() },
                                 )
                             }
                         }
@@ -5578,6 +5653,8 @@ private fun GenericFallbackInteractionCard(
     val isCommandPerm = requested.kind == RequestedInteraction.MemberKind.PERMISSION &&
         (permLowerAction == "command" || permLowerAction == "unsandboxed")
     val isUnsandboxedPerm = isCommandPerm && permLowerAction == "unsandboxed"
+    val isExecuteUrlPerm = requested.kind == RequestedInteraction.MemberKind.PERMISSION &&
+        permLowerAction == "execute_url"
     val isFilePerm = requested.kind == RequestedInteraction.MemberKind.PERMISSION &&
         ApprovalDisplayFormatter.isFileAction(permAction)
 
@@ -5586,6 +5663,7 @@ private fun GenericFallbackInteractionCard(
         RequestedInteraction.MemberKind.PERMISSION -> when {
             isUnsandboxedPerm -> Icons.Rounded.Warning
             isCommandPerm -> Icons.Rounded.Terminal
+            isExecuteUrlPerm -> Icons.Rounded.Language
             permLowerAction == "list_dir" || permLowerAction == "create_directory" -> Icons.Rounded.Folder
             isFilePerm -> Icons.Rounded.Description
             else -> Icons.Rounded.Shield
@@ -5818,6 +5896,34 @@ private fun GenericFallbackInteractionCard(
         cornerRadius = 18.dp,
         contentPadding = PaddingValues(14.dp),
     ) {
+        val subRole = step.subagentRole?.trim().orEmpty()
+        if (subRole.isNotEmpty()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    imageVector = if (step.subagentTypeName.equals("browser", ignoreCase = true)) {
+                        Icons.Rounded.Public
+                    } else {
+                        Icons.Rounded.DeviceHub
+                    },
+                    contentDescription = null,
+                    tint = colors.inkSecondary,
+                    modifier = Modifier.size(14.dp),
+                )
+                Text(
+                    text = subRole,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.inkSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+        }
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,

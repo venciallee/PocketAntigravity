@@ -46,6 +46,7 @@ import dev.antigravity.shared.model.SkillSummary
 import dev.antigravity.shared.model.SlashCommandItem
 import dev.antigravity.shared.model.SyncedPermissionSettingsSnapshot
 import dev.antigravity.shared.model.ThinkingEffortLevel
+import dev.antigravity.shared.model.WaitingInteractionPreviewFormatter
 import dev.antigravity.shared.platform.InMemoryPreferencesStore
 import dev.antigravity.shared.platform.InMemorySecretStore
 import dev.antigravity.shared.platform.KeyValuePreferencesStore
@@ -73,10 +74,12 @@ import dev.antigravity.shared.protocol.SapisidHashGenerator
 import dev.antigravity.shared.protocol.TlsEngineConfig
 import dev.antigravity.shared.protocol.currentTimeMillis
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlin.coroutines.ContinuationInterceptor
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
@@ -210,6 +213,17 @@ public class AntigravityCoreCoordinator(
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
     )
     public val notificationEvents: SharedFlow<ConversationNotificationEvent> = _notificationEvents.asSharedFlow()
+
+    private val _userTaskDispatchEvents = MutableSharedFlow<Unit>(
+        replay = 0,
+        extraBufferCapacity = 16,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    public val userTaskDispatchEvents: SharedFlow<Unit> = _userTaskDispatchEvents.asSharedFlow()
+
+    public fun notifyUserTaskDispatched() {
+        _userTaskDispatchEvents.tryEmit(Unit)
+    }
     private val isAppInForegroundState = MutableStateFlow(true)
     private val manuallyCancelledCascadeIds = MutableStateFlow<Set<String>>(emptySet())
     private val lastNotifiedSignatureByCascadeId = MutableStateFlow<Map<String, String>>(emptyMap())
@@ -258,6 +272,9 @@ public class AntigravityCoreCoordinator(
     internal var githubPrStatusClientOverride: GitHubPullRequestStatusClient? = null
     private val externallyOpenedPrKeys = MutableStateFlow<Set<String>>(emptySet())
 
+    private val workDispatcher: CoroutineDispatcher =
+        (scope.coroutineContext[ContinuationInterceptor] as? CoroutineDispatcher) ?: Dispatchers.Default
+
     private val effectiveGithubPrStatusClient: GitHubPullRequestStatusClient
         get() = githubPrStatusClientOverride ?: githubPrStatusClient
 
@@ -286,6 +303,7 @@ public class AntigravityCoreCoordinator(
         onActiveCascadeChanged = { cid ->
             conversationSyncStore.setActiveViewedCascadeId(cid)
         },
+        workDispatcher = workDispatcher,
     )
 
     public val workspaceStore: WorkspaceAndAutomationStore = WorkspaceAndAutomationStore(
@@ -360,6 +378,38 @@ public class AntigravityCoreCoordinator(
     public fun isUsingShortPollingFallback(): Boolean =
         conversationSyncStore.state.value.isUsingShortPollingFallback
 
+    public fun hasActiveSummaryStream(): Boolean =
+        conversationSyncStore.hasActiveSummaryStream()
+
+    /**
+     * Ensures the managed `JetboxSubscribeToSummaries` push stream is active whenever a paired host
+     * is online and networking is foregrounded. Safe to call repeatedly from iOS or Android recovery
+     * paths: does NOT tear down an already-running stream unless [forceRestart] is `true`.
+     */
+    @Throws(Throwable::class)
+    public suspend fun ensureSummaryStreamRunning(forceRestart: Boolean = false): Boolean {
+        if (isVerificationMode) return false
+        val conn = connectionStore.state.value
+        if (conn.isNetworkingSuspended || !conn.isDeviceNetworkReachable || !conn.hasPairedBackend) return false
+        val host = conn.activeHost ?: return false
+        if (!conn.isConnected || !host.isOnline) return false
+        val client = connectionStore.activeClient() ?: return false
+        if (!forceRestart && conversationSyncStore.hasActiveSummaryStream()) {
+            return true
+        }
+        summaryStreamEnabled = true
+        startManagedSummaryStream(client, host)
+        return true
+    }
+
+    /**
+     * Stops any active summary push stream (e.g. when the host platform detects device network loss
+     * so KMP never retries sockets in airplane mode).
+     */
+    public fun stopSummaryStream() {
+        conversationSyncStore.stopSummarySubscriptionStream()
+    }
+
     public fun connectionDiagnosticsReport(): String =
         connectionStore.formatDiagnosticsReport(
             isStreamHealthy = conversationSyncStore.state.value.isStreamHealthy,
@@ -374,7 +424,9 @@ public class AntigravityCoreCoordinator(
         reason: String = "reconnect",
         force: Boolean = false,
     ) {
-        connectionStore.activeClient()?.resetTransportConnectionPool(reason = reason, force = force)
+        withContext(workDispatcher) {
+            connectionStore.activeClient()?.resetTransportConnectionPool(reason = reason, force = force)
+        }
     }
 
     public val chatState: StateFlow<CascadeChatState>
@@ -531,8 +583,9 @@ public class AntigravityCoreCoordinator(
     }
 
     @Throws(Throwable::class)
-    public suspend fun hydratePersistedDeliveryState(): Boolean =
+    public suspend fun hydratePersistedDeliveryState(): Boolean = withContext(workDispatcher) {
         hydratePersistedDeliveryState(nowMs = currentTimeMillis())
+    }
 
     internal suspend fun hydratePersistedDeliveryState(nowMs: Long): Boolean {
         val hasFreshOutbox = chatStore.hydratePersistedDeliveryState(nowMs = nowMs)
@@ -559,6 +612,12 @@ public class AntigravityCoreCoordinator(
 
     @Throws(Throwable::class)
     public suspend fun hydrateOfflineCache() {
+        withContext(workDispatcher) {
+            hydrateOfflineCacheInternal()
+        }
+    }
+
+    private suspend fun hydrateOfflineCacheInternal() {
         conversationSyncStore.hydrateFromCache()
         hydratePersistedDeliveryState()
         val summaries = conversationSyncStore.state.value.summaries
@@ -620,7 +679,7 @@ public class AntigravityCoreCoordinator(
         hostName: String = "Desktop",
         isRestoringSavedSession: Boolean = false,
         startSummaryStream: Boolean = true,
-    ): BackendHandshakeResult {
+    ): BackendHandshakeResult = withContext(workDispatcher) {
         clearInteractiveDemoStateBeforeLiveConnect()
         val handshake = connectionStore.connectDirectLan(
             endpointUrlString = endpointUrlString,
@@ -630,7 +689,7 @@ public class AntigravityCoreCoordinator(
             isRestoringSavedSession = isRestoringSavedSession,
         )
         onHandshakeSucceeded(handshake, startSummaryStream)
-        return handshake
+        handshake
     }
 
     @Throws(Throwable::class)
@@ -644,7 +703,7 @@ public class AntigravityCoreCoordinator(
         isRestoringSavedSession: Boolean = false,
         strictTargetMatch: Boolean = false,
         startSummaryStream: Boolean = true,
-    ): BackendHandshakeResult {
+    ): BackendHandshakeResult = withContext(workDispatcher) {
         clearInteractiveDemoStateBeforeLiveConnect()
         val handshake = connectionStore.connectCloudRelay(
             relayUrlString = relayUrlString,
@@ -657,7 +716,7 @@ public class AntigravityCoreCoordinator(
             strictTargetMatch = strictTargetMatch,
         )
         onHandshakeSucceeded(handshake, startSummaryStream)
-        return handshake
+        handshake
     }
 
     @Throws(Throwable::class)
@@ -665,15 +724,20 @@ public class AntigravityCoreCoordinator(
         rawUri: String,
         fallbackCookie: String = "",
         startSummaryStream: Boolean = true,
-    ): BackendHandshakeResult {
+    ): BackendHandshakeResult = withContext(workDispatcher) {
         clearInteractiveDemoStateBeforeLiveConnect()
         val handshake = connectionStore.connectWithPairingUri(rawUri, fallbackCookie)
         onHandshakeSucceeded(handshake, startSummaryStream)
-        return handshake
+        handshake
     }
 
     @Throws(Throwable::class)
-    public suspend fun restoreSavedSession(startSummaryStream: Boolean = true): BackendHandshakeResult? {
+    public suspend fun restoreSavedSession(startSummaryStream: Boolean = true): BackendHandshakeResult? =
+        withContext(workDispatcher) {
+            restoreSavedSessionInternal(startSummaryStream = startSummaryStream)
+        }
+
+    private suspend fun restoreSavedSessionInternal(startSummaryStream: Boolean = true): BackendHandshakeResult? {
         conversationSyncStore.hydrateFromCache()
         hydratePersistedDeliveryState()
         val handshake = try {
@@ -1355,10 +1419,23 @@ public class AntigravityCoreCoordinator(
     public suspend fun probeHostReachability(
         allowCrossHostFallback: Boolean = true,
         verifyEndToEnd: Boolean = false,
+    ): HostReachabilityProbeResult = withContext(workDispatcher) {
+        probeHostReachabilityInternal(
+            allowCrossHostFallback = allowCrossHostFallback,
+            verifyEndToEnd = verifyEndToEnd,
+            deferOfflineTransition = false,
+        )
+    }
+
+    @Throws(Throwable::class)
+    public suspend fun probeHostReachability(
+        allowCrossHostFallback: Boolean,
+        verifyEndToEnd: Boolean,
+        deferOfflineTransition: Boolean,
     ): HostReachabilityProbeResult = probeHostReachabilityInternal(
         allowCrossHostFallback = allowCrossHostFallback,
         verifyEndToEnd = verifyEndToEnd,
-        deferOfflineTransition = false,
+        deferOfflineTransition = deferOfflineTransition,
     )
 
     internal suspend fun probeHostReachabilityInternal(
@@ -1367,6 +1444,7 @@ public class AntigravityCoreCoordinator(
         deferOfflineTransition: Boolean = false,
     ): HostReachabilityProbeResult {
         val hadClientBefore = connectionStore.hasActiveBackendClient()
+        val previousHostId = connectionStore.state.value.activeHost?.instanceId
         relayTopologyEpoch.update { it + 1L }
         val result = connectionStore.probeHostReachabilityInternal(
             allowCrossHostFallback = allowCrossHostFallback,
@@ -1381,12 +1459,16 @@ public class AntigravityCoreCoordinator(
         if (result.isSelectedHostOnline) {
             consecutiveSyncFailures = 0
             lastBackendActivityAtMs = nowMs
-            if (!hadClientBefore && summaryStreamEnabled) {
-                val client = connectionStore.activeClient()
-                val host = connectionStore.state.value.activeHost
-                if (client != null && host != null && host.isOnline) {
-                    startManagedSummaryStream(client, host)
-                }
+            val client = connectionStore.activeClient()
+            val host = connectionStore.state.value.activeHost
+            val selectedHostChanged = previousHostId != null &&
+                host?.instanceId != null &&
+                previousHostId != host.instanceId
+            val streamNeedsStart = !hadClientBefore ||
+                !conversationSyncStore.hasActiveSummaryStream() ||
+                selectedHostChanged
+            if (summaryStreamEnabled && streamNeedsStart && client != null && host != null && host.isOnline) {
+                startManagedSummaryStream(client, host)
             }
         }
         return result
@@ -1451,16 +1533,46 @@ public class AntigravityCoreCoordinator(
         if (conn.isRefreshingRelayHosts) return null
         connectionStore.setRefreshingRelayHosts(true)
         return try {
+            val previousHostId = conn.activeHost?.instanceId
             val allowCrossHost = conn.selectedHostScope !is AgentsHostFilterScope.LocalHost
-            val probe = probeHostReachability(
+            val shouldDeferOffline = !verifyEndToEnd &&
+                conn.isConnected &&
+                conn.activeHost?.isOnline == true &&
+                conn.activeHost.channel == RemoteConnectionChannel.CLOUD_RELAY
+            var probe = probeHostReachabilityInternal(
                 allowCrossHostFallback = allowCrossHost,
                 verifyEndToEnd = verifyEndToEnd,
+                deferOfflineTransition = shouldDeferOffline,
             )
+            if (!probe.isSelectedHostOnline && shouldDeferOffline) {
+                if (softOfflineConfirmDelayMs > 0L) {
+                    delay(softOfflineConfirmDelayMs)
+                }
+                val confirmConn = connectionStore.state.value
+                if (!confirmConn.isNetworkingSuspended && confirmConn.isDeviceNetworkReachable) {
+                    probe = probeHostReachabilityInternal(
+                        allowCrossHostFallback = allowCrossHost,
+                        verifyEndToEnd = false,
+                        deferOfflineTransition = false,
+                    )
+                    if (probe.isSelectedHostOnline) {
+                        connectionStore.recordDiagnosticEvent(
+                            code = "soft-offline-absorbed",
+                            detail = "Transient passive refresh DISCONNECTED blip absorbed on recheck",
+                        )
+                    }
+                }
+            }
             val updatedConn = connectionStore.state.value
             val client = connectionStore.activeClient()
             val host = updatedConn.activeHost
+            val selectedHostChanged = previousHostId != null &&
+                host?.instanceId != null &&
+                previousHostId != host.instanceId
             if (summaryStreamEnabled && probe.isSelectedHostOnline && client != null && host != null && host.isOnline) {
-                startManagedSummaryStream(client, host)
+                if (!conversationSyncStore.hasActiveSummaryStream() || selectedHostChanged) {
+                    startManagedSummaryStream(client, host)
+                }
             } else if (!probe.isSelectedHostOnline) {
                 conversationSyncStore.stopSummarySubscriptionStream()
             }
@@ -1570,6 +1682,16 @@ public class AntigravityCoreCoordinator(
 
     @Throws(Throwable::class)
     public suspend fun refreshWorkspacesAndSummaries(
+        hostScope: AgentsHostFilterScope? = null,
+        skipRelayListRefresh: Boolean = false,
+    ): FederatedWorkspaceSyncResult = withContext(workDispatcher) {
+        refreshWorkspacesAndSummariesInternal(
+            hostScope = hostScope,
+            skipRelayListRefresh = skipRelayListRefresh,
+        )
+    }
+
+    private suspend fun refreshWorkspacesAndSummariesInternal(
         hostScope: AgentsHostFilterScope? = null,
         skipRelayListRefresh: Boolean = false,
     ): FederatedWorkspaceSyncResult {
@@ -1736,6 +1858,9 @@ public class AntigravityCoreCoordinator(
         return result
     }
 
+    // syncSteps / forceSyncSteps / refreshLatestSteps intentionally do NOT hop to workDispatcher up front:
+    // CascadeChatDomainStore.syncSteps must mark the cascade in-flight synchronously on the caller (UI
+    // de-dupe guards read it right after launching), then it offloads fetch/decode to workDispatcher itself.
     @Throws(Throwable::class)
     public suspend fun syncSteps(
         cascadeId: String,
@@ -1802,9 +1927,9 @@ public class AntigravityCoreCoordinator(
         startIndex: Int,
         knownStepCount: Int = 0,
         instanceUuidOverride: String? = null,
-    ): List<CascadeStep> {
-        if (cascadeId.isBlank() || startIndex < 0) return emptyList()
-        val client = connectionStore.activeClient() ?: return emptyList()
+    ): List<CascadeStep> = withContext(workDispatcher) {
+        if (cascadeId.isBlank() || startIndex < 0) return@withContext emptyList()
+        val client = connectionStore.activeClient() ?: return@withContext emptyList()
         val conn = connectionStore.state.value
         val summary = conversationSyncStore.state.value.summaries.firstOrNull {
             it.cascadeId == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, cascadeId)
@@ -1814,9 +1939,9 @@ public class AntigravityCoreCoordinator(
             hintHostName = summary?.originHostName,
             conn = conn,
         )
-        if (client.isBinaryProtobufStepsUnsupported(resolvedTargetUuid)) return emptyList()
+        if (client.isBinaryProtobufStepsUnsupported(resolvedTargetUuid)) return@withContext emptyList()
         activeForegroundSyncCount.update { it + 1 }
-        return try {
+        try {
             preemptNonTargetPreloads(keepCascadeId = cascadeId)
             val steps = client.fetchTrajectoryStepsProtobuf(
                 cascadeId = cascadeId,
@@ -1981,6 +2106,7 @@ public class AntigravityCoreCoordinator(
                                         consecutiveStreamFailures = 0
                                         lastBackendActivityAtMs = nowMs
                                         val prevSteps = chatStore.state.value.stepsByCascadeId[cascadeId].orEmpty()
+                                        val prevSubagentWaitings = chatStore.state.value.pendingSubagentWaitingStepsByCascadeId[cascadeId].orEmpty()
                                         val prevSummary = conversationSyncStore.state.value.summaries
                                             .firstOrNull { it.cascadeId == cascadeId }
                                         val prevSummaryStatus = prevSummary?.status
@@ -1993,15 +2119,25 @@ public class AntigravityCoreCoordinator(
                                                 isSnapshotComplete = update.isSnapshotComplete,
                                             )
                                         }
+                                        if (update.hasWaitingStepsUpdate) {
+                                            chatStore.applySubagentWaitingSteps(
+                                                cascadeId = cascadeId,
+                                                waitingSteps = update.pendingWaitingSteps,
+                                            )
+                                        }
                                         val effectiveSteps = chatStore.state.value.stepsByCascadeId[cascadeId].orEmpty()
                                             .ifEmpty { update.steps }
+                                        val currentSubagentWaitings = chatStore.state.value.pendingSubagentWaitingStepsByCascadeId[cascadeId].orEmpty()
+                                        val waitingChanged = currentSubagentWaitings != prevSubagentWaitings
                                         val stepsChanged = effectiveSteps.isNotEmpty() && effectiveSteps != prevSteps
                                         val stillRunningAfterFrame = reconcileLiveRunStatusAndOptimisticWindow(
                                             cascadeId = cascadeId,
                                             steps = effectiveSteps,
                                             runStatus = update.runStatus,
+                                            pendingWaitingSteps = currentSubagentWaitings,
+                                            hasWaitingStepsUpdate = update.hasWaitingStepsUpdate,
                                         )
-                                        if (stepsChanged || !stillRunningAfterFrame) {
+                                        if (stepsChanged || waitingChanged || !stillRunningAfterFrame) {
                                             monitor.lastMeaningfulUpdateMs = nowMs
                                         }
                                         val emittedUpdate = if (effectiveSteps.isNotEmpty() && effectiveSteps != update.steps) {
@@ -2009,7 +2145,10 @@ public class AntigravityCoreCoordinator(
                                                 steps = effectiveSteps,
                                                 totalLength = maxOf(update.totalLength ?: 0, effectiveSteps.size),
                                                 isSnapshotComplete = update.isSnapshotComplete && !chatStore.hasPendingOptimisticUserTurn(cascadeId),
+                                                pendingWaitingSteps = currentSubagentWaitings,
                                             )
+                                        } else if (update.pendingWaitingSteps != currentSubagentWaitings) {
+                                            update.copy(pendingWaitingSteps = currentSubagentWaitings)
                                         } else {
                                             update
                                         }
@@ -2017,7 +2156,7 @@ public class AntigravityCoreCoordinator(
                                             .firstOrNull { it.cascadeId == cascadeId }
                                         val statusChanged = nextSummary?.status != prevSummaryStatus
                                         val totalAdvanced = (emittedUpdate.totalLength ?: 0) > maxOf(prevSteps.size, prevSummaryStepCount)
-                                        if (stepsChanged || statusChanged || totalAdvanced || update.isSnapshotComplete) {
+                                        if (stepsChanged || waitingChanged || statusChanged || totalAdvanced || update.isSnapshotComplete) {
                                             _liveChatUpdates.tryEmit(emittedUpdate)
                                         }
 
@@ -2435,6 +2574,8 @@ public class AntigravityCoreCoordinator(
         isCloudHint: Boolean = false,
         defaultProjectSlug: String = "",
         defaultWorkspaceUri: String = "",
+        pendingWaitingSteps: List<CascadeStep> = emptyList(),
+        hasWaitingStepsUpdate: Boolean = false,
     ): Boolean {
         val withinOptimistic = (optimisticSendActiveUntilMsByCascadeId.value[cascadeId] ?: 0L) > currentTimeMillis()
         val isRunning = conversationSyncStore.reconcileLiveRunStatus(
@@ -2446,10 +2587,13 @@ public class AntigravityCoreCoordinator(
             defaultProjectSlug = defaultProjectSlug,
             defaultWorkspaceUri = defaultWorkspaceUri,
             withinOptimisticSendWindow = withinOptimistic,
+            pendingWaitingSteps = pendingWaitingSteps,
+            hasWaitingStepsUpdate = hasWaitingStepsUpdate,
         )
         val lastUserIdx = steps.indexOfLast { it.type == CortexStepType.USER_INPUT }
         val turnTail = if (lastUserIdx >= 0) steps.subList(lastUserIdx + 1, steps.size) else steps
-        val hasWaiting = turnTail.any { it.status == CortexStepStatus.WAITING || it.status == CortexStepStatus.BLOCKED }
+        val hasWaiting = turnTail.any { it.status == CortexStepStatus.WAITING || it.status == CortexStepStatus.BLOCKED } ||
+            pendingWaitingSteps.any { it.isWaitingForUser }
         if (!isRunning || hasWaiting || CascadeStep.hasTerminalTurnOutcome(steps)) {
             optimisticSendActiveUntilMsByCascadeId.update { it - cascadeId }
         }
@@ -2838,9 +2982,9 @@ public class AntigravityCoreCoordinator(
         isCloud: Boolean = false,
         instanceUuidOverride: String? = null,
         requireRemoteRefresh: Boolean = false,
-    ): List<CascadeStep> {
+    ): List<CascadeStep> = withContext(workDispatcher) {
         val client = connectionStore.activeClient()
-            ?: return chatStore.loadCachedSteps(cascadeId)
+            ?: return@withContext chatStore.loadCachedSteps(cascadeId)
         val steps = chatStore.preloadSteps(
             client = client,
             cascadeId = cascadeId,
@@ -2855,7 +2999,7 @@ public class AntigravityCoreCoordinator(
             steps = steps,
             persist = autoPreloadConversations,
         )
-        return steps
+        steps
     }
 
     /**
@@ -3313,7 +3457,7 @@ public class AntigravityCoreCoordinator(
         isCloud: Boolean = false,
         instanceUuidOverride: String? = null,
         localProjectId: String? = null,
-    ): String {
+    ): String = withContext(workDispatcher) {
         val client = connectionStore.activeClient()
             ?: throw AntigravityRpcError.HttpError(503, "No active backend connection")
         val resolvedLocalProjectId = if (isCloud || !cloudProjectId.isNullOrBlank()) {
@@ -3332,6 +3476,9 @@ public class AntigravityCoreCoordinator(
             instanceUuidOverride = instanceUuidOverride,
             localProjectId = resolvedLocalProjectId,
         )
+        if (initialPrompt.isNotBlank()) {
+            notifyUserTaskDispatched()
+        }
         if (createdId.isNotBlank() && workspaceStore.state.value.displayOptions.autoPinOnMessage) {
             conversationSyncStore.setPinned(createdId, isPinned = true, recordOverride = true)
             if (!isVerificationMode && !createdId.startsWith("cas-") && !createdId.startsWith("cascade-new-")) {
@@ -3342,7 +3489,7 @@ public class AntigravityCoreCoordinator(
                 )
             }
         }
-        return createdId
+        createdId
     }
 
     private fun resolveLocalProjectIdFromStores(
@@ -3488,11 +3635,15 @@ public class AntigravityCoreCoordinator(
         attachments: List<ComposerAttachmentChip> = emptyList(),
     ): QueuedMessageItem? {
         val effectiveCid = cascadeId.ifBlank { chatStore.state.value.activeCascadeId }
-        return orchestrationStore.enqueueFollowUp(
+        val enqueued = orchestrationStore.enqueueFollowUp(
             text = text,
             attachments = attachments,
             cascadeId = effectiveCid,
         )
+        if (enqueued != null) {
+            notifyUserTaskDispatched()
+        }
+        return enqueued
     }
 
     public fun updateQueuedMessage(id: String, newText: String) {
@@ -3525,6 +3676,9 @@ public class AntigravityCoreCoordinator(
     ): SendMessageOutcome {
         if (cascadeId.isNotBlank()) {
             clearNotificationStateForCascade(cascadeId)
+        }
+        if (message.isNotBlank() || attachments.isNotEmpty()) {
+            notifyUserTaskDispatched()
         }
         val effectiveIsCloud = isCloud || !cloudProjectId.isNullOrBlank()
         val optimisticWindowMs = if (effectiveIsCloud) 150_000L else 60_000L
@@ -3645,16 +3799,18 @@ public class AntigravityCoreCoordinator(
             },
             clientMessageId = clientMessageId,
         )
-        applySendMessageOutcome(
-            originalCascadeId = cascadeId,
-            outcome = outcome,
-            isCloud = effectiveIsCloud,
-            instanceUuidOverride = instanceUuidOverride,
-            autoPinEnabled = autoPinEnabled,
-            shouldSyncAutoPin = autoPinEnabled && !wasAlreadyPinnedOnServer,
-            previousPinned = wasAlreadyPinnedOnServer,
-            draftPermissionOverrideToSync = pendingDraftPermissionOverride,
-        )
+        withContext(workDispatcher) {
+            applySendMessageOutcome(
+                originalCascadeId = cascadeId,
+                outcome = outcome,
+                isCloud = effectiveIsCloud,
+                instanceUuidOverride = instanceUuidOverride,
+                autoPinEnabled = autoPinEnabled,
+                shouldSyncAutoPin = autoPinEnabled && !wasAlreadyPinnedOnServer,
+                previousPinned = wasAlreadyPinnedOnServer,
+                draftPermissionOverrideToSync = pendingDraftPermissionOverride,
+            )
+        }
         return outcome
     }
 
@@ -3851,7 +4007,11 @@ public class AntigravityCoreCoordinator(
      * Removes orphan unmaterialized local draft summaries when no messages remain.
      */
     @Throws(Throwable::class)
-    public suspend fun dismissFailedSend(cascadeId: String): Boolean {
+    public suspend fun dismissFailedSend(cascadeId: String): Boolean = withContext(workDispatcher) {
+        dismissFailedSendInternal(cascadeId)
+    }
+
+    private suspend fun dismissFailedSendInternal(cascadeId: String): Boolean {
         val effectiveCid = cascadeId.ifBlank { chatStore.state.value.activeCascadeId }
         if (effectiveCid.isBlank()) return false
         val existingSummary = conversationSyncStore.state.value.summaries.firstOrNull { it.cascadeId == effectiveCid }
@@ -4180,17 +4340,30 @@ public class AntigravityCoreCoordinator(
         }
         var resolvedStepIndex = stepIndex
         var resolvedStepOverride = stepOverride
+        val summary = syncState.value.summaries.firstOrNull {
+            it.cascadeId == targetCid || AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, targetCid)
+        }
+        val resolvedCloud = isSummaryCloudRuntime(targetCid, summary)
+        val resolvedOrigin = instanceUuidOverride ?: summary?.originInstanceUuid
         if (resolvedStepOverride == null && targetCid.isNotBlank()) {
+            val subagentWaitings = chatStore.state.value.pendingSubagentWaitingStepsByCascadeId[targetCid].orEmpty()
+            val summaryWaitings = summary?.pendingWaitingSteps.orEmpty()
             val cached = chatStore.state.value.stepsByCascadeId[targetCid].orEmpty()
             val exactCached = cached.firstOrNull {
                 it.stepIndex == resolvedStepIndex && it.requestedInteraction != null
+            } ?: subagentWaitings.firstOrNull {
+                it.stepIndex == resolvedStepIndex && it.effectiveRequestedInteraction != null
+            } ?: summaryWaitings.firstOrNull {
+                it.stepIndex == resolvedStepIndex && it.effectiveRequestedInteraction != null
+            } ?: subagentWaitings.lastOrNull {
+                it.isWaitingForUser && it.effectiveRequestedInteraction != null
+            } ?: summaryWaitings.lastOrNull {
+                it.isWaitingForUser && it.effectiveRequestedInteraction != null
             }
-            if (exactCached == null) {
-                val summary = syncState.value.summaries.firstOrNull {
-                    it.cascadeId == targetCid || AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, targetCid)
-                }
-                val resolvedCloud = isSummaryCloudRuntime(targetCid, summary)
-                val resolvedOrigin = instanceUuidOverride ?: summary?.originInstanceUuid
+            if (exactCached != null && exactCached.isSubagentWaitingStep) {
+                resolvedStepIndex = exactCached.stepIndex
+                resolvedStepOverride = exactCached
+            } else if (exactCached == null) {
                 val refreshed = try {
                     forceSyncSteps(
                         cascadeId = targetCid,
@@ -4216,19 +4389,28 @@ public class AntigravityCoreCoordinator(
             }
         }
         val client = connectionStore.activeClient()
-        val summaryTrajectoryId = conversationSyncStore.state.value.summaries
-            .firstOrNull { it.cascadeId == cascadeId }
-            ?.trajectoryId
-        return chatStore.resolveWaitingInteraction(
+        val summaryTrajectoryId = summary?.trajectoryId
+        val dispatched = chatStore.resolveWaitingInteraction(
             client = client,
             cascadeId = cascadeId,
             stepIndex = resolvedStepIndex,
             decision = decision,
             workspaceUri = workspaceUri,
-            instanceUuidOverride = instanceUuidOverride,
+            instanceUuidOverride = resolvedOrigin,
             stepOverride = resolvedStepOverride,
             summaryTrajectoryId = summaryTrajectoryId,
+            isCloud = resolvedCloud,
         )
+        if (targetCid.isNotBlank()) {
+            val resolvedKey = resolvedStepOverride?.waitingInteractionKey
+                ?: "${dispatched.cascadeId}|${dispatched.effectiveTrajectoryId}|${dispatched.stepIndex}"
+            conversationSyncStore.clearResolvedWaitingStep(
+                cascadeId = targetCid,
+                waitingInteractionKey = resolvedKey,
+                targetCascadeId = dispatched.cascadeId,
+            )
+        }
+        return dispatched
     }
 
     @Throws(Throwable::class)
@@ -4268,6 +4450,9 @@ public class AntigravityCoreCoordinator(
         transitions: List<SummaryStatusTransition>,
         isInitialSync: Boolean,
     ) {
+        if (transitions.isNotEmpty()) {
+            chatStore.syncSubagentWaitingStepsFromSummaries(transitions.map { it.updated })
+        }
         if (isVerificationMode || isInitialSync || transitions.isEmpty()) return
         val appearance = settingsStore.state.value.appearance
         if (!appearance.notificationsEnabled) return
@@ -4300,12 +4485,17 @@ public class AntigravityCoreCoordinator(
                 }
             }
 
+            val prevWaitingKeys = previous?.pendingWaitingSteps?.map { it.waitingInteractionKey }.orEmpty()
+            val updatedWaitingKeys = updated.pendingWaitingSteps.map { it.waitingInteractionKey }
+            val hasNewWaitingInteraction = updatedWaitingKeys.isNotEmpty() && updatedWaitingKeys != prevWaitingKeys
+
             val shouldNotify = NotificationTransitionPolicy.shouldNotify(
                 previousStatus = effectivePrevStatus,
                 newStatus = updated.status,
                 wasManuallyCancelled = wasManual,
                 notificationsEnabled = appearance.notificationsEnabled,
                 suppressManualStopNotification = appearance.suppressManualStopNotification,
+                hasNewWaitingInteraction = hasNewWaitingInteraction,
             )
             if (!shouldNotify) {
                 if (updated.status != CortexStepStatus.WAITING && updated.status != CortexStepStatus.BLOCKED) {
@@ -4321,21 +4511,13 @@ public class AntigravityCoreCoordinator(
                 (activeCid == cid || AntigravityCloudDetector.matchesCascadeIdentifier(activeCid, cid))
             if (isViewingThisChat) continue
 
-            val cachedSteps = chatStore.state.value.stepsByCascadeId[cid].orEmpty()
-            val waitingStep = cachedSteps.lastOrNull {
-                it.status == CortexStepStatus.WAITING || it.status == CortexStepStatus.BLOCKED
-            }
-            val pendingPreview = waitingStep?.runCommand?.proposedCommandLine?.takeIf { it.isNotBlank() }
-                ?: waitingStep?.runCommand?.commandLine?.takeIf { it.isNotBlank() }
-                ?: waitingStep?.requestedInteraction?.runCommand?.proposedCommandLine?.takeIf { it.isNotBlank() }
-                ?: waitingStep?.requestedInteraction?.askQuestion?.question?.takeIf { it.isNotBlank() }
-                ?: waitingStep?.requestedInteraction?.permission?.let { "${it.action}(${it.target})" }
-                ?: waitingStep?.requestedInteraction?.filePermission?.absolutePathUri?.takeIf { it.isNotBlank() }
-                ?: waitingStep?.requestedInteraction?.mcpToolName?.takeIf { it.isNotBlank() }
-                ?: waitingStep?.requestedInteraction?.rawSummary?.takeIf { it.isNotBlank() }
+            val waitingStep = chatStore.state.value.pendingWaitingStepsFor(cid).lastOrNull()
+                ?: updated.pendingWaitingSteps.lastOrNull { it.isWaitingForUser }
+            val pendingPreview = waitingStep?.let { WaitingInteractionPreviewFormatter.formatPreview(it) }
                 ?: updated.pendingInteractionTitle?.takeIf { it.isNotBlank() }
 
-            val signature = "${updated.status.name}|${updated.stepCount}|${pendingPreview.orEmpty()}"
+            val waitingKeySig = waitingStep?.waitingInteractionKey.orEmpty()
+            val signature = "${updated.status.name}|${updated.stepCount}|$waitingKeySig|${pendingPreview.orEmpty()}"
             if (lastNotifiedSignatureByCascadeId.value[cid] == signature) {
                 continue
             }
@@ -4619,24 +4801,28 @@ public class AntigravityCoreCoordinator(
         modelId: String = "MODEL_PLACEHOLDER_M37",
         effort: ThinkingEffortLevel = ThinkingEffortLevel.HIGH,
         mode: CascadeExecutionMode = CascadeExecutionMode.PLANNING,
-    ): OutboxReplayResult = replayPendingOutboxInternal(
-        modelId = modelId,
-        effort = effort,
-        mode = mode,
-        promotePersistentFailureToRetry = false,
-    )
+    ): OutboxReplayResult = withContext(workDispatcher) {
+        replayPendingOutboxInternal(
+            modelId = modelId,
+            effort = effort,
+            mode = mode,
+            promotePersistentFailureToRetry = false,
+        )
+    }
 
     @Throws(Throwable::class)
     public suspend fun replayPendingOutboxNow(
         modelId: String = settingsStore.state.value.selectedModelId,
         effort: ThinkingEffortLevel = settingsStore.state.value.selectedEffort,
         mode: CascadeExecutionMode = settingsStore.state.value.selectedMode,
-    ): OutboxReplayResult = replayPendingOutboxInternal(
-        modelId = modelId,
-        effort = effort,
-        mode = mode,
-        promotePersistentFailureToRetry = true,
-    )
+    ): OutboxReplayResult = withContext(workDispatcher) {
+        replayPendingOutboxInternal(
+            modelId = modelId,
+            effort = effort,
+            mode = mode,
+            promotePersistentFailureToRetry = true,
+        )
+    }
 
     internal suspend fun replayPendingOutboxInternal(
         modelId: String,
@@ -4767,20 +4953,21 @@ public class AntigravityCoreCoordinator(
     }
 
     @Throws(Throwable::class)
-    public suspend fun listAutomations(includeAllOnlineLocalHosts: Boolean = true): List<AutomationItem>? {
-        val client = awaitActiveClientIfConnecting() ?: return null
-        return client.listAutomations(includeAllOnlineLocalHosts = includeAllOnlineLocalHosts)
-    }
+    public suspend fun listAutomations(includeAllOnlineLocalHosts: Boolean = true): List<AutomationItem>? =
+        withContext(workDispatcher) {
+            val client = awaitActiveClientIfConnecting() ?: return@withContext null
+            client.listAutomations(includeAllOnlineLocalHosts = includeAllOnlineLocalHosts)
+        }
 
     @Throws(Throwable::class)
     public suspend fun refreshAutomations(
         silent: Boolean = false,
         includeAllOnlineLocalHosts: Boolean? = null,
-    ): List<AutomationItem> {
-        val client = awaitActiveClientIfConnecting() ?: return workspaceStore.state.value.automations
+    ): List<AutomationItem> = withContext(workDispatcher) {
+        val client = awaitActiveClientIfConnecting() ?: return@withContext workspaceStore.state.value.automations
         val effectiveAllHosts = includeAllOnlineLocalHosts
             ?: (connectionStore.state.value.selectedHostScope !is AgentsHostFilterScope.LocalHost)
-        return workspaceStore.refreshAutomations(
+        workspaceStore.refreshAutomations(
             client = client,
             silent = silent,
             includeAllOnlineLocalHosts = effectiveAllHosts,
@@ -4788,17 +4975,17 @@ public class AntigravityCoreCoordinator(
     }
 
     @Throws(Throwable::class)
-    public suspend fun listCloudTriggerOptions(): CloudTriggerAuthState? {
-        val client = awaitActiveClientIfConnecting() ?: return null
-        return client.listCloudTriggerOptions()
+    public suspend fun listCloudTriggerOptions(): CloudTriggerAuthState? = withContext(workDispatcher) {
+        val client = awaitActiveClientIfConnecting() ?: return@withContext null
+        client.listCloudTriggerOptions()
     }
 
     @Throws(Throwable::class)
     public suspend fun renewCloudTriggerCredentials(
         triggerIds: List<String> = emptyList(),
-    ): CloudTriggerRenewCredentialsResult? {
-        val client = awaitActiveClientIfConnecting() ?: return null
-        return client.renewCloudTriggerCredentials(triggerIds = triggerIds)
+    ): CloudTriggerRenewCredentialsResult? = withContext(workDispatcher) {
+        val client = awaitActiveClientIfConnecting() ?: return@withContext null
+        client.renewCloudTriggerCredentials(triggerIds = triggerIds)
     }
 
     @Throws(Throwable::class)
@@ -5941,17 +6128,17 @@ public class AntigravityCoreCoordinator(
     public suspend fun resolveGitHubPullRequests(
         pullRequests: List<GitHubPullRequestInfo>,
         forceRefresh: Boolean = false,
-    ): List<GitHubPullRequestInfo> {
-        if (pullRequests.isEmpty()) return emptyList()
+    ): List<GitHubPullRequestInfo> = withContext(workDispatcher) {
+        if (pullRequests.isEmpty()) return@withContext emptyList()
         if (isVerificationMode) {
-            return pullRequests.map { orchestrationStore.state.value.resolvedPullRequest(it) }
+            return@withContext pullRequests.map { orchestrationStore.state.value.resolvedPullRequest(it) }
         }
         val resolved = effectiveGithubPrStatusClient.resolveAll(
             pullRequests = pullRequests,
             forceRefresh = forceRefresh,
         )
         orchestrationStore.recordResolvedPullRequests(resolved)
-        return resolved.map { orchestrationStore.state.value.resolvedPullRequest(it) }
+        resolved.map { orchestrationStore.state.value.resolvedPullRequest(it) }
     }
 
     @Throws(Throwable::class)
@@ -6101,6 +6288,12 @@ public class AntigravityCoreCoordinator(
 
     @Throws(Throwable::class)
     public suspend fun onForeground() {
+        withContext(workDispatcher) {
+            onForegroundInternal()
+        }
+    }
+
+    private suspend fun onForegroundInternal() {
         isAppInForegroundState.value = true
         val backgroundedAt = lastBackgroundedAtMs
         lastBackgroundedAtMs = null
@@ -6158,7 +6351,9 @@ public class AntigravityCoreCoordinator(
 
             if (!enableForegroundHeartbeatLoop) {
                 if (client != null && host != null && conn.isConnected) {
-                    startManagedSummaryStream(client, host)
+                    if (!conversationSyncStore.hasActiveSummaryStream()) {
+                        startManagedSummaryStream(client, host)
+                    }
                     replayPendingOutbox()
                     scheduleConversationPreload()
                     resyncActiveConversationAfterRecovery(forceLiveStreamRestart = true)
@@ -6192,15 +6387,42 @@ public class AntigravityCoreCoordinator(
 
             val allowCrossHost = conn.selectedHostScope !is AgentsHostFilterScope.LocalHost
             val isRelayHost = host?.channel == RemoteConnectionChannel.CLOUD_RELAY
-            val probe = try {
-                probeHostReachability(
+            val shouldDeferForegroundOffline = isRelayHost && conn.isConnected && host?.isOnline == true
+            var probe = try {
+                probeHostReachabilityInternal(
                     allowCrossHostFallback = allowCrossHost,
                     verifyEndToEnd = !isBriefOnlineResume && !isRelayHost,
+                    deferOfflineTransition = shouldDeferForegroundOffline,
                 )
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {
                 null
+            }
+            if (probe != null && !probe.isSelectedHostOnline && shouldDeferForegroundOffline) {
+                if (softOfflineConfirmDelayMs > 0L) {
+                    delay(softOfflineConfirmDelayMs)
+                }
+                val confirmConn = connectionStore.state.value
+                if (!confirmConn.isNetworkingSuspended && confirmConn.isDeviceNetworkReachable) {
+                    probe = try {
+                        probeHostReachabilityInternal(
+                            allowCrossHostFallback = allowCrossHost,
+                            verifyEndToEnd = false,
+                            deferOfflineTransition = false,
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        probe
+                    }
+                    if (probe?.isSelectedHostOnline == true) {
+                        connectionStore.recordDiagnosticEvent(
+                            code = "soft-offline-absorbed",
+                            detail = "Transient foreground-resume DISCONNECTED blip absorbed on recheck",
+                        )
+                    }
+                }
             }
 
             val updatedConn = connectionStore.state.value
@@ -6324,6 +6546,12 @@ public class AntigravityCoreCoordinator(
 
     @Throws(Throwable::class)
     public suspend fun disconnectAndClearCredentials() {
+        withContext(workDispatcher) {
+            disconnectAndClearCredentialsInternal()
+        }
+    }
+
+    private suspend fun disconnectAndClearCredentialsInternal() {
         isVerificationMode = false
         hostSwitchGeneration += 1L
         lastRelayTopologyProbeAtMs = 0L
@@ -6400,21 +6628,22 @@ public class AntigravityCoreCoordinator(
     }
 
     @Throws(Throwable::class)
-    public suspend fun refreshModelCatalog(forceRefresh: Boolean = false): LiveModelCatalogResult? {
-        val conn = connectionStore.state.value
-        if (isVerificationMode && !conn.hasPairedBackend) {
-            return null
+    public suspend fun refreshModelCatalog(forceRefresh: Boolean = false): LiveModelCatalogResult? =
+        withContext(workDispatcher) {
+            val conn = connectionStore.state.value
+            if (isVerificationMode && !conn.hasPairedBackend) {
+                return@withContext null
+            }
+            if (!forceRefresh &&
+                conn.activeHost?.channel == RemoteConnectionChannel.CLOUD_RELAY &&
+                !conn.isConnected &&
+                !conn.hasAnyOnlineLocalHost
+            ) {
+                return@withContext null
+            }
+            val client = connectionStore.activeClient() ?: return@withContext null
+            settingsStore.refreshModelCatalog(client = client, forceRefresh = forceRefresh)
         }
-        if (!forceRefresh &&
-            conn.activeHost?.channel == RemoteConnectionChannel.CLOUD_RELAY &&
-            !conn.isConnected &&
-            !conn.hasAnyOnlineLocalHost
-        ) {
-            return null
-        }
-        val client = connectionStore.activeClient() ?: return null
-        return settingsStore.refreshModelCatalog(client = client, forceRefresh = forceRefresh)
-    }
 
     /**
      * Resolves the effective permission preset for a conversation (or new-conversation draft),
@@ -6484,6 +6713,12 @@ public class AntigravityCoreCoordinator(
     @Throws(Throwable::class)
     public suspend fun refreshPermissionSettings(
         instanceUuidOverride: String? = null,
+    ): SyncedPermissionSettingsSnapshot? = withContext(workDispatcher) {
+        refreshPermissionSettingsInternal(instanceUuidOverride = instanceUuidOverride)
+    }
+
+    private suspend fun refreshPermissionSettingsInternal(
+        instanceUuidOverride: String? = null,
     ): SyncedPermissionSettingsSnapshot? {
         val conn = connectionStore.state.value
         if (isVerificationMode && !conn.hasPairedBackend) {
@@ -6514,12 +6749,12 @@ public class AntigravityCoreCoordinator(
         preset: AgentPermissionPreset,
         isRemote: Boolean,
         instanceUuidOverride: String? = null,
-    ): PermissionPresetWriteResult {
+    ): PermissionPresetWriteResult = withContext(workDispatcher) {
         val conn = connectionStore.state.value
         val isLiveMode = !isVerificationMode && (conn.hasPairedBackend || conn.isConnected)
         val target = if (isLiveMode) resolveTargetOnlineDesktopForPermissions(instanceUuidOverride) else null
         val client = if (isLiveMode) connectionStore.activeClient() else null
-        return settingsStore.updateGlobalPermissionPreset(
+        settingsStore.updateGlobalPermissionPreset(
             client = client,
             preset = preset,
             isRemote = isRemote,
@@ -6539,7 +6774,7 @@ public class AntigravityCoreCoordinator(
         preset: AgentPermissionPreset,
         isRemote: Boolean,
         instanceUuidOverride: String? = null,
-    ): PermissionPresetWriteResult {
+    ): PermissionPresetWriteResult = withContext(workDispatcher) {
         val conn = connectionStore.state.value
         val isLiveMode = !isVerificationMode && (conn.hasPairedBackend || conn.isConnected)
         val cid = cascadeId?.trim().orEmpty()
@@ -6551,7 +6786,7 @@ public class AntigravityCoreCoordinator(
             null
         }
         val client = if (isLiveMode) connectionStore.activeClient() else null
-        return settingsStore.updateConversationPermissionPreset(
+        settingsStore.updateConversationPermissionPreset(
             client = client,
             cascadeId = cid.ifEmpty { null },
             preset = preset,
@@ -6570,6 +6805,16 @@ public class AntigravityCoreCoordinator(
      */
     @Throws(Throwable::class)
     public suspend fun fetchCustomizationsCatalog(
+        workspaceUris: List<String> = emptyList(),
+        instanceUuidOverride: String? = null,
+    ): CustomizationsCatalog = withContext(workDispatcher) {
+        fetchCustomizationsCatalogInternal(
+            workspaceUris = workspaceUris,
+            instanceUuidOverride = instanceUuidOverride,
+        )
+    }
+
+    private suspend fun fetchCustomizationsCatalogInternal(
         workspaceUris: List<String> = emptyList(),
         instanceUuidOverride: String? = null,
     ): CustomizationsCatalog {
@@ -7105,7 +7350,12 @@ public class AntigravityCoreCoordinator(
      * Zero background activity; non-fatal on failure (401/403 reactive renewal remains the fallback).
      */
     @Throws(Throwable::class)
-    public suspend fun renewCloudSessionIfStale(force: Boolean = false): SilentCookieRenewalResult? {
+    public suspend fun renewCloudSessionIfStale(force: Boolean = false): SilentCookieRenewalResult? =
+        withContext(workDispatcher) {
+            renewCloudSessionIfStaleInternal(force = force)
+        }
+
+    private suspend fun renewCloudSessionIfStaleInternal(force: Boolean = false): SilentCookieRenewalResult? {
         if (isVerificationMode) return null
         val renewer = liveCookieProvider ?: return null
         val conn = connectionStore.state.value
@@ -7758,6 +8008,13 @@ public class AntigravityCoreCoordinator(
      */
     @Throws(Throwable::class)
     public suspend fun resolveEmbedResource(
+        uri: String,
+        cascadeId: String? = null,
+    ): ResolvedEmbedResource? = withContext(workDispatcher) {
+        resolveEmbedResourceInternal(uri = uri, cascadeId = cascadeId)
+    }
+
+    private suspend fun resolveEmbedResourceInternal(
         uri: String,
         cascadeId: String? = null,
     ): ResolvedEmbedResource? {

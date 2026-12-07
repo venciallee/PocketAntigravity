@@ -16,17 +16,28 @@ public struct SingleFileDiffSheetView: View {
     @Bindable public var store: AntigravitySessionStore
     public let filePath: String
     public let stepIndex: Int?
+    /// `false` when opened from the multi-file review page itself, so the sheet does not offer to go back there.
+    public let showsReviewAllFiles: Bool
 
     @Environment(\.dismiss) private var dismiss
     @State private var displayMode: DisplayMode = .diff
     @State private var remoteContent: String? = nil
     @State private var isLoadingRemote: Bool = false
+    /// `false` until the first load pass ends, so the first frame shows a skeleton, not an empty state.
+    @State private var hasFinishedInitialLoad: Bool = false
+    @State private var loadFailure: DiffLoadFailure? = nil
     @State private var didCopy: Bool = false
 
-    public init(store: AntigravitySessionStore, filePath: String, stepIndex: Int? = nil) {
+    public init(
+        store: AntigravitySessionStore,
+        filePath: String,
+        stepIndex: Int? = nil,
+        showsReviewAllFiles: Bool = true
+    ) {
         self.store = store
         self.filePath = filePath
         self.stepIndex = stepIndex
+        self.showsReviewAllFiles = showsReviewAllFiles
     }
 
     private var lang: AppLanguage { store.appearancePreferences.language }
@@ -199,7 +210,7 @@ public struct SingleFileDiffSheetView: View {
 
                 contentBody
 
-                if totalChangedFilesCount > 1 {
+                if showsReviewAllFiles && totalChangedFilesCount > 1 {
                     Divider()
                         .overlay(AntigravityTheme.subtleDivider)
                     openFullReviewFooter
@@ -241,29 +252,43 @@ public struct SingleFileDiffSheetView: View {
                 }
             }
             .task(id: "\(filePath)#\(stepIndex ?? -1)") {
-                guard !store.isVerificationMode else { return }
-                if let idx = stepIndex,
-                   (!hasValidFilePath || (resolvedDiffLines.isEmpty && resolvedTextContent == nil)) {
-                    isLoadingRemote = true
-                    _ = await store.repairStepDetailIfNeeded(stepIndex: idx)
-                    isLoadingRemote = false
-                }
-                if resolvedDiffLines.isEmpty && store.activeTurnDiffs.isEmpty {
-                    isLoadingRemote = true
-                    await store.loadLiveArtifactsAndDiffs()
-                    isLoadingRemote = false
-                }
-                if resolvedDiffLines.isEmpty && resolvedTextContent == nil && hasValidFilePath {
-                    isLoadingRemote = true
-                    if let fetched = await store.resolveEmbedResource(uri: effectiveFilePath),
-                       let text = fetched.textContent, !text.isEmpty {
-                        remoteContent = text
-                    }
-                    isLoadingRemote = false
-                }
+                await loadIfNeeded(forceTurnDiffReload: false)
             }
         }
         .accessibilityIdentifier("sheet-single-file-diff")
+    }
+
+    private func loadIfNeeded(forceTurnDiffReload: Bool) async {
+        defer { hasFinishedInitialLoad = true }
+        guard !store.isVerificationMode else { return }
+        loadFailure = nil
+        if let idx = stepIndex,
+           (!hasValidFilePath || (resolvedDiffLines.isEmpty && resolvedTextContent == nil)) {
+            isLoadingRemote = true
+            _ = await store.repairStepDetailIfNeeded(stepIndex: idx)
+            isLoadingRemote = false
+        }
+        if resolvedDiffLines.isEmpty && (forceTurnDiffReload || store.activeTurnDiffs.isEmpty) {
+            isLoadingRemote = true
+            await store.loadLiveArtifactsAndDiffs()
+            isLoadingRemote = false
+        }
+        if resolvedDiffLines.isEmpty && resolvedTextContent == nil && hasValidFilePath {
+            isLoadingRemote = true
+            if let fetched = await store.resolveEmbedResource(uri: effectiveFilePath),
+               let text = fetched.textContent, !text.isEmpty {
+                remoteContent = text
+            }
+            isLoadingRemote = false
+        }
+        if resolvedDiffLines.isEmpty && resolvedTextContent == nil {
+            // A failed request is reported as such, not as "the host did not include line changes".
+            loadFailure = store.turnDiffLoadFailure
+        }
+    }
+
+    private var isAwaitingFirstLoad: Bool {
+        !hasFinishedInitialLoad && !store.isVerificationMode
     }
 
     private var compactPathStrip: some View {
@@ -312,66 +337,57 @@ public struct SingleFileDiffSheetView: View {
     @ViewBuilder
     private var contentBody: some View {
         if effectiveMode == .diff && !resolvedDiffLines.isEmpty {
-            GeometryReader { geo in
-                ScrollView(.vertical) {
-                    ScrollView(.horizontal, showsIndicators: true) {
-                        LazyVStack(alignment: .leading, spacing: 0) {
-                            ForEach(resolvedDiffLines) { line in
-                                diffLineRow(line)
-                            }
-                        }
-                        .frame(minWidth: geo.size.width, alignment: .leading)
+            let diffLines = resolvedDiffLines
+            let hiddenLineCounts = FilePatchDiff.hiddenLineCountsByHunkLineId(diffLines)
+            ScrollView(.vertical) {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(diffLines) { line in
+                        diffLineRow(line, hiddenLineCount: hiddenLineCounts[line.id])
                     }
-                    .padding(.vertical, 6)
                 }
+                .padding(.vertical, 6)
             }
         } else if effectiveMode == .content, let text = resolvedTextContent {
             let lines = text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
             let startLineOffset = max(1, matchedViewFile?.startLine ?? 1)
-            GeometryReader { geo in
-                ScrollView(.vertical) {
-                    ScrollView(.horizontal, showsIndicators: true) {
-                        LazyVStack(alignment: .leading, spacing: 0) {
-                            ForEach(Array(lines.enumerated()), id: \.offset) { idx, lineText in
-                                plainCodeLineRow(lineNumber: startLineOffset + idx, text: lineText)
-                            }
-                        }
-                        .frame(minWidth: geo.size.width, alignment: .leading)
+            ScrollView(.vertical) {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(lines.enumerated()), id: \.offset) { idx, lineText in
+                        plainCodeLineRow(lineNumber: startLineOffset + idx, text: lineText)
                     }
-                    .padding(.vertical, 6)
                 }
+                .padding(.vertical, 6)
             }
-        } else if isLoadingRemote || store.isLoadingTurnDiffs {
-            VStack(spacing: 12) {
-                ProgressView()
-                    .tint(AntigravityTheme.accentPeriwinkle)
-                Text(lang.t("Loading file changes…", "正在加载文件变更…"))
-                    .font(.system(size: 13.5))
-                    .foregroundStyle(AntigravityTheme.inkSecondary)
+        } else if isLoadingRemote || store.isLoadingTurnDiffs || isAwaitingFirstLoad {
+            DiffSkeletonRows(rowCount: 16, seed: 3)
+                .padding(.top, 8)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .clipped()
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(lang.t("Loading file changes…", "正在加载文件变更…"))
+                .accessibilityIdentifier("single-file-loading-skeleton")
+        } else if let loadFailure {
+            DiffLoadFailureView(
+                failure: loadFailure,
+                lang: lang,
+                title: loadFailure.kind == .other ? lang.t("Couldn't load this file's changes", "无法获取这个文件的变更") : nil
+            ) {
+                Task { await loadIfNeeded(forceTurnDiffReload: true) }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             emptyDetailView
         }
     }
 
-    private func diffLineRow(_ line: DiffLine) -> some View {
+    private func diffLineRow(_ line: DiffLine, hiddenLineCount: Int?) -> some View {
         Group {
             if line.kind == .hunkHeader {
-                HStack(spacing: 6) {
-                    Text(line.text)
-                        .font(.system(size: 11.5, design: .monospaced))
-                        .foregroundStyle(AntigravityTheme.inkSecondary)
-                    Spacer(minLength: 0)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(AntigravityTheme.surfaceCodeBlock)
+                DiffHunkGapRow(header: line.text, hiddenLineCount: hiddenLineCount, lang: lang)
             } else {
                 let isAdd = line.kind == .addition
                 let isDel = line.kind == .deletion
                 let lineNum = line.displayLineNumber.map(String.init) ?? ""
-                HStack(spacing: 8) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(lineNum)
                         .font(.system(size: 11.5, design: .monospaced))
                         .foregroundStyle(
@@ -393,11 +409,12 @@ public struct SingleFileDiffSheetView: View {
                     Text(line.text.isEmpty ? " " : line.text)
                         .font(.system(size: 12.5, design: .monospaced))
                         .foregroundStyle(AntigravityTheme.inkReading)
-                        .fixedSize(horizontal: true, vertical: false)
-
-                    Spacer(minLength: 12)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .padding(.horizontal, 10)
+                .padding(.leading, 10)
+                .padding(.trailing, 14)
+                .padding(.vertical, 3)
                 .frame(minHeight: 22)
                 .background(
                     isAdd
@@ -409,7 +426,7 @@ public struct SingleFileDiffSheetView: View {
     }
 
     private func plainCodeLineRow(lineNumber: Int, text: String) -> some View {
-        HStack(spacing: 10) {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
             Text("\(lineNumber)")
                 .font(.system(size: 11.5, design: .monospaced))
                 .foregroundStyle(AntigravityTheme.inkMuted)
@@ -418,11 +435,12 @@ public struct SingleFileDiffSheetView: View {
             Text(text.isEmpty ? " " : text)
                 .font(.system(size: 12.5, design: .monospaced))
                 .foregroundStyle(AntigravityTheme.inkReading)
-                .fixedSize(horizontal: true, vertical: false)
-
-            Spacer(minLength: 12)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.horizontal, 10)
+        .padding(.leading, 10)
+        .padding(.trailing, 14)
+        .padding(.vertical, 2.5)
         .frame(minHeight: 21)
     }
 
@@ -469,7 +487,7 @@ public struct SingleFileDiffSheetView: View {
                     .background(AntigravityTheme.surfacePill, in: Capsule())
                 }
                 .buttonStyle(.plain)
-            } else if totalChangedFilesCount > 0 {
+            } else if showsReviewAllFiles && totalChangedFilesCount > 0 {
                 Button {
                     store.presentedSheet = nil
                     dismiss()

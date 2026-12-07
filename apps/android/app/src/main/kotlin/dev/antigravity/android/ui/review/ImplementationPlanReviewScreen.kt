@@ -293,6 +293,7 @@ fun ImplementationPlanReviewScreen(
                             onClick = {
                                 if (!canSendComments) return@Button
                                 scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                    coordinator.notifyUserTaskDispatched()
                                     val client = coordinator.connectionStore.activeClient()
                                     coordinator.reviewStore.sendPlanComments(
                                         client = client,

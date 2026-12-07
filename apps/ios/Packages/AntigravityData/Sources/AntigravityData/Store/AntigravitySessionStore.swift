@@ -140,6 +140,7 @@ public final class AntigravitySessionStore {
     public var summaries: [CascadeSummary] {
         didSet {
             recordKnownCloudIds(from: summaries)
+            syncSubagentWaitingStepsFromSummaries(summaries)
         }
     }
     public var automations: [AutomationItem]
@@ -181,6 +182,7 @@ public final class AntigravitySessionStore {
             displayItemsCacheByCascadeId.removeAll(keepingCapacity: true)
         }
     }
+    public var pendingSubagentWaitingStepsByCascadeId: [String: [CascadeStep]] = [:]
     public var expandedThinkingStepIds: Set<String> = []
     public var expandedEvidenceGroupIds: Set<String> = []
     public var expandedTerminalStepIds: Set<String> = []
@@ -204,8 +206,8 @@ public final class AntigravitySessionStore {
             persistActiveConversationDraftIfNeeded(composerDraftText)
         }
     }
-    public internal(set) var draftsByCascadeId: [String: String] = [:]
-    internal var draftCascadeOrder: [String] = []
+    @ObservationIgnored public internal(set) var draftsByCascadeId: [String: String] = [:]
+    @ObservationIgnored internal var draftCascadeOrder: [String] = []
     @ObservationIgnored internal var isApplyingPersistedDraftMutation: Bool = false
     @ObservationIgnored internal var lastPersistedHomeDraft: String? = nil
     public var composerAttachments: [ComposerAttachmentChip] = []
@@ -398,6 +400,8 @@ public final class AntigravitySessionStore {
     // MARK: - Multi-Turn Line-Level Diff Review State (`UE12`)
     public var activeTurnDiffs: [FilePatchDiff]
     public var isLoadingTurnDiffs: Bool = false
+    /// Why the last live turn-diff load failed (cleared on the next attempt); `activeTurnDiffs` may still hold a fallback.
+    public var turnDiffLoadFailure: DiffLoadFailure? = nil
     public var pendingSelectedDiffFilePath: String? = nil
     public var selectedDiffTurn: Int = 3
     public var selectedDiffFileIndex: Int = 0
@@ -456,6 +460,16 @@ public final class AntigravitySessionStore {
     /// notification (works both in foreground and during iOS background grace-window polling
     /// without dropping sibling transitions in the same batch).
     public var onLocalNotificationEvent: (@MainActor (LocalNotificationEvent) -> Void)? = nil
+    /// Direct callback fired synchronously on `MainActor` when the user dispatches a message or
+    /// starts an agent task, allowing `NotificationCoordinator` to request notification permission
+    /// contextually instead of interrupting cold launch.
+    public var onUserTaskDispatched: (@MainActor () -> Void)? = nil
+
+    internal func notifyUserTaskDispatched() {
+        guard !isVerificationMode, !isInteractiveDemoMode else { return }
+        guard hasPairedBackend || isLiveBackendConnected else { return }
+        onUserTaskDispatched?()
+    }
     /// Tracks whether the iOS app scene is currently active in the foreground so alerts for the
     /// open chat are suppressed only while actively viewed on screen.
     public var isAppInForeground: Bool = true
@@ -514,6 +528,12 @@ public final class AntigravitySessionStore {
     public var homeHeroGreetingText: String {
         UserGreetingFormatter.homeHeroGreeting(
             displayName: homeGreetingDisplayName,
+            language: appearancePreferences.language
+        )
+    }
+
+    public var homeHeroSubtitleText: String {
+        UserGreetingFormatter.homeHeroSubtitle(
             language: appearancePreferences.language
         )
     }
@@ -1227,9 +1247,16 @@ public final class AntigravitySessionStore {
         }
 
         let previousRetryingCids = Set(retryingOutboxByCascadeId.keys)
-        kmpPendingOutboxCount = snapshot.pendingOutboxCount
-        retryingOutboxByCascadeId = snapshot.retryingByCascadeId
-        pendingOutboxCount = max(snapshot.pendingOutboxCount, retryingOutboxByCascadeId.count)
+        if kmpPendingOutboxCount != snapshot.pendingOutboxCount {
+            kmpPendingOutboxCount = snapshot.pendingOutboxCount
+        }
+        if retryingOutboxByCascadeId != snapshot.retryingByCascadeId {
+            retryingOutboxByCascadeId = snapshot.retryingByCascadeId
+        }
+        let nextPendingCount = max(snapshot.pendingOutboxCount, retryingOutboxByCascadeId.count)
+        if pendingOutboxCount != nextPendingCount {
+            pendingOutboxCount = nextPendingCount
+        }
 
         // 2. Sync permanent failed-send records from KMP (including after 4x backoff exhaustion)
         let incomingFailedIds = Set(snapshot.failedSendsByCascadeId.keys)
@@ -1635,7 +1662,17 @@ public final class AntigravitySessionStore {
             }
         }
 
+        if update.hasWaitingStepsUpdate {
+            let filtered = update.pendingWaitingSteps.filter(\.isWaitingForUser)
+            if filtered.isEmpty {
+                self.pendingSubagentWaitingStepsByCascadeId.removeValue(forKey: cid)
+            } else {
+                self.pendingSubagentWaitingStepsByCascadeId[cid] = filtered
+            }
+        }
+
         let currentSteps = self.stepsByCascadeId[cid] ?? incomingSteps
+        let activeExtraWaitings = self.pendingSubagentWaitingStepsByCascadeId[cid]?.filter(\.isWaitingForUser) ?? []
         let turnTail: ArraySlice<CascadeStep> = {
             if let lastUserIdx = currentSteps.lastIndex(where: { $0.type == .userInput }) {
                 return currentSteps[(lastUserIdx + 1)...]
@@ -1643,7 +1680,8 @@ public final class AntigravitySessionStore {
             return currentSteps[...]
         }()
         if CascadeStep.hasTerminalTurnOutcome(in: currentSteps)
-            || turnTail.contains(where: { $0.status == .waiting || $0.status == .blocked }) {
+            || turnTail.contains(where: { $0.status == .waiting || $0.status == .blocked })
+            || !activeExtraWaitings.isEmpty {
             self.optimisticActiveUntilByCascadeId.removeValue(forKey: cid)
         }
         let parsedRunStatus: CortexStepStatus? = {
@@ -1683,8 +1721,33 @@ public final class AntigravitySessionStore {
                 withinOptimisticSendWindow: withinOptimistic,
                 explicitServerRunStatus: parsedRunStatus
             )
-            if self.summaries[sumIdx].status != reconciled.status {
-                self.summaries[sumIdx].status = reconciled.status
+            let effectiveNextStatus: CortexStepStatus = {
+                if !activeExtraWaitings.isEmpty,
+                   reconciled.status != .error,
+                   reconciled.status != .cancelled,
+                   reconciled.status != .blocked {
+                    return .waiting
+                }
+                return reconciled.status
+            }()
+            if self.summaries[sumIdx].status != effectiveNextStatus {
+                self.summaries[sumIdx].status = effectiveNextStatus
+                summaryDidMutate = true
+            }
+            if !activeExtraWaitings.isEmpty {
+                let preview = activeExtraWaitings.last.flatMap { WaitingInteractionPreviewFormatter.formatPreview(step: $0) }
+                if let preview, self.summaries[sumIdx].pendingInteractionTitle != preview {
+                    self.summaries[sumIdx].pendingInteractionTitle = preview
+                    summaryDidMutate = true
+                }
+                if self.summaries[sumIdx].pendingWaitingSteps != activeExtraWaitings {
+                    self.summaries[sumIdx].pendingWaitingSteps = activeExtraWaitings
+                    self.summaries[sumIdx].blockedSubagentCount = activeExtraWaitings.filter(\.isSubagentWaitingStep).count
+                    summaryDidMutate = true
+                }
+            } else if update.hasWaitingStepsUpdate && !self.summaries[sumIdx].pendingWaitingSteps.isEmpty {
+                self.summaries[sumIdx].pendingWaitingSteps = []
+                self.summaries[sumIdx].blockedSubagentCount = 0
                 summaryDidMutate = true
             }
             if !reconciled.stillActive {

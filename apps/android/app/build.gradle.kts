@@ -162,6 +162,7 @@ dependencies {
 
     testImplementation(libs.junit4)
     testImplementation(libs.kotlinx.coroutines.test)
+    testImplementation("io.ktor:ktor-client-mock:${libs.versions.ktor.get()}")
     testImplementation(libs.androidx.test.ext.junit)
     testImplementation(libs.androidx.espresso.core)
     testImplementation(libs.robolectric)

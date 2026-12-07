@@ -842,6 +842,7 @@ public enum ProtobufStepCodec {
         var deferredCodeActionData: Data? = nil
         var sourceTrajectoryId: String? = nil
         var sourceStepIndex: Int? = nil
+        var sourceCascadeId: String? = nil
 
         while offset < data.count {
             guard let tag = readVarint(from: data, offset: &offset) else { break }
@@ -869,6 +870,9 @@ public enum ProtobufStepCodec {
                         }
                         if let sIdx = extractVarintField(srcInfo, targetField: 2) {
                             sourceStepIndex = Int(sIdx)
+                        }
+                        if let cid = nonEmpty(extractStringField(srcInfo, targetField: 4)) {
+                            sourceCascadeId = cid
                         }
                     }
                 }
@@ -1213,7 +1217,8 @@ public enum ProtobufStepCodec {
             rawTypeName: rawTypeName,
             fallbackSummary: fallbackSummary,
             sourceTrajectoryId: sourceTrajectoryId,
-            sourceStepIndex: sourceStepIndex
+            sourceStepIndex: sourceStepIndex,
+            sourceCascadeId: sourceCascadeId
         )
     }
 

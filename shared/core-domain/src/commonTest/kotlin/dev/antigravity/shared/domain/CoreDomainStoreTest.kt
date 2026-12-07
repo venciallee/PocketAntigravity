@@ -6,6 +6,7 @@ import dev.antigravity.shared.model.AntigravityCloudDetector
 import dev.antigravity.shared.model.AutomationSectionKind
 import dev.antigravity.shared.model.CascadeStep
 import dev.antigravity.shared.model.CascadeSummary
+import dev.antigravity.shared.model.ConversationNotificationEvent
 import dev.antigravity.shared.model.CortexStepStatus
 import dev.antigravity.shared.model.CortexStepType
 import dev.antigravity.shared.model.InteractionDecision
@@ -2858,6 +2859,7 @@ class CoreDomainStoreTest {
                 pbStr(11, "cron") +
                 pbStr(13, "Daily at 09:00")
             val createdCid = "v1/default/jetski_remote_agents_3p_devbox/atomic-domain-01"
+            val recordMutex = Mutex()
             val directMethods = mutableListOf<String>()
             var relayCalls = 0
 
@@ -2866,7 +2868,7 @@ class CoreDomainStoreTest {
                 when {
                     request.url.host == "aicode.clients6.google.com" -> {
                         val rpc = path.substringAfterLast('/')
-                        directMethods.add(rpc)
+                        recordMutex.withLock { directMethods.add(rpc) }
                         when (rpc) {
                             "ListTriggers" -> respond(pbLen(1, trigProto), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
                             "UpdateTrigger" -> respond(ByteArray(0), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
@@ -2876,7 +2878,7 @@ class CoreDomainStoreTest {
                         }
                     }
                     path.endsWith("/ProxyCommand") || path.endsWith("/StreamProxyCommand") -> {
-                        relayCalls += 1
+                        recordMutex.withLock { relayCalls += 1 }
                         respond("Mac mini offline", HttpStatusCode.ServiceUnavailable)
                     }
                     else -> respond("", HttpStatusCode.NotFound)
@@ -2914,8 +2916,9 @@ class CoreDomainStoreTest {
                 timeLabel = "09:00",
                 modelLabel = "Flash",
             )
-            assertTrue("ListTriggers" in directMethods)
-            assertTrue("UpdateTrigger" in directMethods)
+            val afterUpdateMethods = recordMutex.withLock { directMethods.toList() }
+            assertTrue("ListTriggers" in afterUpdateMethods)
+            assertTrue("UpdateTrigger" in afterUpdateMethods)
 
             // 2. CascadeChatDomainStore sends new Cloud chat atomically in 1 RTT (EnsureEnvironment + StartCascade, 0 SendUserCascadeMessage)
             val chatStore = CascadeChatDomainStore(projectionStorage = InMemoryProjectionStorage())
@@ -2930,10 +2933,11 @@ class CoreDomainStoreTest {
             )
             assertTrue(outcome.dispatchedLive)
             assertEquals(createdCid, outcome.resolvedCascadeId)
-            assertTrue("EnsureEnvironment" in directMethods)
-            assertTrue("StartCascade" in directMethods)
-            assertFalse("SendUserCascadeMessage" in directMethods, "Atomic StartCascade must deliver initial prompt without a second SendUserCascadeMessage RTT")
-            assertEquals(0, relayCalls)
+            val allMethods = recordMutex.withLock { directMethods.toList() }
+            assertTrue("EnsureEnvironment" in allMethods)
+            assertTrue("StartCascade" in allMethods)
+            assertFalse("SendUserCascadeMessage" in allMethods, "Atomic StartCascade must deliver initial prompt without a second SendUserCascadeMessage RTT")
+            assertEquals(0, recordMutex.withLock { relayCalls })
         }
     }
 
@@ -9539,7 +9543,7 @@ class CoreDomainStoreTest {
 
             // Confirmed second DISCONNECTED probe commits offline transition cleanly
             relayStatusCode.value = 2
-            val confirmedOffline = coordinator.probeHostReachabilityInternal(
+            val confirmedOffline = coordinator.probeHostReachability(
                 allowCrossHostFallback = false,
                 verifyEndToEnd = false,
                 deferOfflineTransition = false,
@@ -9558,6 +9562,42 @@ class CoreDomainStoreTest {
             assertFalse(report.contains("secret_val"), "Diagnostics must redact cookies")
             assertFalse(report.contains("tok_12345"), "Diagnostics must redact Bearer tokens")
             assertFalse(report.contains("SECRETKEY"), "Diagnostics must redact API keys")
+
+            // 4. Stopping the summary stream while offline (e.g. iOS mode with enableForegroundHeartbeatLoop=false)
+            //    must automatically restart KMP's managed summary stream once the host recovers via probeHostReachability,
+            //    and passive refreshAvailableRelayHosts(verifyEndToEnd=false) must absorb a 1-shot DISCONNECTED blip.
+            coordinator.stopSummaryStream()
+            assertFalse(coordinator.hasActiveSummaryStream())
+            relayStatusCode.value = 1
+            val recoveredAfterStop = coordinator.probeHostReachability(
+                allowCrossHostFallback = false,
+                verifyEndToEnd = false,
+                deferOfflineTransition = false,
+            )
+            assertTrue(recoveredAfterStop.isSelectedHostOnline)
+            assertTrue(
+                coordinator.hasActiveSummaryStream(),
+                "Recovering online via probeHostReachability must restart a stopped KMP summary stream even when client was retained",
+            )
+
+            // Passive refreshAvailableRelayHosts(verifyEndToEnd=false) with soft-offline deferral
+            relayStatusCode.value = 2
+            val deferredPublicProbe = coordinator.probeHostReachability(
+                allowCrossHostFallback = false,
+                verifyEndToEnd = false,
+                deferOfflineTransition = true,
+            )
+            assertFalse(deferredPublicProbe.isSelectedHostOnline)
+            assertTrue(
+                coordinator.connectionState.value.isConnected,
+                "Public probeHostReachability(deferOfflineTransition=true) must keep ConnectionState online until confirmation",
+            )
+            relayStatusCode.value = 1
+            val passiveRefresh = coordinator.refreshAvailableRelayHosts(verifyEndToEnd = false)
+            assertNotNull(passiveRefresh)
+            assertTrue(passiveRefresh.isSelectedHostOnline)
+            assertTrue(coordinator.connectionState.value.isConnected)
+            assertTrue(coordinator.hasActiveSummaryStream())
 
             coordinator.close()
         }
@@ -9867,6 +9907,228 @@ class CoreDomainStoreTest {
             coordinator.dismissForkWarning()
             assertNull(coordinator.chatState.value.forkWarningText)
             coordinator.close()
+        }
+    }
+
+    @Test
+    fun testFileBackedProjectionStorageAndSendMessageOffloadToWorkDispatcher() = runTest {
+        var ioDispatchCount = 0
+        val recordingIoDispatcher = object : kotlinx.coroutines.CoroutineDispatcher() {
+            override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: kotlinx.coroutines.Runnable) {
+                ioDispatchCount += 1
+                Dispatchers.Default.dispatch(context, block)
+            }
+        }
+        val blobs = linkedMapOf<String, String>()
+        val blobStore = object : SyncFileBlobStore {
+            override fun readTextSync(name: String): String? = blobs[name]
+            override fun writeTextSync(name: String, content: String) {
+                blobs[name] = content
+            }
+            override fun deleteSync(name: String) {
+                blobs.remove(name)
+            }
+            override fun clearAllSync() {
+                blobs.clear()
+            }
+        }
+
+        val storage = FileBackedProjectionStorage(
+            blobStore = blobStore,
+            ioDispatcher = recordingIoDispatcher,
+        )
+        val step = CascadeStep(
+            cascadeId = "cas-offload-1",
+            stepIndex = 0,
+            type = CortexStepType.USER_INPUT,
+            status = CortexStepStatus.DONE,
+            userInput = "Hello off main thread",
+        )
+        storage.saveSteps("cas-offload-1", listOf(step))
+        assertTrue(ioDispatchCount >= 1, "saveSteps must dispatch onto ioDispatcher rather than caller thread")
+        val beforeLoad = ioDispatchCount
+        val loaded = storage.loadSteps("cas-offload-1")
+        assertEquals(1, loaded.size)
+        assertTrue(ioDispatchCount > beforeLoad, "loadSteps must dispatch onto ioDispatcher")
+
+        var workDispatchCount = 0
+        val recordingWorkDispatcher = object : kotlinx.coroutines.CoroutineDispatcher() {
+            override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: kotlinx.coroutines.Runnable) {
+                workDispatchCount += 1
+                Dispatchers.Default.dispatch(context, block)
+            }
+        }
+        val chatStore = CascadeChatDomainStore(
+            projectionStorage = storage,
+            workDispatcher = recordingWorkDispatcher,
+        )
+        chatStore.isVerificationMode = true
+        val outcome = chatStore.sendMessage(
+            client = null,
+            cascadeId = "cas-offload-1",
+            message = "Follow-up prompt",
+            isVerificationMode = true,
+        )
+        assertEquals("cas-offload-1", outcome.resolvedCascadeId)
+        assertTrue(
+            workDispatchCount >= 1,
+            "sendMessage storage and dispatch path must hop onto workDispatcher off caller thread",
+        )
+        assertTrue(
+            chatStore.state.value.stepsByCascadeId["cas-offload-1"].orEmpty().any { it.userInput == "Follow-up prompt" },
+        )
+    }
+
+    @Test
+    fun testIncrementalChildOnlyJetboxWaitingEmitsParentNotificationAndRoutesApproval() = runTest {
+        withContext(Dispatchers.Default) {
+            var capturedInteractionBody: String? = null
+            val mockEngine = MockEngine { request ->
+                val path = request.url.encodedPath
+                when {
+                    path.endsWith("/HandleCascadeUserInteraction") -> {
+                        capturedInteractionBody = runCatching { request.body.toByteArray().decodeToString() }.getOrNull()
+                        respond(
+                            content = "{}",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                        )
+                    }
+                    else -> respond(
+                        content = "{}",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                }
+            }
+            val coordinator = AntigravityCoreCoordinator(
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+                enablePostConnectHydration = false,
+                clientFactory = { host, csrf, cookie, auth, uuid, key, tlsConfig ->
+                    AntigravityKmpRpcClient(
+                        host = host,
+                        csrfToken = csrf,
+                        sessionCookie = cookie,
+                        authUser = auth,
+                        resolvedInstanceUuid = uuid,
+                        relayApiKey = key,
+                        tlsConfig = tlsConfig,
+                        httpClientOverride = HttpClient(mockEngine),
+                    )
+                },
+            )
+            try {
+                coordinator.isVerificationMode = false
+                coordinator.setAppForeground(false)
+                coordinator.connectDirectLan(
+                    endpointUrlString = "http://127.0.0.1:42100",
+                    csrfToken = "csrf-subagent-test",
+                    hostName = "Demo-Mac",
+                    startSummaryStream = false,
+                )
+                val parentSummary = CascadeSummary(
+                    cascadeId = "cas-parent-notif",
+                    title = "Optimize chat UI",
+                    projectSlug = "demo-app",
+                    workspaceUri = "file:///Users/dev/code/demo-app",
+                    status = CortexStepStatus.DONE,
+                    stepCount = 8,
+                    trajectoryId = "traj-parent-notif",
+                )
+                coordinator.conversationSyncStore.seedFixtureData(
+                    workspaces = emptyList(),
+                    projects = emptyList(),
+                    summaries = listOf(parentSummary),
+                )
+
+                val notifications = mutableListOf<ConversationNotificationEvent>()
+                val notifJob = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                    coordinator.notificationEvents.collect { notifications.add(it) }
+                }
+
+                // Child-only incremental Jetbox event (parent is NOT included in this frame)
+                val childOnlyJson = kotlinx.serialization.json.Json.parseToJsonElement(
+                    """
+                    {
+                      "updates": {
+                        "cas-child-browser": {
+                          "summary": "Antigravity Browser UI Inspector",
+                          "status": "CASCADE_RUN_STATUS_WAITING_FOR_USER",
+                          "trajectoryId": "traj-child-browser",
+                          "trajectoryMetadata": {
+                            "parentConversationId": "cas-parent-notif",
+                            "subagentSpec": { "typeName": "browser", "role": "Antigravity Browser UI Inspector" }
+                          },
+                          "waitingSteps": [
+                            {
+                              "stepIndex": 2,
+                              "step": {
+                                "type": "CORTEX_STEP_TYPE_GENERIC",
+                                "status": "CORTEX_STEP_STATUS_WAITING",
+                                "requestedInteraction": {
+                                  "permission": {
+                                    "resource": { "action": "execute_url", "target": "https://antigravity.google.com" },
+                                    "suggestedPersistPattern": "google.com",
+                                    "actionDescription": "Allow executing actions on this URL?"
+                                  }
+                                }
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    }
+                    """.trimIndent(),
+                ) as kotlinx.serialization.json.JsonObject
+                val decodedEvent = JsonStepAndSummaryDecoder.decodeJetboxSummariesEvent(childOnlyJson)
+                assertTrue(decodedEvent.summaries.isEmpty())
+                assertEquals(1, decodedEvent.childWaitingUpdates.size)
+
+                coordinator.conversationSyncStore.applyStreamEvent(decodedEvent)
+                delay(50)
+
+                // 1. Parent summary is elevated to WAITING & chatStore hydrates subagent waiting step immediately
+                val updatedParent = coordinator.syncState.value.summaries.first { it.cascadeId == "cas-parent-notif" }
+                assertEquals(CortexStepStatus.WAITING, updatedParent.status)
+                assertEquals(1, updatedParent.blockedSubagentCount)
+                assertEquals(1, updatedParent.pendingWaitingSteps.size)
+                val chatSubWaitings = coordinator.chatStore.state.value.pendingSubagentWaitingStepsByCascadeId["cas-parent-notif"].orEmpty()
+                assertEquals(1, chatSubWaitings.size)
+
+                // 2. Notification event fired with approval flag and subagent preview
+                assertEquals(1, notifications.size, "Child-only Jetbox waiting delta must emit parent approval notification")
+                assertTrue(notifications.first().isApproval)
+                assertEquals("cas-parent-notif", notifications.first().cascadeId)
+                assertTrue(notifications.first().pendingActionPreview?.contains("Antigravity Browser UI Inspector") == true)
+
+                // 3. Approving routes HandleCascadeUserInteraction to child cascadeId + trajectoryId + stepIndex
+                val dispatched = coordinator.resolveWaitingInteraction(
+                    cascadeId = "cas-parent-notif",
+                    stepIndex = 2,
+                    decision = InteractionDecision.AllowInConversation,
+                    stepOverride = chatSubWaitings.first(),
+                )
+                assertEquals("cas-child-browser", dispatched.cascadeId)
+                assertEquals("traj-child-browser", dispatched.effectiveTrajectoryId)
+                assertEquals(2, dispatched.stepIndex)
+                assertTrue(
+                    capturedInteractionBody?.contains("\"cascadeId\":\"cas-child-browser\"") == true,
+                    "Wire request must target child cascadeId, got: $capturedInteractionBody",
+                )
+                assertTrue(
+                    coordinator.chatStore.state.value.pendingSubagentWaitingStepsByCascadeId["cas-parent-notif"].isNullOrEmpty(),
+                    "Resolved subagent waiting step must be cleared from chatStore",
+                )
+                assertEquals(
+                    CortexStepStatus.DONE,
+                    coordinator.syncState.value.summaries.first { it.cascadeId == "cas-parent-notif" }.status,
+                )
+
+                notifJob.cancel()
+            } finally {
+                coordinator.close()
+            }
         }
     }
 }

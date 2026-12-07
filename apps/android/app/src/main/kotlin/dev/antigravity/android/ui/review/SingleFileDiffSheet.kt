@@ -5,7 +5,6 @@ import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,7 +28,6 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Description
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -44,6 +42,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,9 +61,11 @@ import dev.antigravity.android.core.ui.theme.AntigravityDesignTokens
 import dev.antigravity.android.core.ui.theme.LocalAntigravityColors
 import dev.antigravity.android.core.ui.theme.tr
 import dev.antigravity.shared.domain.AntigravityCoreCoordinator
+import dev.antigravity.shared.domain.DiffLoadFailure
 import dev.antigravity.shared.model.CodeActionPayload
 import dev.antigravity.shared.model.DiffLine
 import dev.antigravity.shared.model.FilePatchDiff
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -84,7 +85,8 @@ fun SingleFileDiffSheet(
     filePath: String,
     stepIndex: Int? = null,
     onDismiss: () -> Unit,
-    onOpenFullReview: () -> Unit,
+    // `null` when opened from the multi-file review page itself, so the sheet does not offer to go back there.
+    onOpenFullReview: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalAntigravityColors.current
@@ -202,6 +204,9 @@ fun SingleFileDiffSheet(
 
     var displayMode by remember(filePath) { mutableStateOf(SingleFileDisplayMode.DIFF) }
     var isLoadingRemote by remember(filePath) { mutableStateOf(false) }
+    // `false` until the first load pass ends, so the first frame shows a skeleton, not an empty state.
+    var hasFinishedInitialLoad by remember(filePath) { mutableStateOf(false) }
+    var loadFailure by remember(filePath) { mutableStateOf<DiffLoadFailure?>(null) }
     var didCopy by remember(filePath) { mutableStateOf(false) }
 
     val canToggleDiffAndContent = resolvedDiffLines.isNotEmpty() && resolvedTextContent != null
@@ -212,32 +217,55 @@ fun SingleFileDiffSheet(
         else -> SingleFileDisplayMode.DIFF
     }
 
-    LaunchedEffect(filePath, stepIndex, chatState.activeCascadeId) {
-        if (!coordinator.isVerificationMode && chatState.activeCascadeId.isNotBlank()) {
-            if (stepIndex != null && (!hasValidFilePath || (resolvedDiffLines.isEmpty() && resolvedTextContent == null))) {
-                isLoadingRemote = true
-                runCatching {
-                    coordinator.repairStepDetailIfNeeded(
-                        stepIndex = stepIndex,
-                        cascadeId = chatState.activeCascadeId,
-                    )
+    val latestResolvedDiffLines by rememberUpdatedState(resolvedDiffLines)
+    val latestResolvedTextContent by rememberUpdatedState(resolvedTextContent)
+    val latestHasValidFilePath by rememberUpdatedState(hasValidFilePath)
+    val loadIfNeeded: suspend (Boolean) -> Unit = { forceTurnDiffReload ->
+        val cascadeId = chatState.activeCascadeId
+        try {
+            if (!coordinator.isVerificationMode && cascadeId.isNotBlank()) {
+                loadFailure = null
+                val needsStepRepair = !latestHasValidFilePath ||
+                    (latestResolvedDiffLines.isEmpty() && latestResolvedTextContent == null)
+                if (stepIndex != null && needsStepRepair) {
+                    isLoadingRemote = true
+                    try {
+                        coordinator.repairStepDetailIfNeeded(stepIndex = stepIndex, cascadeId = cascadeId)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        // Best effort: the diff request below reports its own failure.
+                    }
                 }
-                isLoadingRemote = false
-            }
-            if (resolvedDiffLines.isEmpty() && reviewState.diffs.isEmpty()) {
-                isLoadingRemote = true
-                runCatching {
-                    val client = coordinator.connectionStore.activeClient()
+                val hasNoDiffs = coordinator.reviewStore.state.value.diffs.isEmpty()
+                if (latestResolvedDiffLines.isEmpty() && (forceTurnDiffReload || hasNoDiffs)) {
+                    isLoadingRemote = true
                     coordinator.reviewStore.refreshTurnDiff(
-                        client = client,
-                        cascadeId = chatState.activeCascadeId,
+                        client = coordinator.connectionStore.activeClient(),
+                        cascadeId = cascadeId,
                         fallbackSteps = chatState.activeSteps,
                     )
                 }
-                isLoadingRemote = false
+                if (latestResolvedDiffLines.isEmpty() && latestResolvedTextContent == null) {
+                    // A failed request is reported as such, not as "the host did not include line changes".
+                    loadFailure = coordinator.reviewStore.state.value.turnDiffLoadFailure
+                }
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            loadFailure = coordinator.reviewStore.state.value.turnDiffLoadFailure
+        } finally {
+            isLoadingRemote = false
+            hasFinishedInitialLoad = true
         }
     }
+
+    LaunchedEffect(filePath, stepIndex, chatState.activeCascadeId) {
+        loadIfNeeded(false)
+    }
+    val isLoading = isLoadingRemote || reviewState.isLoadingTurnDiff ||
+        (!hasFinishedInitialLoad && !coordinator.isVerificationMode)
 
     fun copyToClipboard(payload: String) {
         val mgr = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
@@ -419,15 +447,17 @@ fun SingleFileDiffSheet(
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 when {
                     effectiveMode == SingleFileDisplayMode.DIFF && resolvedDiffLines.isNotEmpty() -> {
+                        val hiddenLineCounts = remember(resolvedDiffLines) {
+                            FilePatchDiff.hiddenLineCountsByHunkLineId(resolvedDiffLines)
+                        }
                         Column(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .verticalScroll(rememberScrollState())
-                                .horizontalScroll(rememberScrollState())
                                 .padding(vertical = 6.dp),
                         ) {
                             resolvedDiffLines.forEach { line ->
-                                SingleFileDiffLineRow(line = line)
+                                SingleFileDiffLineRow(line = line, hiddenLineCount = hiddenLineCounts[line.id])
                             }
                         }
                     }
@@ -441,7 +471,6 @@ fun SingleFileDiffSheet(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .verticalScroll(rememberScrollState())
-                                .horizontalScroll(rememberScrollState())
                                 .padding(vertical = 6.dp),
                         ) {
                             contentLines.forEachIndexed { idx, lineText ->
@@ -453,24 +482,26 @@ fun SingleFileDiffSheet(
                         }
                     }
 
-                    isLoadingRemote -> {
-                        Column(
-                            modifier = Modifier.fillMaxSize(),
-                            verticalArrangement = Arrangement.Center,
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            CircularProgressIndicator(
-                                color = colors.accentPeriwinkle,
-                                modifier = Modifier.size(28.dp),
-                                strokeWidth = 2.5.dp,
-                            )
-                            Spacer(modifier = Modifier.height(10.dp))
-                            Text(
-                                text = tr("Loading file changes…", "正在加载文件变更…"),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.inkSecondary,
-                            )
-                        }
+                    isLoading -> {
+                        DiffLoadingSkeleton(
+                            label = tr("Loading file changes…", "正在加载文件变更…"),
+                            rowCount = 16,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .testTag("single-file-loading-skeleton"),
+                        )
+                    }
+
+                    loadFailure != null -> loadFailure?.let { failure ->
+                        DiffLoadFailureView(
+                            failure = failure,
+                            title = if (failure.kind == DiffLoadFailure.Kind.OTHER) {
+                                tr("Couldn't load this file's changes", "无法获取这个文件的变更")
+                            } else {
+                                null
+                            },
+                            onRetry = { scope.launch { loadIfNeeded(true) } },
+                        )
                     }
 
                     else -> {
@@ -532,7 +563,7 @@ fun SingleFileDiffSheet(
                                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
                                     )
                                 }
-                            } else if (effectiveDiffs.isNotEmpty()) {
+                            } else if (effectiveDiffs.isNotEmpty() && onOpenFullReview != null) {
                                 Spacer(modifier = Modifier.height(14.dp))
                                 Surface(
                                     onClick = {
@@ -555,7 +586,7 @@ fun SingleFileDiffSheet(
                 }
             }
 
-            if (effectiveDiffs.size > 1) {
+            if (effectiveDiffs.size > 1 && onOpenFullReview != null) {
                 HorizontalDivider(color = colors.subtleDivider)
                 Row(
                     modifier = Modifier
@@ -593,24 +624,10 @@ fun SingleFileDiffSheet(
 }
 
 @Composable
-private fun SingleFileDiffLineRow(line: DiffLine) {
+private fun SingleFileDiffLineRow(line: DiffLine, hiddenLineCount: Int?) {
     val colors = LocalAntigravityColors.current
     if (line.kind == DiffLine.Kind.HUNK_HEADER) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(colors.surfaceObsidian)
-                .padding(horizontal = 12.dp, vertical = 5.dp),
-        ) {
-            Text(
-                text = line.text,
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 11.5.sp,
-                ),
-                color = colors.inkSecondary,
-            )
-        }
+        DiffHunkGapRow(header = line.text, hiddenLineCount = hiddenLineCount)
         return
     }
 
@@ -630,8 +647,8 @@ private fun SingleFileDiffLineRow(line: DiffLine) {
         modifier = Modifier
             .fillMaxWidth()
             .background(rowBg)
-            .padding(horizontal = 10.dp, vertical = 2.5.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .padding(start = 10.dp, end = 14.dp, top = 2.5.dp, bottom = 2.5.dp),
+        verticalAlignment = Alignment.Top,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(
@@ -639,6 +656,7 @@ private fun SingleFileDiffLineRow(line: DiffLine) {
             style = MaterialTheme.typography.labelSmall.copy(
                 fontFamily = FontFamily.Monospace,
                 fontSize = 11.5.sp,
+                lineHeight = 17.sp,
             ),
             color = numColor,
             textAlign = TextAlign.End,
@@ -650,10 +668,12 @@ private fun SingleFileDiffLineRow(line: DiffLine) {
                 fontFamily = FontFamily.Monospace,
                 fontWeight = FontWeight.Bold,
                 fontSize = 12.sp,
+                lineHeight = 17.sp,
             ),
             color = if (isAdd) colors.statusDone else if (isDel) colors.statusError else Color.Transparent,
             modifier = Modifier.width(10.dp),
         )
+        // Long lines wrap instead of scrolling sideways, matching the multi-file review.
         Text(
             text = line.text.ifEmpty { " " },
             style = MaterialTheme.typography.bodyMedium.copy(
@@ -662,7 +682,7 @@ private fun SingleFileDiffLineRow(line: DiffLine) {
                 lineHeight = 17.sp,
             ),
             color = colors.inkReading,
-            softWrap = false,
+            modifier = Modifier.weight(1f),
         )
     }
 }
@@ -676,8 +696,8 @@ private fun SingleFilePlainCodeRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 10.dp, vertical = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .padding(start = 10.dp, end = 14.dp, top = 2.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.Top,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Text(
@@ -685,6 +705,7 @@ private fun SingleFilePlainCodeRow(
             style = MaterialTheme.typography.labelSmall.copy(
                 fontFamily = FontFamily.Monospace,
                 fontSize = 11.5.sp,
+                lineHeight = 17.sp,
             ),
             color = colors.inkMuted,
             textAlign = TextAlign.End,
@@ -698,7 +719,7 @@ private fun SingleFilePlainCodeRow(
                 lineHeight = 17.sp,
             ),
             color = colors.inkReading,
-            softWrap = false,
+            modifier = Modifier.weight(1f),
         )
     }
 }

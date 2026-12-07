@@ -844,6 +844,12 @@ public struct CascadeStep: Codable, Sendable, Equatable, Identifiable {
     public var sourceTrajectoryId: String?
     /// Authoritative `metadata.sourceTrajectoryStepInfo.stepIndex` when present on upstream steps.
     public var sourceStepIndex: Int?
+    /// Authoritative `metadata.sourceTrajectoryStepInfo.cascadeId` (or child subagent conversation ID).
+    public var sourceCascadeId: String?
+    /// Human-readable role label when this waiting step originated from a child subagent.
+    public var subagentRole: String?
+    /// Subagent type name (e.g. `"browser"`, `"research"`, `"self"`) when originated from a child subagent.
+    public var subagentTypeName: String?
 
     public init(
         cascadeId: String,
@@ -874,7 +880,10 @@ public struct CascadeStep: Codable, Sendable, Equatable, Identifiable {
         rawTypeName: String? = nil,
         fallbackSummary: String? = nil,
         sourceTrajectoryId: String? = nil,
-        sourceStepIndex: Int? = nil
+        sourceStepIndex: Int? = nil,
+        sourceCascadeId: String? = nil,
+        subagentRole: String? = nil,
+        subagentTypeName: String? = nil
     ) {
         self.cascadeId = cascadeId
         self.stepIndex = stepIndex
@@ -905,6 +914,9 @@ public struct CascadeStep: Codable, Sendable, Equatable, Identifiable {
         self.fallbackSummary = fallbackSummary
         self.sourceTrajectoryId = sourceTrajectoryId
         self.sourceStepIndex = sourceStepIndex
+        self.sourceCascadeId = sourceCascadeId
+        self.subagentRole = subagentRole
+        self.subagentTypeName = subagentTypeName
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -912,6 +924,7 @@ public struct CascadeStep: Codable, Sendable, Equatable, Identifiable {
         case plannerResponse, taskBoundary, runCommand, codeAction, viewFile, search, errorMessage, requestedInteraction
         case recordedExecutionMode, recordedModelId, subagent, dynamicWorkflow, swarmBoard, mcpToolCall
         case voiceSummary, rawTypeName, fallbackSummary, sourceTrajectoryId, sourceStepIndex
+        case sourceCascadeId, subagentRole, subagentTypeName
     }
 
     public init(from decoder: Decoder) throws {
@@ -945,11 +958,36 @@ public struct CascadeStep: Codable, Sendable, Equatable, Identifiable {
         self.fallbackSummary = try c.decodeIfPresent(String.self, forKey: .fallbackSummary)
         self.sourceTrajectoryId = try c.decodeIfPresent(String.self, forKey: .sourceTrajectoryId)
         self.sourceStepIndex = try c.decodeIfPresent(Int.self, forKey: .sourceStepIndex)
+        self.sourceCascadeId = try c.decodeIfPresent(String.self, forKey: .sourceCascadeId)
+        self.subagentRole = try c.decodeIfPresent(String.self, forKey: .subagentRole)
+        self.subagentTypeName = try c.decodeIfPresent(String.self, forKey: .subagentTypeName)
     }
 
     /// True when this step is paused waiting for explicit user approval, review, or structured input.
     public var isWaitingForUser: Bool {
         status == .waiting || status == .blocked
+    }
+
+    public var effectiveApprovalTargetCascadeId: String {
+        if let s = sourceCascadeId?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty {
+            return s
+        }
+        return cascadeId
+    }
+
+    public var waitingInteractionKey: String {
+        let tid = sourceTrajectoryId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return "\(effectiveApprovalTargetCascadeId)|\(tid)|\(sourceStepIndex ?? stepIndex)"
+    }
+
+    public var isSubagentWaitingStep: Bool {
+        let hasRole = !(subagentRole?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        let hasType = !(subagentTypeName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        let hasForeignCascade = {
+            guard let s = sourceCascadeId?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty else { return false }
+            return s != cascadeId
+        }()
+        return hasRole || hasType || hasForeignCascade
     }
 
     /// Authoritative `requestedInteraction` if provided by the server, or a deterministic fallback
@@ -2211,6 +2249,8 @@ public struct CascadeSummary: Codable, Sendable, Equatable, Identifiable {
     public var permissionPreset: AgentPermissionPreset?
     public var hasResolvedTitle: Bool
     public var trajectoryId: String?
+    public var pendingWaitingSteps: [CascadeStep]
+    public var blockedSubagentCount: Int
     public var hasAuthoritativeAnnotations: Bool
 
     public var needsTitleHydration: Bool {
@@ -2247,6 +2287,8 @@ public struct CascadeSummary: Codable, Sendable, Equatable, Identifiable {
         permissionPreset: AgentPermissionPreset? = nil,
         hasResolvedTitle: Bool? = nil,
         trajectoryId: String? = nil,
+        pendingWaitingSteps: [CascadeStep] = [],
+        blockedSubagentCount: Int = 0,
         hasAuthoritativeAnnotations: Bool = false
     ) {
         self.cascadeId = cascadeId
@@ -2278,6 +2320,8 @@ public struct CascadeSummary: Codable, Sendable, Equatable, Identifiable {
         self.permissionPreset = permissionPreset
         self.hasResolvedTitle = hasResolvedTitle ?? !CascadeSummaryTitleResolver.isPlaceholderTitle(title)
         self.trajectoryId = trajectoryId
+        self.pendingWaitingSteps = pendingWaitingSteps
+        self.blockedSubagentCount = blockedSubagentCount
         self.hasAuthoritativeAnnotations = hasAuthoritativeAnnotations
     }
 
@@ -2311,6 +2355,8 @@ public struct CascadeSummary: Codable, Sendable, Equatable, Identifiable {
         case permissionPreset
         case hasResolvedTitle
         case trajectoryId
+        case pendingWaitingSteps
+        case blockedSubagentCount
     }
 
     public init(from decoder: Decoder) throws {
@@ -2352,6 +2398,58 @@ public struct CascadeSummary: Codable, Sendable, Equatable, Identifiable {
         self.hasResolvedTitle = try container.decodeIfPresent(Bool.self, forKey: .hasResolvedTitle)
             ?? !CascadeSummaryTitleResolver.isPlaceholderTitle(decodedTitle)
         self.trajectoryId = try container.decodeIfPresent(String.self, forKey: .trajectoryId)
+        self.pendingWaitingSteps = try container.decodeIfPresent([CascadeStep].self, forKey: .pendingWaitingSteps) ?? []
+        self.blockedSubagentCount = try container.decodeIfPresent(Int.self, forKey: .blockedSubagentCount) ?? 0
         self.hasAuthoritativeAnnotations = false
     }
+}
+
+public enum WaitingInteractionPreviewFormatter {
+    public static func formatPreview(step: CascadeStep, includeSubagentRole: Bool = true) -> String? {
+        let req = step.effectiveRequestedInteraction ?? step.requestedInteraction
+        let base: String? = {
+            if let s = step.runCommand?.proposedCommandLine?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty { return s }
+            if let s = step.runCommand?.commandLine.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty { return s }
+            if let s = req?.runCommand?.proposedCommandLine.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty { return s }
+            if let s = req?.askQuestion?.question.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty { return s }
+            if let perm = req?.permission {
+                let lowerAction = perm.action.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                let desc = perm.actionDescription?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+                let pattern = perm.suggestedPersistPattern?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+                let targetRaw = perm.target.trimmingCharacters(in: .whitespacesAndNewlines)
+                let target = (!targetRaw.isEmpty && targetRaw != "*") ? targetRaw : nil
+                if lowerAction == "execute_url" {
+                    let hostOrUrl = pattern ?? target ?? perm.reason?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+                    let headline = desc ?? "Allow executing actions on this URL?"
+                    return hostOrUrl.map { "\(headline) (\($0))" } ?? headline
+                }
+                if let desc, let target { return "\(desc) · \(target)" }
+                if let desc { return desc }
+                if let target { return "\(perm.action)(\(target))" }
+                return perm.action
+            }
+            if let eu = req?.executeUrl {
+                let domain = eu.domain.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !domain.isEmpty { return "Allow executing actions on \(domain)" }
+                let url = eu.url.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !url.isEmpty { return url }
+            }
+            if let s = req?.filePermission?.absolutePathUri.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty { return s }
+            if let s = req?.mcpToolName?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty { return s }
+            if let s = req?.rawSummary?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty { return s }
+            if let s = step.fallbackSummary?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty { return s }
+            return nil
+        }()
+        guard let base else { return nil }
+        if includeSubagentRole,
+           let role = step.subagentRole?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !role.isEmpty {
+            return "\(role) · \(base)"
+        }
+        return base
+    }
+}
+
+private extension String {
+    var nilIfEmpty: String? { isEmpty ? nil : self }
 }

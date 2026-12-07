@@ -64,7 +64,7 @@ public enum ConnectionPowerPolicy: Sendable {
     public static let minStreamReopenSpacingSeconds: TimeInterval = 3.0
 
     /// Debounce before committing an `unsatisfied` network path change (absorbs brief 5GA/VPN flaps).
-    public static let networkUnsatisfiedDebounceSeconds: TimeInterval = 1.5
+    public static let networkUnsatisfiedDebounceSeconds: TimeInterval = 3.0
 
     /// Short settle delay after interface handoff (Wi-Fi <-> 5G / VPN) before probing on fresh sockets.
     public static let networkHandoffSettleSeconds: TimeInterval = 0.5
@@ -207,8 +207,10 @@ public enum ConnectionPowerPolicy: Sendable {
         }
         if let urlErr = error as? URLError {
             switch urlErr.code {
-            case .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed, .notConnectedToInternet:
+            case .notConnectedToInternet:
                 return 1
+            case .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed:
+                return (channel == .cloudRelay) ? 2 : 1
             default:
                 return (channel == .cloudRelay) ? 2 : 1
             }

@@ -7,6 +7,7 @@ import dev.antigravity.shared.model.AntigravityCloudDetector
 import dev.antigravity.shared.model.CascadeDisplayItem
 import dev.antigravity.shared.model.CascadeExecutionMode
 import dev.antigravity.shared.model.CascadeStep
+import dev.antigravity.shared.model.CascadeSummary
 import dev.antigravity.shared.model.CascadeUserInteractionPayload
 import dev.antigravity.shared.model.ComposerAttachmentChip
 import dev.antigravity.shared.model.ConversationTurnSummary
@@ -33,6 +34,8 @@ import dev.antigravity.shared.protocol.ProtocolCompatibilityEngine
 import dev.antigravity.shared.protocol.currentTimeMillis
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -122,11 +125,34 @@ public data class CascadeChatState(
     public val isForkingConversation: Boolean = false,
     public val forkProgressTarget: ForkConversationTarget? = null,
     public val forkWarningText: String? = null,
+    public val pendingSubagentWaitingStepsByCascadeId: Map<String, List<CascadeStep>> = emptyMap(),
 ) {
     public fun isPendingOptimisticStep(cascadeId: String, stepIndex: Int): Boolean =
         pendingOptimisticStepIndicesByCascadeId[cascadeId]?.contains(stepIndex) == true
     public val activeSteps: List<CascadeStep>
         get() = stepsByCascadeId[activeCascadeId].orEmpty()
+
+    public val activeSubagentWaitingSteps: List<CascadeStep>
+        get() = pendingSubagentWaitingStepsByCascadeId[activeCascadeId]
+            .orEmpty()
+            .filter { it.isWaitingForUser }
+
+    public fun pendingWaitingStepsFor(cascadeId: String): List<CascadeStep> {
+        val merged = linkedMapOf<String, CascadeStep>()
+        for (step in stepsByCascadeId[cascadeId].orEmpty()) {
+            if (step.isWaitingForUser) merged[step.waitingInteractionKey] = step
+        }
+        for (step in pendingSubagentWaitingStepsByCascadeId[cascadeId].orEmpty()) {
+            if (step.isWaitingForUser) merged[step.waitingInteractionKey] = step
+        }
+        return merged.values.toList()
+    }
+
+    public val activePendingWaitingSteps: List<CascadeStep>
+        get() = pendingWaitingStepsFor(activeCascadeId)
+
+    public val activePendingWaitingStep: CascadeStep?
+        get() = activePendingWaitingSteps.lastOrNull()
 
     public val steps: List<CascadeStep>
         get() = activeSteps
@@ -178,6 +204,7 @@ public class CascadeChatDomainStore(
     private val preferencesStore: KeyValuePreferencesStore = InMemoryPreferencesStore(),
     private val onCapabilityError: (String) -> Unit = {},
     private val onActiveCascadeChanged: ((String) -> Unit)? = null,
+    private val workDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) {
     private val _state: MutableStateFlow<CascadeChatState> = run {
         val (persistedHome, persistedConversations) = loadPersistedDrafts(preferencesStore)
@@ -304,7 +331,8 @@ public class CascadeChatDomainStore(
      * Returns `true` if fresh pending outbox entries remain and should resume exponential backoff.
      */
     @Throws(Throwable::class)
-    public suspend fun hydratePersistedDeliveryState(nowMs: Long = currentTimeMillis()): Boolean {
+    public suspend fun hydratePersistedDeliveryState(nowMs: Long = currentTimeMillis()): Boolean =
+        withContext(workDispatcher) {
         val persistedFailed = projectionStorage.loadFailedSends()
         val failedMap = linkedMapOf<String, FailedSendRequest>()
         for (req in persistedFailed) {
@@ -437,7 +465,7 @@ public class CascadeChatDomainStore(
                 },
             )
         }
-        return freshPendingCount > 0
+        return@withContext freshPendingCount > 0
     }
 
     public fun setSyncingLatestSteps(cascadeId: String, isSyncing: Boolean) {
@@ -768,12 +796,79 @@ public class CascadeChatDomainStore(
         }
     }
 
+    public fun applySubagentWaitingSteps(
+        cascadeId: String,
+        waitingSteps: List<CascadeStep>,
+    ) {
+        if (cascadeId.isBlank()) return
+        val filtered = waitingSteps
+            .filter { it.isWaitingForUser }
+            .distinctBy { it.waitingInteractionKey }
+        _state.update { prev ->
+            val current = prev.pendingSubagentWaitingStepsByCascadeId[cascadeId].orEmpty()
+            if (current == filtered) {
+                prev
+            } else {
+                val nextMap = if (filtered.isEmpty()) {
+                    prev.pendingSubagentWaitingStepsByCascadeId - cascadeId
+                } else {
+                    prev.pendingSubagentWaitingStepsByCascadeId + (cascadeId to filtered)
+                }
+                prev.copy(pendingSubagentWaitingStepsByCascadeId = nextMap)
+            }
+        }
+    }
+
+    public fun syncSubagentWaitingStepsFromSummaries(summaries: List<CascadeSummary>) {
+        if (summaries.isEmpty()) return
+        _state.update { prev ->
+            var changed = false
+            val nextMap = prev.pendingSubagentWaitingStepsByCascadeId.toMutableMap()
+            for (summary in summaries) {
+                val cid = summary.cascadeId
+                if (cid.isBlank()) continue
+                val mainKeys = prev.stepsByCascadeId[cid]
+                    .orEmpty()
+                    .filter { it.isWaitingForUser }
+                    .mapTo(HashSet()) { it.waitingInteractionKey }
+                val summaryExtra = summary.pendingWaitingSteps
+                    .filter { it.isWaitingForUser && (it.isSubagentWaitingStep || it.waitingInteractionKey !in mainKeys) }
+                    .distinctBy { it.waitingInteractionKey }
+                val existing = nextMap[cid].orEmpty()
+                if (summaryExtra.isNotEmpty()) {
+                    if (existing != summaryExtra) {
+                        nextMap[cid] = summaryExtra
+                        changed = true
+                    }
+                } else if (existing.isNotEmpty() &&
+                    summary.status != CortexStepStatus.WAITING &&
+                    summary.status != CortexStepStatus.BLOCKED
+                ) {
+                    nextMap.remove(cid)
+                    changed = true
+                }
+            }
+            if (changed) prev.copy(pendingSubagentWaitingStepsByCascadeId = nextMap) else prev
+        }
+    }
+
     public fun resolveWaitingInteractionLocally(
         cascadeId: String,
         stepIndex: Int,
         approved: Boolean,
+        waitingInteractionKey: String? = null,
     ) {
         val targetCascadeId = cascadeId.ifBlank { _state.value.activeCascadeId }
+        val currentSubagentWaitings = _state.value.pendingSubagentWaitingStepsByCascadeId[targetCascadeId].orEmpty()
+        val matchedSubagent = currentSubagentWaitings.firstOrNull { ws ->
+            (!waitingInteractionKey.isNullOrBlank() && ws.waitingInteractionKey == waitingInteractionKey) ||
+                (waitingInteractionKey.isNullOrBlank() && ws.stepIndex == stepIndex)
+        }
+        if (matchedSubagent != null) {
+            val remaining = currentSubagentWaitings.filterNot { it.waitingInteractionKey == matchedSubagent.waitingInteractionKey }
+            applySubagentWaitingSteps(targetCascadeId, remaining)
+            return
+        }
         val currentSteps = _state.value.stepsByCascadeId[targetCascadeId].orEmpty()
         if (currentSteps.isEmpty()) return
         val nextStatus = if (approved) CortexStepStatus.DONE else CortexStepStatus.CANCELLED
@@ -1630,100 +1725,104 @@ public class CascadeChatDomainStore(
         _state.update { it.copy(inFlightForegroundSyncCascadeIds = it.inFlightForegroundSyncCascadeIds + cascadeId) }
 
         return try {
-            val remoteSteps = executeCoalescedStepFetch(
-                cascadeId = cascadeId,
-                forceNewRequest = forceRefresh,
-            ) {
-                activeClient.fetchAllTrajectorySteps(
+            // Run the network fetch, decode and merge off the caller thread, but only after the
+            // in-flight marker above is set synchronously so UI de-dupe guards observe it immediately.
+            withContext(workDispatcher) {
+                val remoteSteps = executeCoalescedStepFetch(
                     cascadeId = cascadeId,
-                    knownStepCount = knownStepCount,
-                    isCloud = isCloud,
-                    instanceUuidOverride = instanceUuidOverride,
-                    existingSteps = if (forceRefresh) emptyList() else confirmedServerSteps(cascadeId),
-                    onPartialSteps = { partial ->
-                        if (partial.isNotEmpty()) {
-                            val hasUserTurnOrOrigin = (partial.firstOrNull()?.stepIndex ?: 0) == 0 ||
-                                partial.any { it.type == CortexStepType.USER_INPUT }
-                            val hasRenderable = partial.any { it.hasRenderableChatContent }
-                            val stillLoadingOlderPrefix = !hasRenderable ||
-                                !hasUserTurnOrOrigin ||
-                                CascadeStep.hasUnansweredLatestUserTurn(partial)
-                            applyLiveSteps(
-                                cascadeId = cascadeId,
-                                steps = partial,
-                                keepLoadingWhileBackfillingOlder = stillLoadingOlderPrefix,
-                            )
-                            val mergedPartial = _state.value.stepsByCascadeId[cascadeId].orEmpty().ifEmpty { partial }
-                            onPartialSteps?.invoke(mergedPartial)
-                        }
-                    },
-                    onPartialStatus = onPartialStatus,
-                )
-            }
-            val latestStored = _state.value.stepsByCascadeId[cascadeId].orEmpty()
-            val mergedSteps = if (remoteSteps.isNotEmpty()) {
-                val confirmedBase = confirmedServerSteps(cascadeId)
-                val confirmedMerged = mergeServerPrefix(confirmedBase, remoteSteps)
-                confirmedServerStepsByCascadeId.update { it + (cascadeId to confirmedMerged) }
-                val prefixMerged = mergeIncomingWithCachedPrefix(
-                    existing = confirmedBase,
-                    incoming = confirmedMerged,
-                    preserveUnmatchedRecentSteers = !hasPendingOptimisticUserTurn(cascadeId),
-                    steerSourceSteps = latestStored,
-                )
-                mergeRemoteStepsPreservingOptimisticTurn(cascadeId, prefixMerged)
-            } else {
-                emptyList()
-            }
-            val remoteAdvanced = mergedSteps.size > existingSteps.size ||
-                (hasPendingOptimistic && !hasPendingOptimisticUserTurn(cascadeId))
-            if (mergedSteps.isNotEmpty()) {
-                if (mergedSteps != latestStored) {
-                    putSteps(cascadeId, mergedSteps)
-                }
-                val persistedSteps = _state.value.stepsByCascadeId[cascadeId].orEmpty().ifEmpty { mergedSteps }
-                if (persistedSteps != existingSteps) {
-                    saveStepsToDisk(cascadeId, persistedSteps)
-                }
-                if (!hasPendingOptimisticUserTurn(cascadeId)) {
-                    val nextMarker = SyncedTrajectoryMarker(
-                        stepCount = maxOf(knownStepCount, mergedSteps.size),
-                        summaryUpdatedAtEpochMs = summaryUpdatedAtEpochMs,
-                    )
-                    syncedMarkersByCascadeId.update { it + (cascadeId to nextMarker) }
-                }
-            }
-            _state.update {
-                if (it.activeCascadeId == cascadeId && activeSyncGenerationByCascadeId.value[cascadeId] == generation) {
-                    val keepFailedSendError = !remoteAdvanced && it.lastFailedSendByCascadeId.containsKey(cascadeId)
-                    val keepFailedApprovalError = !remoteAdvanced &&
-                        it.stepLoadErrorText?.startsWith("Approval failed:") == true &&
-                        mergedSteps.any { s -> s.isWaitingForUser }
-                    val storedNow = it.stepsByCascadeId[cascadeId].orEmpty()
-                    val hasRenderableNow = storedNow.any { s -> s.hasRenderableChatContent }
-                    val stillWaitingForFirstVisibleStep = !hasRenderableNow &&
-                        (isActiveSummary || hasActiveOrPendingSteps(storedNow))
-                    val fallbackError = when {
-                        keepFailedSendError || keepFailedApprovalError -> it.stepLoadErrorText
-                        mergedSteps.isEmpty() && knownStepCount > 0 && storedNow.isEmpty() && !isActiveSummary ->
-                            "Could not load trajectory steps. Tap retry to reload."
-                        else -> null
-                    }
-                    it.copy(
-                        isLoadingSteps = stillWaitingForFirstVisibleStep,
-                        isSyncingLatestSteps = false,
-                        stepLoadErrorText = fallbackError,
-                        lastFailedSendByCascadeId = if (remoteAdvanced) {
-                            it.lastFailedSendByCascadeId - cascadeId
-                        } else {
-                            it.lastFailedSendByCascadeId
+                    forceNewRequest = forceRefresh,
+                ) {
+                    activeClient.fetchAllTrajectorySteps(
+                        cascadeId = cascadeId,
+                        knownStepCount = knownStepCount,
+                        isCloud = isCloud,
+                        instanceUuidOverride = instanceUuidOverride,
+                        existingSteps = if (forceRefresh) emptyList() else confirmedServerSteps(cascadeId),
+                        onPartialSteps = { partial ->
+                            if (partial.isNotEmpty()) {
+                                val hasUserTurnOrOrigin = (partial.firstOrNull()?.stepIndex ?: 0) == 0 ||
+                                    partial.any { it.type == CortexStepType.USER_INPUT }
+                                val hasRenderable = partial.any { it.hasRenderableChatContent }
+                                val stillLoadingOlderPrefix = !hasRenderable ||
+                                    !hasUserTurnOrOrigin ||
+                                    CascadeStep.hasUnansweredLatestUserTurn(partial)
+                                applyLiveSteps(
+                                    cascadeId = cascadeId,
+                                    steps = partial,
+                                    keepLoadingWhileBackfillingOlder = stillLoadingOlderPrefix,
+                                )
+                                val mergedPartial = _state.value.stepsByCascadeId[cascadeId].orEmpty().ifEmpty { partial }
+                                onPartialSteps?.invoke(mergedPartial)
+                            }
                         },
+                        onPartialStatus = onPartialStatus,
                     )
-                } else {
-                    it
                 }
+                val latestStored = _state.value.stepsByCascadeId[cascadeId].orEmpty()
+                val mergedSteps = if (remoteSteps.isNotEmpty()) {
+                    val confirmedBase = confirmedServerSteps(cascadeId)
+                    val confirmedMerged = mergeServerPrefix(confirmedBase, remoteSteps)
+                    confirmedServerStepsByCascadeId.update { it + (cascadeId to confirmedMerged) }
+                    val prefixMerged = mergeIncomingWithCachedPrefix(
+                        existing = confirmedBase,
+                        incoming = confirmedMerged,
+                        preserveUnmatchedRecentSteers = !hasPendingOptimisticUserTurn(cascadeId),
+                        steerSourceSteps = latestStored,
+                    )
+                    mergeRemoteStepsPreservingOptimisticTurn(cascadeId, prefixMerged)
+                } else {
+                    emptyList()
+                }
+                val remoteAdvanced = mergedSteps.size > existingSteps.size ||
+                    (hasPendingOptimistic && !hasPendingOptimisticUserTurn(cascadeId))
+                if (mergedSteps.isNotEmpty()) {
+                    if (mergedSteps != latestStored) {
+                        putSteps(cascadeId, mergedSteps)
+                    }
+                    val persistedSteps = _state.value.stepsByCascadeId[cascadeId].orEmpty().ifEmpty { mergedSteps }
+                    if (persistedSteps != existingSteps) {
+                        saveStepsToDisk(cascadeId, persistedSteps)
+                    }
+                    if (!hasPendingOptimisticUserTurn(cascadeId)) {
+                        val nextMarker = SyncedTrajectoryMarker(
+                            stepCount = maxOf(knownStepCount, mergedSteps.size),
+                            summaryUpdatedAtEpochMs = summaryUpdatedAtEpochMs,
+                        )
+                        syncedMarkersByCascadeId.update { it + (cascadeId to nextMarker) }
+                    }
+                }
+                _state.update {
+                    if (it.activeCascadeId == cascadeId && activeSyncGenerationByCascadeId.value[cascadeId] == generation) {
+                        val keepFailedSendError = !remoteAdvanced && it.lastFailedSendByCascadeId.containsKey(cascadeId)
+                        val keepFailedApprovalError = !remoteAdvanced &&
+                            it.stepLoadErrorText?.startsWith("Approval failed:") == true &&
+                            mergedSteps.any { s -> s.isWaitingForUser }
+                        val storedNow = it.stepsByCascadeId[cascadeId].orEmpty()
+                        val hasRenderableNow = storedNow.any { s -> s.hasRenderableChatContent }
+                        val stillWaitingForFirstVisibleStep = !hasRenderableNow &&
+                            (isActiveSummary || hasActiveOrPendingSteps(storedNow))
+                        val fallbackError = when {
+                            keepFailedSendError || keepFailedApprovalError -> it.stepLoadErrorText
+                            mergedSteps.isEmpty() && knownStepCount > 0 && storedNow.isEmpty() && !isActiveSummary ->
+                                "Could not load trajectory steps. Tap retry to reload."
+                            else -> null
+                        }
+                        it.copy(
+                            isLoadingSteps = stillWaitingForFirstVisibleStep,
+                            isSyncingLatestSteps = false,
+                            stepLoadErrorText = fallbackError,
+                            lastFailedSendByCascadeId = if (remoteAdvanced) {
+                                it.lastFailedSendByCascadeId - cascadeId
+                            } else {
+                                it.lastFailedSendByCascadeId
+                            },
+                        )
+                    } else {
+                        it
+                    }
+                }
+                if (mergedSteps.isNotEmpty()) mergedSteps else remoteSteps
             }
-            if (mergedSteps.isNotEmpty()) mergedSteps else remoteSteps
         } catch (e: CancellationException) {
             if (activeSyncGenerationByCascadeId.value[cascadeId] == generation) {
                 _state.update {
@@ -1927,91 +2026,92 @@ public class CascadeChatDomainStore(
                 retryingOutboxByCascadeId = prev.retryingOutboxByCascadeId - targetCascadeId,
             )
         }
-        projectionStorage.removeFailedSend(targetCascadeId)
-        if (shouldPersistClearedDraft && !isVerificationMode) {
-            persistDrafts(homeDraft = postSendHome, conversationDrafts = postSendDrafts)
-        }
-        // NOTE: #246's synchronous projectionStorage.saveSteps(...) here is intentionally
-        // dropped. Every send path below persists the optimistic steps itself — the offline
-        // verification return, the outbox/offline return, and (for the live path) the
-        // concurrent preSendPersistJob — so a blocking pre-send write would only re-introduce
-        // the disk-serialization latency this change removes.
-        // When sending while history is still loading (no steps in memory yet but the server
-        // reports earlier steps), none of those paths may persist the optimistic-only list:
-        // it would later hydrate as the whole conversation and hide the historical prefix.
-        val hasMissingHistoricalPrefix = existingSteps.isEmpty() &&
-            knownStepCount > 0 &&
-            !isOptimisticDraft &&
-            !isOptimisticLocalDraftId(targetCascadeId)
-        if (isOfflineVerification) {
-            if (!hasMissingHistoricalPrefix) {
-                projectionStorage.saveSteps(targetCascadeId, updatedSteps)
+        return withContext(workDispatcher) {
+            projectionStorage.removeFailedSend(targetCascadeId)
+            if (shouldPersistClearedDraft && !isVerificationMode) {
+                persistDrafts(homeDraft = postSendHome, conversationDrafts = postSendDrafts)
             }
-            return SendMessageOutcome(targetCascadeId, dispatchedLive = false, queuedInOutbox = false)
-        }
+            // NOTE: #246's synchronous projectionStorage.saveSteps(...) here is intentionally
+            // dropped. Every send path below persists the optimistic steps itself — the offline
+            // verification return, the outbox/offline return, and (for the live path) the
+            // concurrent preSendPersistJob — so a blocking pre-send write would only re-introduce
+            // the disk-serialization latency this change removes.
+            // When sending while history is still loading (no steps in memory yet but the server
+            // reports earlier steps), none of those paths may persist the optimistic-only list:
+            // it would later hydrate as the whole conversation and hide the historical prefix.
+            val hasMissingHistoricalPrefix = existingSteps.isEmpty() &&
+                knownStepCount > 0 &&
+                !isOptimisticDraft &&
+                !isOptimisticLocalDraftId(targetCascadeId)
+            if (isOfflineVerification) {
+                if (!hasMissingHistoricalPrefix) {
+                    projectionStorage.saveSteps(targetCascadeId, updatedSteps)
+                }
+                return@withContext SendMessageOutcome(targetCascadeId, dispatchedLive = false, queuedInOutbox = false)
+            }
 
-        val attemptingOnlineNow = client != null && isDeviceNetworkReachable
-        var currentOutboxEntry = DurableOutboxEntry(
-            id = "outbox-${currentTimeMillis()}-${Random.nextInt(1000, 9999)}",
-            cascadeId = targetCascadeId,
-            kind = OutboxPayloadKind.USER_MESSAGE,
-            messageText = effectiveMessage,
-            stepIndex = nextStepIndex,
-            workspaceUri = workspaceUri,
-            attachments = attachments,
-            isCloud = isCloud,
-            cloudProjectId = cloudProjectId,
-            localProjectId = if (isCloud) null else localProjectId,
-            permissionPreset = permissionPreset,
-            instanceUuidOverride = instanceUuidOverride,
-            isOptimisticDraft = isOptimisticDraft || targetCascadeId.isEmpty() ||
-                isOptimisticLocalDraftId(targetCascadeId),
-            agentPersona = agentPersona,
-            deliveryStrategy = deliveryStrategy,
-            retryCount = 0,
-            nextRetryAtEpochMs = nowMs + OutboxRetryPolicy.BACKOFF_DELAYS_MS.first(),
-            modelId = modelId,
-            effort = effort,
-            mode = mode,
-            isModelAlias = isModelAlias,
-            knownStepCount = knownStepCount,
-            clientMessageId = resolvedClientMessageId,
-            baselineMaxStepIndex = baselineMaxStepIndex,
-            wasDispatchedOnline = attemptingOnlineNow,
-        )
-        if (client == null || !isDeviceNetworkReachable) {
-            val offlineReason = if (!isDeviceNetworkReachable) "No internet connection" else "Host is offline"
-            currentOutboxEntry = currentOutboxEntry.copy(lastErrorMessage = offlineReason)
-            if (!hasMissingHistoricalPrefix) {
-                projectionStorage.saveSteps(targetCascadeId, updatedSteps)
-            }
-            projectionStorage.enqueueOutbox(currentOutboxEntry)
-            updateRetryingOutboxStatus(
-                OutboxRetryStatus(
-                    cascadeId = targetCascadeId,
-                    stepIndex = nextStepIndex,
-                    attemptCount = 0,
-                    maxAttempts = OutboxRetryPolicy.MAX_AUTO_RETRIES,
-                    nextRetryAtEpochMs = currentOutboxEntry.nextRetryAtEpochMs,
-                    isRetryingNow = false,
-                    lastErrorMessage = offlineReason,
+            val attemptingOnlineNow = client != null && isDeviceNetworkReachable
+            var currentOutboxEntry = DurableOutboxEntry(
+                id = "outbox-${currentTimeMillis()}-${Random.nextInt(1000, 9999)}",
+                cascadeId = targetCascadeId,
+                kind = OutboxPayloadKind.USER_MESSAGE,
+                messageText = effectiveMessage,
+                stepIndex = nextStepIndex,
+                workspaceUri = workspaceUri,
+                attachments = attachments,
+                isCloud = isCloud,
+                cloudProjectId = cloudProjectId,
+                localProjectId = if (isCloud) null else localProjectId,
+                permissionPreset = permissionPreset,
+                instanceUuidOverride = instanceUuidOverride,
+                isOptimisticDraft = isOptimisticDraft || targetCascadeId.isEmpty() ||
+                    isOptimisticLocalDraftId(targetCascadeId),
+                agentPersona = agentPersona,
+                deliveryStrategy = deliveryStrategy,
+                retryCount = 0,
+                nextRetryAtEpochMs = nowMs + OutboxRetryPolicy.BACKOFF_DELAYS_MS.first(),
+                modelId = modelId,
+                effort = effort,
+                mode = mode,
+                isModelAlias = isModelAlias,
+                knownStepCount = knownStepCount,
+                clientMessageId = resolvedClientMessageId,
+                baselineMaxStepIndex = baselineMaxStepIndex,
+                wasDispatchedOnline = attemptingOnlineNow,
+            )
+            if (client == null || !isDeviceNetworkReachable) {
+                val offlineReason = if (!isDeviceNetworkReachable) "No internet connection" else "Host is offline"
+                currentOutboxEntry = currentOutboxEntry.copy(lastErrorMessage = offlineReason)
+                if (!hasMissingHistoricalPrefix) {
+                    projectionStorage.saveSteps(targetCascadeId, updatedSteps)
+                }
+                projectionStorage.enqueueOutbox(currentOutboxEntry)
+                updateRetryingOutboxStatus(
+                    OutboxRetryStatus(
+                        cascadeId = targetCascadeId,
+                        stepIndex = nextStepIndex,
+                        attemptCount = 0,
+                        maxAttempts = OutboxRetryPolicy.MAX_AUTO_RETRIES,
+                        nextRetryAtEpochMs = currentOutboxEntry.nextRetryAtEpochMs,
+                        isRetryingNow = false,
+                        lastErrorMessage = offlineReason,
+                    )
                 )
-            )
-            refreshOutboxCount()
-            return SendMessageOutcome(
-                resolvedCascadeId = targetCascadeId,
-                dispatchedLive = false,
-                queuedInOutbox = true,
-                errorMessage = offlineReason,
-                hostOfflineDetected = isDeviceNetworkReachable && client == null,
-            )
-        }
+                refreshOutboxCount()
+                return@withContext SendMessageOutcome(
+                    resolvedCascadeId = targetCascadeId,
+                    dispatchedLive = false,
+                    queuedInOutbox = true,
+                    errorMessage = offlineReason,
+                    hostOfflineDetected = isDeviceNetworkReachable && client == null,
+                )
+            }
 
-        val initialTargetCascadeId = targetCascadeId
-        val initialOutboxEntry = currentOutboxEntry
-        outboxMutex.withLock { inFlightOutboxIds.add(initialOutboxEntry.id) }
+            val initialTargetCascadeId = targetCascadeId
+            val initialOutboxEntry = currentOutboxEntry
+            outboxMutex.withLock { inFlightOutboxIds.add(initialOutboxEntry.id) }
 
-        return coroutineScope {
+            coroutineScope {
             // Run optimistic step + durable outbox persistence concurrently with live RPC dispatch
             // so disk serialization/I/O never delays sending the message over the wire.
             val preSendPersistJob = launch {
@@ -2307,6 +2407,7 @@ public class CascadeChatDomainStore(
                 }
             }
         }
+        }
     }
 
     @Throws(Throwable::class)
@@ -2443,11 +2544,23 @@ public class CascadeChatDomainStore(
         instanceUuidOverride: String? = null,
         stepOverride: CascadeStep? = null,
         summaryTrajectoryId: String? = null,
+        isCloud: Boolean = false,
     ): CascadeUserInteractionPayload {
         val targetCascadeId = cascadeId.ifBlank { _state.value.activeCascadeId }
         invalidateFreshness(targetCascadeId)
         val currentSteps = _state.value.stepsByCascadeId[targetCascadeId].orEmpty()
-        val originalStep = currentSteps.firstOrNull { it.stepIndex == stepIndex }
+        val currentSubagentWaitings = _state.value.pendingSubagentWaitingStepsByCascadeId[targetCascadeId].orEmpty()
+        val matchedSubagentStep = stepOverride?.takeIf { it.isSubagentWaitingStep }
+            ?: currentSubagentWaitings.firstOrNull { ws ->
+                (stepOverride != null && ws.waitingInteractionKey == stepOverride.waitingInteractionKey) ||
+                    (stepOverride == null && ws.stepIndex == stepIndex)
+            }
+        val isSubagentTarget = matchedSubagentStep != null
+        val originalStep = if (isSubagentTarget) {
+            matchedSubagentStep
+        } else {
+            currentSteps.firstOrNull { it.stepIndex == stepIndex }
+        }
         val targetStep = stepOverride ?: originalStep
             ?: throw AntigravityRpcError.InteractionRejected("Step $stepIndex not found in $targetCascadeId")
 
@@ -2455,7 +2568,7 @@ public class CascadeChatDomainStore(
             step = targetStep,
             decision = decision,
             workspaceUri = workspaceUri,
-            summaryTrajectoryId = summaryTrajectoryId,
+            summaryTrajectoryId = if (isSubagentTarget) null else summaryTrajectoryId,
         ) ?: throw AntigravityRpcError.InteractionRejected("Step $stepIndex has no requestedInteraction")
 
         _state.update {
@@ -2480,14 +2593,25 @@ public class CascadeChatDomainStore(
 
         try {
             if (client != null) {
-                client.handleCascadeUserInteraction(payload, instanceUuidOverride = instanceUuidOverride)
+                withContext(workDispatcher) {
+                    client.handleCascadeUserInteraction(
+                        payload = payload,
+                        instanceUuidOverride = instanceUuidOverride,
+                        isCloud = isCloud,
+                    )
+                }
             }
             val nextStatus = if (decision is InteractionDecision.Reject) {
                 CortexStepStatus.CANCELLED
             } else {
                 CortexStepStatus.DONE
             }
-            if (currentSteps.isNotEmpty()) {
+            if (isSubagentTarget) {
+                val remaining = _state.value.pendingSubagentWaitingStepsByCascadeId[targetCascadeId]
+                    .orEmpty()
+                    .filterNot { it.waitingInteractionKey == targetStep.waitingInteractionKey }
+                applySubagentWaitingSteps(targetCascadeId, remaining)
+            } else if (currentSteps.isNotEmpty()) {
                 val updated = currentSteps.map { step ->
                     if (step.stepIndex == stepIndex) step.copy(status = nextStatus) else step
                 }
@@ -2499,14 +2623,21 @@ public class CascadeChatDomainStore(
             throw e
         } catch (e: Throwable) {
             // Explicit rollback: restore waiting status and surface transparent error banner
-            val rollbackStep = originalStep ?: targetStep
-            val latestSteps = _state.value.stepsByCascadeId[targetCascadeId].orEmpty()
-            if (latestSteps.isNotEmpty()) {
-                val rolledBack = latestSteps.map { step ->
-                    if (step.stepIndex == stepIndex) rollbackStep.copy(status = CortexStepStatus.WAITING) else step
+            val rollbackStep = (originalStep ?: targetStep).copy(status = CortexStepStatus.WAITING)
+            if (isSubagentTarget) {
+                val existingSub = _state.value.pendingSubagentWaitingStepsByCascadeId[targetCascadeId].orEmpty()
+                if (existingSub.none { it.waitingInteractionKey == rollbackStep.waitingInteractionKey }) {
+                    applySubagentWaitingSteps(targetCascadeId, existingSub + rollbackStep)
                 }
-                putSteps(targetCascadeId, rolledBack)
-                projectionStorage.saveSteps(targetCascadeId, rolledBack)
+            } else {
+                val latestSteps = _state.value.stepsByCascadeId[targetCascadeId].orEmpty()
+                if (latestSteps.isNotEmpty()) {
+                    val rolledBack = latestSteps.map { step ->
+                        if (step.stepIndex == stepIndex) rollbackStep else step
+                    }
+                    putSteps(targetCascadeId, rolledBack)
+                    projectionStorage.saveSteps(targetCascadeId, rolledBack)
+                }
             }
             val detail = (e.message ?: e::class.simpleName ?: "Unknown error").trim()
             _state.update { prev ->
@@ -2544,7 +2675,11 @@ public class CascadeChatDomainStore(
             }
             putSteps(cascadeId, updated)
         }
-        client?.cancelCascadeInvocation(cascadeId, instanceUuidOverride = instanceUuidOverride)
+        if (client != null) {
+            withContext(workDispatcher) {
+                client.cancelCascadeInvocation(cascadeId, instanceUuidOverride = instanceUuidOverride)
+            }
+        }
     }
 
     @Throws(Throwable::class)

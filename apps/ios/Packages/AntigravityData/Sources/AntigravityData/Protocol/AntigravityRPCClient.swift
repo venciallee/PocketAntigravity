@@ -808,10 +808,10 @@ public actor AntigravityRPCClient {
                 resourceTimeout: 3600,
                 maxConnectionsPerHost: 12
             )
-            // Reuse the handshake-warmed HTTP/2 + TLS 1.3 connection pool for foreground
-            // StreamAgentStateUpdates instead of paying a cold ephemeral handshake on first tap,
-            // while permanent background JetboxSubscribeToSummaries streams stay on streamingURLSession.
-            self.interactiveStreamURLSession = self.urlSession
+            // Route interactive chat streams (`StreamAgentStateUpdates`) onto `streamingURLSession`
+            // (300s/3600s timeouts) so active turns never self-abort at 95s/300s and are never torn
+            // down when a unary RPC timeout resets `urlSession` (`includeStreaming: false`).
+            self.interactiveStreamURLSession = self.streamingURLSession
         }
     }
 
@@ -882,7 +882,7 @@ public actor AntigravityRPCClient {
                 resourceTimeout: 3600,
                 maxConnectionsPerHost: 12
             )
-            self.interactiveStreamURLSession = self.urlSession
+            self.interactiveStreamURLSession = self.streamingURLSession
         }
     }
 
@@ -959,7 +959,6 @@ public actor AntigravityRPCClient {
             maxConnectionsPerHost: 16
         )
         self.urlSession = freshUnary
-        self.interactiveStreamURLSession = freshUnary
         oldUnary.finishTasksAndInvalidate()
 
         if includeStreaming {
@@ -972,6 +971,7 @@ public actor AntigravityRPCClient {
                 maxConnectionsPerHost: 12
             )
             self.streamingURLSession = freshStreaming
+            self.interactiveStreamURLSession = freshStreaming
             if oldStreaming !== oldUnary {
                 oldStreaming.finishTasksAndInvalidate()
             }
@@ -1865,13 +1865,35 @@ public actor AntigravityRPCClient {
         }
 
         let currentAuthUser = authUser
-        let session = urlSession
+        let isIdempotentReadMethod: Bool = {
+            switch method {
+            case "GetWorkspaceInfos", "GetAllCascadeTrajectories", "GetWorkingDirectories",
+                 "GetCascadeTrajectorySteps", "GetCascadeTrajectory", "GetUserStatus",
+                 "GetPermissionSettings", "GetCascadeModelConfigs", "GetAvailableModels",
+                 "GetAllCustomAgentConfigs":
+                return true
+            default:
+                return false
+            }
+        }()
+        // Only lightweight core liveness/sync probe RPCs self-heal client-side `.timedOut` via a
+        // 1-shot unary pool reset + retry. Heavy trajectory reads short-circuit timeouts and
+        // non-critical metadata RPCs avoid double-firing.
+        let isTimeoutRetryableMethod: Bool = {
+            switch method {
+            case "GetWorkspaceInfos", "GetAllCascadeTrajectories", "GetWorkingDirectories":
+                return true
+            default:
+                return false
+            }
+        }()
 
         func sendOnce(
             to targetUuid: String,
             authUserOverride: String? = nil,
             didRetryInvalidApiKey: Bool = false,
-            didRetrySilentRenewal: Bool = false
+            didRetrySilentRenewal: Bool = false,
+            didRetryTransportReset: Bool = false
         ) async throws -> (payload: Data, headers: [String: String], targetUuid: String) {
             let activeApiKey = await resolveRelayApiKey()
             var request = URLRequest(url: url)
@@ -1899,7 +1921,29 @@ public actor AntigravityRPCClient {
                 isStreaming: false
             )
 
-            let (data, response) = try await session.data(for: request)
+            let (data, response): (Data, URLResponse)
+            do {
+                (data, response) = try await self.urlSession.data(for: request)
+            } catch let urlErr as URLError
+                where !didRetryTransportReset
+                    && ((isTimeoutRetryableMethod && urlErr.code == .timedOut)
+                        || (isIdempotentReadMethod
+                            && (urlErr.code == .networkConnectionLost || urlErr.code == .cannotConnectToHost))) {
+                self.resetTransportConnectionPool(
+                    reason: urlErr.code == .timedOut
+                        ? "proxy_timeout_retry_\(method)"
+                        : "proxy_transport_retry_\(method)",
+                    force: true,
+                    includeStreaming: false
+                )
+                return try await sendOnce(
+                    to: targetUuid,
+                    authUserOverride: authUserOverride,
+                    didRetryInvalidApiKey: didRetryInvalidApiKey,
+                    didRetrySilentRenewal: didRetrySilentRenewal,
+                    didRetryTransportReset: true
+                )
+            }
             guard let http = response as? HTTPURLResponse else {
                 throw AntigravityRPCError.invalidEndpoint
             }

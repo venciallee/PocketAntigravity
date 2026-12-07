@@ -1,5 +1,6 @@
 package dev.antigravity.android.ui.review
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -10,7 +11,6 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,22 +21,28 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ArrowOutward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PictureAsPdf
@@ -65,10 +71,14 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -82,6 +92,7 @@ import androidx.compose.ui.unit.sp
 import dev.antigravity.android.core.ui.components.AntigravityBackButton
 import dev.antigravity.android.core.ui.components.AntigravityChip
 import dev.antigravity.android.core.ui.components.AntigravityFileIcon
+import dev.antigravity.android.core.ui.components.AntigravityMaterialSheetContainer
 import dev.antigravity.android.core.ui.components.AntigravitySurfaceCard
 import dev.antigravity.android.core.ui.components.MarkdownContentView
 import dev.antigravity.android.core.ui.theme.AntigravityDesignTokens
@@ -109,10 +120,12 @@ import kotlinx.coroutines.launch
  * Antigravity Web/Browser ("Make Things Simple and Safe").
  *
  * Surfaces only real-protocol capabilities:
- * - Compact top bar (`Changed files` + conversation title + total `+N -M` pill, plus optional
- *   live-only overflow `Revert file` with confirmation when the host supports `TURN_DIFF`).
- * - Horizontal changed-file pill strip + slim full-path bar.
- * - Full-viewport unified syntax-highlighted code diff with word-level emphasis.
+ * - Compact top bar (`Changed files` + conversation title + `N files +A -D` pill that opens the
+ *   Go-to-file list when there is more than one file).
+ * - Every changed file in one continuous scroll, each under a sticky file header with `↗` (open the
+ *   single-file sheet) and, live-only, overflow `Revert file` with confirmation when the host
+ *   supports `TURN_DIFF`.
+ * - Unified syntax-highlighted code diff with word-level emphasis.
  * - On-demand inline line comment composer (collapsed by default; tap any line to ask the agent
  *   directly via `SendUserCascadeMessage`).
  */
@@ -146,31 +159,39 @@ fun TurnDiffReviewScreen(
         activeSummary?.title?.trim()?.takeIf { it.isNotEmpty() } ?: tr("Conversation changes", "当前对话变更")
     }
 
-    var isLoadingDiffs by remember { mutableStateOf(false) }
     var hostSupportsTurnDiff by remember { mutableStateOf(false) }
+    // `false` until the first load pass ends, so the first frame shows a skeleton, not "No changed files".
+    var hasFinishedInitialLoad by remember(activeCascadeId) { mutableStateOf(false) }
+
+    val loadDiffs: suspend () -> Unit = {
+        try {
+            coordinator.reviewStore.hydrateFromStepsIfEmpty(chatState.activeSteps)
+            val client = coordinator.connectionStore.activeClient()
+            hostSupportsTurnDiff = client?.capabilityProfile()?.supportState(HostCapability.TURN_DIFF) ==
+                CapabilitySupportState.SUPPORTED
+            coordinator.reviewStore.refreshTurnDiff(
+                client = client,
+                cascadeId = activeCascadeId,
+                fallbackSteps = chatState.activeSteps,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            // refreshTurnDiff reports request failures via reviewState.turnDiffLoadFailure
+        } finally {
+            hasFinishedInitialLoad = true
+        }
+    }
 
     LaunchedEffect(activeCascadeId) {
         if (!isVerify && activeCascadeId.isNotBlank()) {
-            coordinator.reviewStore.hydrateFromStepsIfEmpty(chatState.activeSteps)
-            isLoadingDiffs = true
-            try {
-                val client = coordinator.connectionStore.activeClient()
-                hostSupportsTurnDiff = client?.capabilityProfile()?.supportState(HostCapability.TURN_DIFF) ==
-                    CapabilitySupportState.SUPPORTED
-                coordinator.reviewStore.refreshTurnDiff(
-                    client = client,
-                    cascadeId = activeCascadeId,
-                    fallbackSteps = chatState.activeSteps,
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Throwable) {
-                // Surfaced transparently via reviewStore.lastCapabilityError when applicable
-            } finally {
-                isLoadingDiffs = false
-            }
+            loadDiffs()
         }
     }
+    val retryLoad: () -> Unit = { scope.launch { loadDiffs() } }
+    val isLoadingDiffs = !isVerify && activeCascadeId.isNotBlank() &&
+        (reviewState.isLoadingTurnDiff || !hasFinishedInitialLoad)
+    val loadFailure = reviewState.turnDiffLoadFailure?.takeIf { !isVerify && !reviewState.isLoadingTurnDiff }
 
     val diffs = remember(reviewState.diffs, chatState.activeSteps, isVerify) {
         if (reviewState.diffs.isNotEmpty() || isVerify) {
@@ -179,23 +200,92 @@ fun TurnDiffReviewScreen(
             FilePatchDiff.synthesizeFromSteps(chatState.activeSteps)
         }
     }
-    val fileIndex = reviewState.selectedDiffFileIndex.coerceIn(0, (diffs.size - 1).coerceAtLeast(0))
-    val activeDiff = diffs.getOrNull(fileIndex)
     val totalAdditions = remember(diffs) { diffs.sumOf { it.additions.coerceAtLeast(0) } }
     val totalDeletions = remember(diffs) { diffs.sumOf { it.deletions.coerceAtLeast(0) } }
+    val canRevertLiveFiles = !isVerify && hostSupportsTurnDiff
 
-    val canRevertActiveLiveFile = !isVerify && activeDiff != null && hostSupportsTurnDiff
+    val listItems = remember(diffs, reviewState.isLoadingTurnDiff, isVerify) {
+        buildDiffListItems(diffs, isLoadingLines = reviewState.isLoadingTurnDiff, isVerify = isVerify)
+    }
+    val headerItemIndices = remember(listItems) {
+        listItems.withIndex().filter { it.value is DiffListItem.FileHeader }.map { it.index }
+    }
+    val listState = rememberLazyListState()
 
-    var selectedCommentLine by remember(activeCascadeId, fileIndex) { mutableStateOf<Int?>(null) }
-    var lineCommentDraft by remember(activeCascadeId, fileIndex) { mutableStateOf("") }
+    var selectedLine by remember(activeCascadeId) { mutableStateOf<SelectedDiffLine?>(null) }
+    var lineCommentDraft by remember(activeCascadeId) { mutableStateOf("") }
     var feedbackBanner by remember { mutableStateOf<String?>(null) }
-    var showOverflowMenu by remember { mutableStateOf(false) }
-    var showRevertDialog by remember { mutableStateOf(false) }
+    var revertTarget by remember { mutableStateOf<FilePatchDiff?>(null) }
+    var showGoToFile by remember { mutableStateOf(false) }
+    var openedFilePath by remember { mutableStateOf<String?>(null) }
+    var didInitialScroll by remember(activeCascadeId) { mutableStateOf(false) }
 
-    if (showRevertDialog && activeDiff != null) {
-        val cleanPath = FilePatchDiff.cleanDisplayFilePath(activeDiff.filePath)
+    // Opened from another screen on a specific file (`selectDiffFileByPath`): start at that file's header.
+    LaunchedEffect(headerItemIndices.isNotEmpty()) {
+        if (!didInitialScroll && headerItemIndices.isNotEmpty()) {
+            didInitialScroll = true
+            val target = headerItemIndices.getOrNull(reviewState.selectedDiffFileIndex)
+            if (target != null && target > 0) {
+                listState.scrollToItem(target)
+            }
+        }
+    }
+
+    val goToFile: (Int) -> Unit = { fileIndex ->
+        showGoToFile = false
+        coordinator.reviewStore.selectDiffFile(fileIndex)
+        headerItemIndices.getOrNull(fileIndex)?.let { target ->
+            scope.launch { listState.animateScrollToItem(target) }
+        }
+    }
+
+    val sendLineComment: (String, Int) -> Unit = { displayPath, targetLine ->
+        val trimmed = lineCommentDraft.trim()
+        if (trimmed.isNotEmpty()) {
+            coordinator.reviewStore.addDiffLineComment(
+                filePath = displayPath,
+                lineNumber = targetLine,
+                body = trimmed,
+                sentToAgent = true,
+            )
+            if (!isVerify && activeCascadeId.isNotBlank()) {
+                val formattedPrompt = "$displayPath:$targetLine — $trimmed"
+                effectiveSendScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    try {
+                        coordinator.sendMessage(
+                            cascadeId = activeCascadeId,
+                            message = formattedPrompt,
+                            workspaceUri = activeSummary?.workspaceUri.orEmpty(),
+                            modelId = settingsState.selectedModelId,
+                            effort = settingsState.selectedEffort,
+                            mode = settingsState.selectedMode,
+                            agentPersona = settingsState.selectedAgentPersona,
+                            isCloud = activeSummary?.isCloud == true,
+                            cloudProjectId = activeSummary?.cloudProjectId,
+                            instanceUuidOverride = activeSummary?.originInstanceUuid,
+                            localProjectId = if (activeSummary?.isCloud == true) null else activeSummary?.localProjectId,
+                            preserveDraftInput = true,
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        // Surfaced via chatStore.stepLoadErrorText
+                    }
+                }
+            }
+            feedbackBanner = lang.t(
+                "Sent line $targetLine comment to agent",
+                "已将第 $targetLine 行的评论发送给智能体",
+            )
+            lineCommentDraft = ""
+            selectedLine = null
+        }
+    }
+
+    revertTarget?.let { target ->
+        val cleanPath = FilePatchDiff.cleanDisplayFilePath(target.filePath)
         AlertDialog(
-            onDismissRequest = { showRevertDialog = false },
+            onDismissRequest = { revertTarget = null },
             containerColor = colors.surfaceCard,
             titleContentColor = colors.inkReading,
             textContentColor = colors.inkSecondary,
@@ -217,15 +307,14 @@ fun TurnDiffReviewScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        showRevertDialog = false
-                        val targetPath = activeDiff.filePath
+                        revertTarget = null
                         scope.launch(start = CoroutineStart.UNDISPATCHED) {
                             try {
                                 val client = coordinator.connectionStore.activeClient()
                                 coordinator.reviewStore.discardFile(
                                     client = client,
                                     cascadeId = activeCascadeId,
-                                    filePath = targetPath,
+                                    filePath = target.filePath,
                                 )
                                 feedbackBanner = lang.t("Reverted $cleanPath", "已还原 $cleanPath")
                             } catch (e: CancellationException) {
@@ -244,478 +333,393 @@ fun TurnDiffReviewScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showRevertDialog = false }) {
+                TextButton(onClick = { revertTarget = null }) {
                     Text(tr("Cancel", "取消"), color = colors.inkSecondary)
                 }
             },
         )
     }
 
-    Scaffold(
-        modifier = modifier
-            .fillMaxSize()
-            .background(colors.canvasObsidian),
-        containerColor = colors.canvasObsidian,
-        topBar = {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(start = 6.dp, end = 12.dp, top = 4.dp, bottom = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                AntigravityBackButton(
-                    onClick = onBack,
-                    modifier = Modifier.testTag("btn-back-diff-review"),
-                )
+    BackHandler(enabled = openedFilePath != null) { openedFilePath = null }
 
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(1.dp),
-                ) {
-                    Text(
-                        text = tr("Changed files", "变更文件"),
-                        style = MaterialTheme.typography.titleMedium.copy(
-                            fontSize = 16.5.sp,
-                            fontWeight = FontWeight.Bold,
-                        ),
-                        color = colors.inkReading,
-                        maxLines = 1,
-                    )
-                    Text(
-                        text = headerSubtitle,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.inkSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-
-                if (diffs.isNotEmpty()) {
-                    Surface(
-                        modifier = Modifier.testTag("diff-summary-pill"),
-                        shape = RoundedCornerShape(100.dp),
-                        color = colors.surfacePill,
-                        border = BorderStroke(1.dp, colors.cardBorder),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            Text(
-                                text = "+$totalAdditions",
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontFamily = FontFamily.Monospace,
-                                    fontWeight = FontWeight.SemiBold,
-                                ),
-                                color = colors.statusDone,
-                                maxLines = 1,
-                            )
-                            Text(
-                                text = "-$totalDeletions",
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontFamily = FontFamily.Monospace,
-                                    fontWeight = FontWeight.SemiBold,
-                                ),
-                                color = colors.statusError,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                }
-
-                if (canRevertActiveLiveFile) {
-                    Box {
-                        IconButton(
-                            onClick = { showOverflowMenu = true },
-                            modifier = Modifier
-                                .defaultMinSize(
-                                    minWidth = AntigravityDesignTokens.MinTouchTarget,
-                                    minHeight = AntigravityDesignTokens.MinTouchTarget,
-                                )
-                                .testTag("btn-diff-overflow-menu"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.MoreVert,
-                                contentDescription = tr("More actions", "更多操作"),
-                                tint = colors.inkReading,
-                            )
-                        }
-                        DropdownMenu(
-                            expanded = showOverflowMenu,
-                            onDismissRequest = { showOverflowMenu = false },
-                            containerColor = colors.surfacePopover,
-                        ) {
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = tr("Revert file", "还原此文件"),
-                                        color = colors.statusError,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
-                                },
-                                onClick = {
-                                    showOverflowMenu = false
-                                    showRevertDialog = true
-                                },
-                            )
-                        }
-                    }
-                }
-            }
-        },
-    ) { innerPadding ->
-        Column(
+    Box(modifier = modifier.fillMaxSize()) {
+        Scaffold(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
-                .navigationBarsPadding()
-                .imePadding(),
-        ) {
-            // Horizontal Changed-File Pill Strip
-            if (diffs.isNotEmpty()) {
+                .background(colors.canvasObsidian),
+            containerColor = colors.canvasObsidian,
+            topBar = {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 14.dp, vertical = 6.dp)
-                        .testTag("diff-file-switcher"),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        .statusBarsPadding()
+                        .padding(start = 6.dp, end = 12.dp, top = 4.dp, bottom = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    diffs.forEachIndexed { idx, diff ->
-                        val isSelected = idx == fileIndex
-                        val cleanPath = FilePatchDiff.cleanDisplayFilePath(diff.filePath)
-                        val shortName = cleanPath.substringAfterLast('/').ifBlank { cleanPath }
-                        Surface(
-                            onClick = {
-                                coordinator.reviewStore.selectDiffFile(idx)
-                                selectedCommentLine = null
-                                lineCommentDraft = ""
-                            },
-                            modifier = Modifier
-                                .defaultMinSize(minHeight = 44.dp)
-                                .testTag("diff-file-chip-$idx"),
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (isSelected) colors.surfaceCard else colors.surfacePill,
-                            border = BorderStroke(
-                                width = if (isSelected) 1.2.dp else 0.8.dp,
-                                color = if (isSelected) {
-                                    colors.accentPeriwinkle.copy(alpha = if (colors.isDark) 0.68f else 0.78f)
-                                } else {
-                                    colors.cardBorder
-                                },
+                    AntigravityBackButton(
+                        onClick = onBack,
+                        modifier = Modifier.testTag("btn-back-diff-review"),
+                    )
+
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(1.dp),
+                    ) {
+                        Text(
+                            text = tr("Changed files", "变更文件"),
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontSize = 16.5.sp,
+                                fontWeight = FontWeight.Bold,
                             ),
-                        ) {
+                            color = colors.inkReading,
+                            maxLines = 1,
+                        )
+                        Text(
+                            text = headerSubtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.inkSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+
+                    if (diffs.isNotEmpty()) {
+                        DiffSummaryPill(
+                            fileCount = diffs.size,
+                            additions = totalAdditions,
+                            deletions = totalDeletions,
+                            onGoToFile = if (diffs.size > 1) {
+                                { showGoToFile = true }
+                            } else {
+                                null
+                            },
+                        )
+                    }
+                }
+            },
+        ) { innerPadding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .navigationBarsPadding()
+                    .imePadding(),
+            ) {
+                if (diffs.isNotEmpty()) {
+                    if (isLoadingDiffs) {
+                        DiffSyncStrip()
+                    } else if (loadFailure != null) {
+                        DiffRefreshFailedBanner(failure = loadFailure, onRetry = retryLoad)
+                    }
+
+                    // Every changed file in one continuous scroll, each under a sticky header.
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .testTag("diff-file-list"),
+                    ) {
+                        listItems.forEach { listItem ->
+                            when (listItem) {
+                                is DiffListItem.FileHeader -> stickyHeader(key = listItem.key, contentType = "header") { _ ->
+                                    DiffFileHeader(
+                                        diff = listItem.diff,
+                                        index = listItem.fileIndex,
+                                        canRevert = canRevertLiveFiles,
+                                        onOpenFile = { openedFilePath = listItem.diff.filePath },
+                                        onRevert = { revertTarget = listItem.diff },
+                                    )
+                                }
+
+                                is DiffListItem.HunkGap -> item(key = listItem.key, contentType = "gap") {
+                                    DiffHunkGapRow(header = listItem.header, hiddenLineCount = listItem.hiddenLineCount)
+                                }
+
+                                is DiffListItem.LinesLoading -> item(key = listItem.key, contentType = "loading") {
+                                    Column {
+                                        Row(
+                                            modifier = Modifier
+                                                .padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 6.dp)
+                                                .testTag("diff-file-lines-loading"),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            CircularProgressIndicator(
+                                                color = colors.inkMuted,
+                                                strokeWidth = 1.5.dp,
+                                                modifier = Modifier.size(11.dp),
+                                            )
+                                            Text(
+                                                text = tr("Fetching line changes…", "正在获取逐行变更…"),
+                                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                                                color = colors.inkMuted,
+                                            )
+                                        }
+                                        DiffSkeletonRows(rowCount = 4, seed = 2)
+                                    }
+                                }
+
+                                is DiffListItem.LinesMissing -> item(key = listItem.key, contentType = "missing") {
+                                    Text(
+                                        text = tr(
+                                            "Patch lines were not returned by this host for this file.",
+                                            "当前主机未返回此文件的逐行变更内容。",
+                                        ),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.inkSecondary,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 18.dp, vertical = 14.dp),
+                                    )
+                                }
+
+                                is DiffListItem.Code -> item(key = listItem.key, contentType = "code") {
+                                    val line = listItem.line
+                                    val displayPath = FilePatchDiff.cleanDisplayFilePath(listItem.diff.filePath)
+                                    val lineNum = line.displayLineNumber
+                                    val isSelectedLine = selectedLine?.let {
+                                        it.filePath == listItem.diff.filePath && it.lineIndex == listItem.lineIndex
+                                    } == true
+                                    Column {
+                                        DiffCodeLineRow(
+                                            line = line,
+                                            isSelected = isSelectedLine,
+                                            onClick = {
+                                                if (lineNum != null) {
+                                                    if (isSelectedLine) {
+                                                        selectedLine = null
+                                                    } else {
+                                                        coordinator.reviewStore.selectDiffLine(lineNum)
+                                                        selectedLine = SelectedDiffLine(
+                                                            filePath = listItem.diff.filePath,
+                                                            lineIndex = listItem.lineIndex,
+                                                        )
+                                                        if (isVerify && lineNum == 29 && lineCommentDraft.isBlank()) {
+                                                            lineCommentDraft = EsddVerificationFixtures.INITIAL_LINE_COMMENT_DRAFT
+                                                        } else if (!isVerify) {
+                                                            lineCommentDraft = ""
+                                                        }
+                                                    }
+                                                }
+                                            },
+                                            modifier = if (displayPath == "middleware/ratelimit.go" && lineNum == 29) {
+                                                Modifier.testTag("diff-line-29")
+                                            } else {
+                                                Modifier
+                                            },
+                                        )
+
+                                        AnimatedVisibility(
+                                            visible = isSelectedLine && lineNum != null,
+                                            enter = fadeIn() + expandVertically(
+                                                animationSpec = spring(
+                                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                                    stiffness = Spring.StiffnessMedium,
+                                                ),
+                                            ),
+                                            exit = fadeOut() + shrinkVertically(
+                                                animationSpec = spring(
+                                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                                    stiffness = Spring.StiffnessMedium,
+                                                ),
+                                            ),
+                                        ) {
+                                            val targetLine = lineNum ?: 0
+                                            InlineLineCommentComposerCard(
+                                                lineNumber = targetLine,
+                                                draftText = lineCommentDraft,
+                                                onDraftChange = { lineCommentDraft = it },
+                                                onDismiss = { selectedLine = null },
+                                                onSendToAgent = { sendLineComment(displayPath, targetLine) },
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        feedbackBanner?.let { banner ->
+                            item(key = "feedback-banner", contentType = "banner") {
+                                Surface(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = colors.statusDone.copy(alpha = 0.14f),
+                                    border = BorderStroke(1.dp, colors.statusDone.copy(alpha = 0.35f)),
+                                ) {
+                                    Text(
+                                        text = banner,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = colors.statusDone,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                    )
+                                }
+                            }
+                        }
+
+                        // Subtle Footer Hint (zero heavy buttons)
+                        item(key = "tap-line-hint", contentType = "hint") {
                             Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 20.dp)
+                                    .testTag("diff-tap-line-hint"),
+                                horizontalArrangement = Arrangement.Center,
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                AntigravityFileIcon(
-                                    path = cleanPath,
-                                    size = 16.dp,
+                                Icon(
+                                    imageVector = Icons.Rounded.ChatBubbleOutline,
+                                    contentDescription = null,
+                                    tint = colors.inkMuted,
+                                    modifier = Modifier.size(14.dp),
                                 )
+                                Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = shortName,
-                                    style = MaterialTheme.typography.labelLarge.copy(
-                                        fontFamily = FontFamily.Monospace,
-                                        fontSize = 12.5.sp,
-                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                    text = tr(
+                                        "Tap any line to comment and send to agent",
+                                        "轻点任意代码行即可评论并发送给智能体",
                                     ),
-                                    color = if (isSelected) colors.inkReading else colors.inkSecondary,
-                                    maxLines = 1,
-                                )
-                                Text(
-                                    text = "+${diff.additions}",
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontFamily = FontFamily.Monospace,
-                                        fontWeight = FontWeight.SemiBold,
-                                    ),
-                                    color = colors.statusDone,
-                                    maxLines = 1,
-                                )
-                                Text(
-                                    text = "-${diff.deletions}",
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontFamily = FontFamily.Monospace,
-                                        fontWeight = FontWeight.SemiBold,
-                                    ),
-                                    color = colors.statusError,
-                                    maxLines = 1,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
+                                    color = colors.inkMuted,
                                 )
                             }
                         }
                     }
-                }
-            }
-
-            if (activeDiff != null) {
-                val activeDisplayPath = FilePatchDiff.cleanDisplayFilePath(activeDiff.filePath)
-
-                // Slim Active File Path Strip
-                HorizontalDivider(color = colors.subtleDivider)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(colors.surfaceCodeBlock)
-                        .padding(horizontal = 14.dp, vertical = 8.dp)
-                        .testTag("diff-active-file-bar"),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = activeDisplayPath,
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                        ),
-                        color = colors.inkLabel,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                } else if (isLoadingDiffs) {
+                    DiffLoadingSkeleton(
+                        label = tr("Loading changed files…", "正在加载变更文件…"),
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .testTag("diff-loading-skeleton"),
+                    )
+                } else if (loadFailure != null) {
+                    DiffLoadFailureView(
+                        failure = loadFailure,
+                        onRetry = retryLoad,
                         modifier = Modifier.weight(1f),
                     )
-                    if (diffs.size > 1) {
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "${fileIndex + 1} / ${diffs.size}",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = FontFamily.Monospace,
-                            ),
-                            color = colors.inkMuted,
-                        )
-                    }
-                }
-                HorizontalDivider(color = colors.subtleDivider)
-
-                // Full-Viewport Scrollable Unified Diff + On-Demand Inline Line Comment
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .verticalScroll(rememberScrollState()),
-                ) {
-                    val hasInlineHunk = activeDiff.lines.firstOrNull()?.kind == DiffLine.Kind.HUNK_HEADER
-                    if (!hasInlineHunk && activeDiff.hunkHeader.isNotBlank()) {
-                        DiffHunkSeparatorRow(activeDiff.hunkHeader)
-                    }
-
-                    val codeLines = activeDiff.lines.filter { it.kind != DiffLine.Kind.HUNK_HEADER }
-                    if (codeLines.isEmpty() && !isVerify) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 24.dp, vertical = 44.dp),
-                            contentAlignment = Alignment.Center,
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .testTag("diff-empty-state"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(horizontal = 32.dp),
                         ) {
                             Text(
+                                text = tr("No changed files yet", "暂无变更文件"),
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.inkReading,
+                            )
+                            Text(
                                 text = tr(
-                                    "Patch lines were not returned by this host for $activeDisplayPath.",
-                                    "当前主机未返回 $activeDisplayPath 的逐行变更内容。",
+                                    "Files edited during this conversation will appear here.",
+                                    "当前对话中修改过的文件会显示在这里。",
                                 ),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.inkSecondary,
                                 textAlign = TextAlign.Center,
                             )
                         }
+                    }
+                }
+            }
+        }
+
+        if (showGoToFile && diffs.size > 1) {
+            GoToFileSheet(
+                diffs = diffs,
+                onSelect = goToFile,
+                onDismiss = { showGoToFile = false },
+            )
+        }
+
+        openedFilePath?.let { path ->
+            SingleFileDiffSheet(
+                coordinator = coordinator,
+                filePath = path,
+                onDismiss = { openedFilePath = null },
+                onOpenFullReview = null,
+            )
+        }
+    }
+}
+
+/** The tapped row. Keyed by row position, because a deleted and an added line can share a line number. */
+private data class SelectedDiffLine(
+    val filePath: String,
+    val lineIndex: Int,
+)
+
+/** One item of the continuous list: a sticky file header, or a row under it. */
+private sealed interface DiffListItem {
+    val key: String
+
+    data class FileHeader(val fileIndex: Int, val diff: FilePatchDiff) : DiffListItem {
+        override val key: String get() = "file-$fileIndex"
+    }
+
+    data class HunkGap(
+        val fileIndex: Int,
+        val position: String,
+        val header: String,
+        val hiddenLineCount: Int?,
+    ) : DiffListItem {
+        override val key: String get() = "gap-$fileIndex-$position"
+    }
+
+    data class Code(val fileIndex: Int, val lineIndex: Int, val diff: FilePatchDiff, val line: DiffLine) : DiffListItem {
+        override val key: String get() = "line-$fileIndex-$lineIndex"
+    }
+
+    data class LinesLoading(val fileIndex: Int) : DiffListItem {
+        override val key: String get() = "loading-$fileIndex"
+    }
+
+    data class LinesMissing(val fileIndex: Int) : DiffListItem {
+        override val key: String get() = "missing-$fileIndex"
+    }
+}
+
+private fun buildDiffListItems(
+    diffs: List<FilePatchDiff>,
+    isLoadingLines: Boolean,
+    isVerify: Boolean,
+): List<DiffListItem> = buildList {
+    diffs.forEachIndexed { fileIndex, diff ->
+        add(DiffListItem.FileHeader(fileIndex, diff))
+        val hasInlineHunk = diff.lines.firstOrNull()?.kind == DiffLine.Kind.HUNK_HEADER
+        if (!hasInlineHunk && diff.hunkHeader.isNotBlank()) {
+            add(
+                DiffListItem.HunkGap(
+                    fileIndex = fileIndex,
+                    position = "lead",
+                    header = diff.hunkHeader,
+                    hiddenLineCount = FilePatchDiff.hiddenLineCountBeforeHunk(diff.hunkHeader, previousHeader = null),
+                ),
+            )
+        }
+        val hasCodeLines = diff.lines.any { it.kind != DiffLine.Kind.HUNK_HEADER }
+        when {
+            !hasCodeLines && !isVerify && isLoadingLines -> add(DiffListItem.LinesLoading(fileIndex))
+            !hasCodeLines && !isVerify -> add(DiffListItem.LinesMissing(fileIndex))
+            else -> {
+                val hiddenLineCounts = FilePatchDiff.hiddenLineCountsByHunkLineId(diff.lines)
+                diff.lines.forEachIndexed { lineIndex, line ->
+                    if (line.kind == DiffLine.Kind.HUNK_HEADER) {
+                        add(DiffListItem.HunkGap(fileIndex, "$lineIndex", line.text, hiddenLineCounts[line.id]))
                     } else {
-                        activeDiff.lines.forEach { line ->
-                            if (line.kind == DiffLine.Kind.HUNK_HEADER) {
-                                DiffHunkSeparatorRow(line.text)
-                            } else {
-                                val lineNum = line.displayLineNumber
-                                val isSelectedLine = lineNum != null && lineNum == selectedCommentLine
-                                DiffCodeLineRow(
-                                    line = line,
-                                    isSelected = isSelectedLine,
-                                    onClick = {
-                                        if (lineNum != null) {
-                                            if (selectedCommentLine == lineNum) {
-                                                selectedCommentLine = null
-                                            } else {
-                                                coordinator.reviewStore.selectDiffLine(lineNum)
-                                                selectedCommentLine = lineNum
-                                                if (isVerify && lineNum == 29 && lineCommentDraft.isBlank()) {
-                                                    lineCommentDraft = EsddVerificationFixtures.INITIAL_LINE_COMMENT_DRAFT
-                                                } else if (!isVerify) {
-                                                    lineCommentDraft = ""
-                                                }
-                                            }
-                                        }
-                                    },
-                                    modifier = if (activeDisplayPath == "middleware/ratelimit.go" && lineNum == 29) {
-                                        Modifier.testTag("diff-line-29")
-                                    } else {
-                                        Modifier
-                                    },
-                                )
-
-                                AnimatedVisibility(
-                                    visible = isSelectedLine && lineNum != null,
-                                    enter = fadeIn() + expandVertically(
-                                        animationSpec = spring(
-                                            dampingRatio = Spring.DampingRatioNoBouncy,
-                                            stiffness = Spring.StiffnessMedium,
-                                        ),
-                                    ),
-                                    exit = fadeOut() + shrinkVertically(
-                                        animationSpec = spring(
-                                            dampingRatio = Spring.DampingRatioNoBouncy,
-                                            stiffness = Spring.StiffnessMedium,
-                                        ),
-                                    ),
-                                ) {
-                                    val targetLine = lineNum ?: 29
-                                    InlineLineCommentComposerCard(
-                                        lineNumber = targetLine,
-                                        draftText = lineCommentDraft,
-                                        onDraftChange = { lineCommentDraft = it },
-                                        onDismiss = { selectedCommentLine = null },
-                                        onSendToAgent = {
-                                            val trimmed = lineCommentDraft.trim()
-                                            if (trimmed.isNotEmpty()) {
-                                                coordinator.reviewStore.addDiffLineComment(
-                                                    filePath = activeDisplayPath,
-                                                    lineNumber = targetLine,
-                                                    body = trimmed,
-                                                    sentToAgent = true,
-                                                )
-                                                if (!isVerify && activeCascadeId.isNotBlank()) {
-                                                    val formattedPrompt = "$activeDisplayPath:$targetLine — $trimmed"
-                                                    effectiveSendScope.launch(start = CoroutineStart.UNDISPATCHED) {
-                                                        try {
-                                                            coordinator.sendMessage(
-                                                                cascadeId = activeCascadeId,
-                                                                message = formattedPrompt,
-                                                                workspaceUri = activeSummary?.workspaceUri.orEmpty(),
-                                                                modelId = settingsState.selectedModelId,
-                                                                effort = settingsState.selectedEffort,
-                                                                mode = settingsState.selectedMode,
-                                                                agentPersona = settingsState.selectedAgentPersona,
-                                                                isCloud = activeSummary?.isCloud == true,
-                                                                cloudProjectId = activeSummary?.cloudProjectId,
-                                                                instanceUuidOverride = activeSummary?.originInstanceUuid,
-                                                                localProjectId = if (activeSummary?.isCloud == true) null else activeSummary?.localProjectId,
-                                                                preserveDraftInput = true,
-                                                            )
-                                                        } catch (e: CancellationException) {
-                                                            throw e
-                                                        } catch (_: Throwable) {
-                                                            // Surfaced via chatStore.stepLoadErrorText
-                                                        }
-                                                    }
-                                                }
-                                                feedbackBanner = lang.t(
-                                                    "Sent line $targetLine comment to agent",
-                                                    "已将第 $targetLine 行的评论发送给智能体",
-                                                )
-                                                lineCommentDraft = ""
-                                                selectedCommentLine = null
-                                            }
-                                        },
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                    )
-                                }
-                            }
-                        }
-
-                        if (feedbackBanner != null) {
-                            Surface(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                                shape = RoundedCornerShape(10.dp),
-                                color = colors.statusDone.copy(alpha = 0.14f),
-                                border = BorderStroke(1.dp, colors.statusDone.copy(alpha = 0.35f)),
-                            ) {
-                                Text(
-                                    text = feedbackBanner.orEmpty(),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = colors.statusDone,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                )
-                            }
-                        }
-
-                        // Subtle Footer Hint (zero heavy buttons)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 20.dp)
-                                .testTag("diff-tap-line-hint"),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.ChatBubbleOutline,
-                                contentDescription = null,
-                                tint = colors.inkMuted,
-                                modifier = Modifier.size(14.dp),
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = tr(
-                                    "Tap any line to comment and send to agent",
-                                    "轻点任意代码行即可评论并发送给智能体",
-                                ),
-                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
-                                color = colors.inkMuted,
-                            )
-                        }
-                    }
-                }
-            } else if (isLoadingDiffs) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        CircularProgressIndicator(
-                            color = colors.accentPeriwinkle,
-                            modifier = Modifier.size(28.dp),
-                            strokeWidth = 2.5.dp,
-                        )
-                        Text(
-                            text = tr("Loading changed files…", "正在加载变更文件…"),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.inkSecondary,
-                        )
-                    }
-                }
-            } else {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .testTag("diff-empty-state"),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.padding(horizontal = 32.dp),
-                    ) {
-                        Text(
-                            text = tr("No changed files yet", "暂无变更文件"),
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.inkReading,
-                        )
-                        Text(
-                            text = tr(
-                                "Files edited during this conversation will appear here.",
-                                "当前对话中修改过的文件会显示在这里。",
-                            ),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.inkSecondary,
-                            textAlign = TextAlign.Center,
-                        )
+                        add(DiffListItem.Code(fileIndex, lineIndex, diff, line))
                     }
                 }
             }
@@ -723,26 +727,253 @@ fun TurnDiffReviewScreen(
     }
 }
 
+/** `N files +A -D`. With more than one file it opens the Go-to-file list. */
 @Composable
-private fun DiffHunkSeparatorRow(text: String) {
+private fun DiffSummaryPill(
+    fileCount: Int,
+    additions: Int,
+    deletions: Int,
+    onGoToFile: (() -> Unit)?,
+) {
     val colors = LocalAntigravityColors.current
-    Row(
+    val numberStyle = MaterialTheme.typography.labelMedium.copy(
+        fontFamily = FontFamily.Monospace,
+        fontWeight = FontWeight.SemiBold,
+    )
+    val content: @Composable () -> Unit = {
+        Row(
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Text(
+                text = if (fileCount == 1) tr("1 file", "1 个文件") else tr("$fileCount files", "$fileCount 个文件"),
+                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                color = colors.inkSecondary,
+                maxLines = 1,
+            )
+            Text(text = "+$additions", style = numberStyle, color = colors.statusDone, maxLines = 1)
+            Text(text = "-$deletions", style = numberStyle, color = colors.statusError, maxLines = 1)
+            if (onGoToFile != null) {
+                Icon(
+                    imageVector = Icons.Rounded.ExpandMore,
+                    contentDescription = null,
+                    tint = colors.inkMuted,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+    }
+    if (onGoToFile != null) {
+        Surface(
+            onClick = onGoToFile,
+            modifier = Modifier.testTag("diff-summary-pill"),
+            shape = RoundedCornerShape(100.dp),
+            color = colors.surfacePill,
+            border = BorderStroke(1.dp, colors.cardBorder),
+            content = content,
+        )
+    } else {
+        Surface(
+            modifier = Modifier.testTag("diff-summary-pill"),
+            shape = RoundedCornerShape(100.dp),
+            color = colors.surfacePill,
+            border = BorderStroke(1.dp, colors.cardBorder),
+            content = content,
+        )
+    }
+}
+
+/** Sticky header above each file: path, `+A -D`, `↗` (open the single-file sheet) and live-only revert. */
+@Composable
+private fun DiffFileHeader(
+    diff: FilePatchDiff,
+    index: Int,
+    canRevert: Boolean,
+    onOpenFile: () -> Unit,
+    onRevert: () -> Unit,
+) {
+    val colors = LocalAntigravityColors.current
+    val displayPath = FilePatchDiff.cleanDisplayFilePath(diff.filePath)
+    val fileName = displayPath.substringAfterLast('/').ifBlank { displayPath }
+    val directory = displayPath.substringBeforeLast('/', missingDelimiterValue = "").let { if (it.isEmpty()) "" else "$it/" }
+    var showMenu by remember { mutableStateOf(false) }
+
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(colors.surfaceObsidian)
-            .padding(horizontal = 14.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            // Opaque so code scrolling under the pinned header does not show through.
+            .background(colors.canvasObsidian)
+            .background(colors.surfaceCodeBlock)
+            .testTag("diff-file-header-$index"),
+    ) {
+        HorizontalDivider(color = colors.subtleDivider)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = AntigravityDesignTokens.MinTouchTarget)
+                .padding(start = 14.dp, end = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            AntigravityFileIcon(path = displayPath, size = 16.dp)
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = buildAnnotatedString {
+                    withStyle(SpanStyle(color = colors.inkMuted)) { append(directory) }
+                    withStyle(SpanStyle(color = colors.inkReading, fontWeight = FontWeight.SemiBold)) { append(fileName) }
+                },
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 12.5.sp,
+                ),
+                maxLines = 1,
+                // Keep the file name visible; long directories lose their start.
+                overflow = TextOverflow.StartEllipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = "+${diff.additions}",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.statusDone,
+                maxLines = 1,
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(
+                text = "-${diff.deletions}",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.statusError,
+                maxLines = 1,
+            )
+            IconButton(
+                onClick = onOpenFile,
+                modifier = Modifier.testTag("btn-open-file-$index"),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.ArrowOutward,
+                    contentDescription = tr("Open $fileName", "打开 $fileName"),
+                    tint = colors.inkSecondary,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            if (canRevert) {
+                Box {
+                    IconButton(
+                        onClick = { showMenu = true },
+                        modifier = Modifier.testTag("btn-file-menu-$index"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MoreVert,
+                            contentDescription = tr("More actions for $fileName", "$fileName 的更多操作"),
+                            tint = colors.inkSecondary,
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = showMenu,
+                        onDismissRequest = { showMenu = false },
+                        containerColor = colors.surfacePopover,
+                    ) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = tr("Revert file", "还原此文件"),
+                                    color = colors.statusError,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            },
+                            onClick = {
+                                showMenu = false
+                                onRevert()
+                            },
+                        )
+                    }
+                }
+            }
+        }
+        HorizontalDivider(color = colors.subtleDivider)
+    }
+}
+
+/** Go-to-file list opened from the summary pill. */
+@Composable
+private fun GoToFileSheet(
+    diffs: List<FilePatchDiff>,
+    onSelect: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = LocalAntigravityColors.current
+    AntigravityMaterialSheetContainer(
+        onDismiss = onDismiss,
+        sheetModifier = Modifier.testTag("diff-file-switcher"),
+        containerColor = colors.surfaceCard,
     ) {
         Text(
-            text = text,
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontFamily = FontFamily.Monospace,
-                fontSize = 11.5.sp,
-            ),
-            color = colors.inkMuted,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+            text = tr("Go to file", "跳转到文件"),
+            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+            color = colors.inkReading,
+            modifier = Modifier
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 8.dp)
+                .semantics { heading() },
         )
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 520.dp),
+            contentPadding = PaddingValues(bottom = 16.dp),
+        ) {
+            itemsIndexed(diffs, key = { index, diff -> "$index:${diff.filePath}" }) { index, diff ->
+                val displayPath = FilePatchDiff.cleanDisplayFilePath(diff.filePath)
+                val fileName = displayPath.substringAfterLast('/').ifBlank { displayPath }
+                val directory = displayPath.substringBeforeLast('/', missingDelimiterValue = "")
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onSelect(index) }
+                        .defaultMinSize(minHeight = 52.dp)
+                        .padding(horizontal = 20.dp, vertical = 6.dp)
+                        .testTag("diff-file-row-$index"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    AntigravityFileIcon(path = displayPath, size = 18.dp)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = fileName,
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            color = colors.inkReading,
+                            maxLines = 1,
+                            overflow = TextOverflow.MiddleEllipsis,
+                        )
+                        if (directory.isNotEmpty()) {
+                            Text(
+                                text = "$directory/",
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.5.sp,
+                                ),
+                                color = colors.inkMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.StartEllipsis,
+                            )
+                        }
+                    }
+                    Text(
+                        text = "+${diff.additions}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.statusDone,
+                    )
+                    Text(
+                        text = "-${diff.deletions}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.statusError,
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -781,24 +1012,25 @@ private fun DiffCodeLineRow(
         buildSyntaxHighlightedDiffLine(line, colors)
     }
 
+    val selectionBarColor = colors.accentPeriwinkle
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .defaultMinSize(minHeight = if (isSelected) 34.dp else 26.dp)
             .background(rowBg)
+            .drawBehind {
+                if (isSelected) {
+                    drawRect(color = selectionBarColor, size = Size(3.dp.toPx(), size.height))
+                }
+            }
             .clickable(onClick = onClick),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            modifier = Modifier
-                .width(3.dp)
-                .height(if (isSelected) 34.dp else 26.dp)
-                .background(if (isSelected) colors.accentPeriwinkle else Color.Transparent),
-        )
         Row(
             modifier = Modifier
                 .weight(1f)
-                .padding(start = 9.dp, end = 12.dp, top = if (isSelected) 6.dp else 4.dp, bottom = if (isSelected) 6.dp else 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .padding(start = 12.dp, end = 12.dp, top = if (isSelected) 6.dp else 4.dp, bottom = if (isSelected) 6.dp else 4.dp),
+            verticalAlignment = Alignment.Top,
             horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
             Text(
@@ -806,6 +1038,7 @@ private fun DiffCodeLineRow(
                 style = MaterialTheme.typography.labelSmall.copy(
                     fontFamily = FontFamily.Monospace,
                     fontSize = 11.5.sp,
+                    lineHeight = 18.sp,
                 ),
                 color = lineNumColor,
                 textAlign = TextAlign.End,
@@ -817,10 +1050,12 @@ private fun DiffCodeLineRow(
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.Bold,
                     fontSize = 12.sp,
+                    lineHeight = 18.sp,
                 ),
                 color = prefixColor,
                 modifier = Modifier.width(10.dp),
             )
+            // Long lines wrap instead of being cut off with an ellipsis.
             Text(
                 text = highlightedCode,
                 style = MaterialTheme.typography.bodyMedium.copy(
@@ -829,8 +1064,6 @@ private fun DiffCodeLineRow(
                     lineHeight = 18.sp,
                 ),
                 color = colors.inkReading,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
         }

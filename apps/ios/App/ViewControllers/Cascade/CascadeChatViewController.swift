@@ -23,6 +23,30 @@ public struct CascadeChatViewController: View {
         )
     }
 
+    /// Non-`@Observable` reference box for scroll geometry, task handles, and settle counters so
+    /// high-frequency `.onScrollGeometryChange` / keyboard-animation updates never invalidate
+    /// `CascadeChatViewController.body` or re-diff `ForEach(renderedItems)`.
+    @MainActor
+    private final class ChatScrollBookkeeping {
+        var olderMessagesLoadTask: Task<Void, Never>?
+        var autoScrollSettleTask: Task<Void, Never>?
+        var latestScrollLayoutSnapshot: ChatScrollLayoutSnapshot = .empty
+        var initialSettleSnapCount: Int = 0
+        var settlingSnapCount: Int = 0
+        var isSettlingAutoScroll: Bool = false
+        var isForceSettlingAutoScroll: Bool = false
+
+        func cancelAllTasks() {
+            olderMessagesLoadTask?.cancel()
+            olderMessagesLoadTask = nil
+            autoScrollSettleTask?.cancel()
+            autoScrollSettleTask = nil
+            isSettlingAutoScroll = false
+            isForceSettlingAutoScroll = false
+            settlingSnapCount = 0
+        }
+    }
+
     @State private var isTurnStopped: Bool = false
     @State private var anchoredTopItemId: String? = nil
     @State private var anchoredHiddenPrefixCount: Int = 0
@@ -32,14 +56,9 @@ public struct CascadeChatViewController: View {
     @State private var isPullRefreshing: Bool = false
     @State private var hasSettledInitialScroll: Bool = false
     @State private var anchoredCascadeId: String? = nil
-    @State private var olderMessagesLoadTask: Task<Void, Never>?
-    @State private var autoScrollSettleTask: Task<Void, Never>?
     @State private var isContentOccludedBelowComposer: Bool = false
     @State private var isUserScrolling: Bool = false
-    @State private var latestScrollLayoutSnapshot: ChatScrollLayoutSnapshot = .empty
-    @State private var initialSettleSnapCount: Int = 0
-    @State private var isSettlingAutoScroll: Bool = false
-    @State private var isForceSettlingAutoScroll: Bool = false
+    @State private var scrollBookkeeping = ChatScrollBookkeeping()
     @State private var pendingRevertStep: CascadeStep? = nil
     @State private var isRenameAlertPresented: Bool = false
     @State private var renameDraftTitle: String = ""
@@ -221,6 +240,7 @@ public struct CascadeChatViewController: View {
         let cmdLen = lastStep?.runCommand?.outputPreview?.count ?? 0
         let statusRaw = lastStep?.status.rawValue ?? 0
         let waitingIdx = store.pendingWaitingStep?.stepIndex ?? -1
+        let subagentWaitingHash = store.activeSubagentWaitingSteps.map(\.waitingInteractionKey).joined(separator: ",").hashValue
         let lastDisplayHash = store.displayItems.last?.id.hashValue ?? 0
         let streamingFlag = store.isCascadeStreaming ? 1 : 0
         return (store.activeSteps.count &* 1_000_003)
@@ -232,6 +252,7 @@ public struct CascadeChatViewController: View {
             &+ (cmdLen &* 17)
             &+ statusRaw
             &+ (waitingIdx &* 97)
+            &+ (subagentWaitingHash &* 37)
             &+ (lastDisplayHash &* 29)
             &+ (streamingFlag &* 53)
     }
@@ -318,7 +339,7 @@ public struct CascadeChatViewController: View {
         alwaysTargetBottomAnchor: Bool
     ) -> String {
         if !alwaysTargetBottomAnchor, let waiting = store.pendingWaitingStep {
-            return scrollTargetId(forStepIndex: waiting.stepIndex)
+            return scrollTargetId(forWaitingStep: waiting)
         }
         guard !isStaticESDDFixtureView else {
             return "chat-bottom-anchor"
@@ -374,7 +395,7 @@ public struct CascadeChatViewController: View {
         cascadeId: String
     ) async {
         hasSettledInitialScroll = false
-        initialSettleSnapCount = 0
+        scrollBookkeeping.initialSettleSnapCount = 0
 
         // IMPORTANT: Do NOT clobber `isContentOccludedBelowComposer = false` here while the
         // ScrollView is mounted — `onScrollGeometryChange(for: Bool.self)` only fires on value
@@ -390,7 +411,7 @@ public struct CascadeChatViewController: View {
                store.activeCascadeId == cascadeId,
                !isUserScrolling,
                store.isAutoScrollPinnedToBottom,
-               (isContentOccludedBelowComposer || latestScrollLayoutSnapshot.isOccluded) {
+               (isContentOccludedBelowComposer || scrollBookkeeping.latestScrollLayoutSnapshot.isOccluded) {
                 snapToBottomEdge(scrollProxy: scrollProxy)
             }
         }
@@ -411,11 +432,11 @@ public struct CascadeChatViewController: View {
                     break
                 }
                 let currentlyOccluded = isContentOccludedBelowComposer
-                    || latestScrollLayoutSnapshot.isOccluded
+                    || scrollBookkeeping.latestScrollLayoutSnapshot.isOccluded
                 if currentlyOccluded && store.pendingWaitingStep == nil {
                     consecutiveSettledChecks = 0
                     snapToBottomEdge(scrollProxy: scrollProxy)
-                } else if latestScrollLayoutSnapshot.containerHeight > 0 {
+                } else if scrollBookkeeping.latestScrollLayoutSnapshot.containerHeight > 0 {
                     consecutiveSettledChecks += 1
                     if consecutiveSettledChecks >= 2
                         && idx >= 1
@@ -433,7 +454,7 @@ public struct CascadeChatViewController: View {
                store.activeCascadeId == cascadeId,
                !isUserScrolling,
                store.isAutoScrollPinnedToBottom,
-               isContentOccludedBelowComposer || latestScrollLayoutSnapshot.isOccluded {
+               isContentOccludedBelowComposer || scrollBookkeeping.latestScrollLayoutSnapshot.isOccluded {
                 snapToBottomEdge(scrollProxy: scrollProxy)
             }
         }
@@ -457,12 +478,13 @@ public struct CascadeChatViewController: View {
         guard currentHiddenPrefixCount > 0 else { return }
 
         isLoadingOlderMessages = true
-        autoScrollSettleTask?.cancel()
-        autoScrollSettleTask = nil
-        isSettlingAutoScroll = false
-        isForceSettlingAutoScroll = false
+        scrollBookkeeping.autoScrollSettleTask?.cancel()
+        scrollBookkeeping.autoScrollSettleTask = nil
+        scrollBookkeeping.isSettlingAutoScroll = false
+        scrollBookkeeping.isForceSettlingAutoScroll = false
+        scrollBookkeeping.settlingSnapCount = 0
         store.isAutoScrollPinnedToBottom = false
-        olderMessagesLoadTask?.cancel()
+        scrollBookkeeping.olderMessagesLoadTask?.cancel()
 
         // Expand immediately without an artificial sleep so `anchorItemId` cannot go stale
         // while the user is still flinging upward or live updates mutate the list.
@@ -478,7 +500,7 @@ public struct CascadeChatViewController: View {
             anchoredHiddenPrefixCount = expanded.hiddenPrefixCount
             lastTotalDisplayItemCount = allItemIds.count
         }
-        olderMessagesLoadTask = Task { @MainActor in
+        scrollBookkeeping.olderMessagesLoadTask = Task { @MainActor in
             if let anchorItemId {
                 await Task.yield()
                 guard !Task.isCancelled else {
@@ -501,11 +523,11 @@ public struct CascadeChatViewController: View {
         forceSettle: Bool
     ) {
         if forceSettle {
-            olderMessagesLoadTask?.cancel()
-            olderMessagesLoadTask = nil
+            scrollBookkeeping.olderMessagesLoadTask?.cancel()
+            scrollBookkeeping.olderMessagesLoadTask = nil
             isLoadingOlderMessages = false
             store.isAutoScrollPinnedToBottom = true
-        } else if isForceSettlingAutoScroll {
+        } else if scrollBookkeeping.isForceSettlingAutoScroll {
             // An explicit user-send / backfill force-settle is already running; never downgrade
             // or cancel it when `streamingFollowSignature` fires in the same frame.
             snapToBottomEdge(scrollProxy: scrollProxy, alwaysTargetBottomAnchor: true)
@@ -513,17 +535,19 @@ public struct CascadeChatViewController: View {
         }
 
         let targetCascadeId = store.activeCascadeId
-        isSettlingAutoScroll = true
-        isForceSettlingAutoScroll = forceSettle
+        scrollBookkeeping.isSettlingAutoScroll = true
+        scrollBookkeeping.isForceSettlingAutoScroll = forceSettle
+        scrollBookkeeping.settlingSnapCount = 0
         // Always snap without animation on a mutating LazyVStack so SwiftUI materializes the
         // concrete tail cell directly instead of animating into an estimated blank viewport.
         snapToBottomEdge(scrollProxy: scrollProxy, alwaysTargetBottomAnchor: true)
 
-        autoScrollSettleTask?.cancel()
-        autoScrollSettleTask = Task { @MainActor in
+        scrollBookkeeping.autoScrollSettleTask?.cancel()
+        scrollBookkeeping.autoScrollSettleTask = Task { @MainActor in
             defer {
-                isSettlingAutoScroll = false
-                isForceSettlingAutoScroll = false
+                scrollBookkeeping.isSettlingAutoScroll = false
+                scrollBookkeeping.isForceSettlingAutoScroll = false
+                scrollBookkeeping.settlingSnapCount = 0
             }
             let settleDelaysMs = shouldAnimateLive ? [32, 90, 180] : [20, 60]
             for (idx, delayMs) in settleDelaysMs.enumerated() {
@@ -537,7 +561,7 @@ public struct CascadeChatViewController: View {
                     guard store.isAutoScrollPinnedToBottom else { return }
                 }
                 let currentlyOccluded = isContentOccludedBelowComposer
-                    || latestScrollLayoutSnapshot.isOccluded
+                    || scrollBookkeeping.latestScrollLayoutSnapshot.isOccluded
                 if currentlyOccluded {
                     snapToBottomEdge(
                         scrollProxy: scrollProxy,
@@ -642,7 +666,7 @@ public struct CascadeChatViewController: View {
                                                 if hasSettledInitialScroll
                                                     && !isLoadingOlderMessages
                                                     && !isPullRefreshing
-                                                    && !isSettlingAutoScroll
+                                                    && !scrollBookkeeping.isSettlingAutoScroll
                                                     && !store.isLoadingSteps
                                                     && !isAwaitingHistoricalPrefix
                                                     && !store.isAutoScrollPinnedToBottom {
@@ -778,6 +802,50 @@ public struct CascadeChatViewController: View {
                                             .accessibilityIdentifier("chat-inline-working-indicator")
                                         }
 
+                                        let subagentWaitings = store.activeSubagentWaitingSteps
+                                        if !subagentWaitings.isEmpty {
+                                            VStack(alignment: .leading, spacing: 8) {
+                                                HStack(spacing: 6) {
+                                                    Circle()
+                                                        .fill(AntigravityTheme.statusWaiting)
+                                                        .frame(width: 7, height: 7)
+                                                    Text(
+                                                        subagentWaitings.count == 1
+                                                            ? lang.t("1 subagent blocked", "1 个子代理等待审批")
+                                                            : lang.t("\(subagentWaitings.count) subagents blocked", "\(subagentWaitings.count) 个子代理等待审批")
+                                                    )
+                                                    .font(.system(size: 12.5, weight: .semibold))
+                                                    .foregroundStyle(AntigravityTheme.inkSecondary)
+                                                }
+                                                .padding(.horizontal, 4)
+                                                .id("chat-subagent-blocked-header")
+                                                .accessibilityIdentifier("chat-subagent-blocked-header")
+
+                                                let dockedWaitingKey: String? = {
+                                                    guard !isStaticESDDFixtureView, !isTurnStopped,
+                                                          let docked = store.pendingWaitingStep,
+                                                          let dockedReq = docked.effectiveRequestedInteraction,
+                                                          dockedReq.kind != .askQuestion,
+                                                          dockedReq.kind != .elicitation else { return nil }
+                                                    return docked.waitingInteractionKey
+                                                }()
+                                                let inlineSubagentWaitings = subagentWaitings.filter {
+                                                    $0.waitingInteractionKey != dockedWaitingKey
+                                                }
+                                                ForEach(inlineSubagentWaitings, id: \.waitingInteractionKey) { subStep in
+                                                    if let req = subStep.effectiveRequestedInteraction {
+                                                        StepInlineApprovalCardView(
+                                                            store: store,
+                                                            step: subStep,
+                                                            requested: req
+                                                        )
+                                                        .id("subagent-waiting-\(subStep.waitingInteractionKey)")
+                                                    }
+                                                }
+                                            }
+                                            .padding(.top, 4)
+                                        }
+
                                         // Keep the bottom anchor tight against the trailing item (pulling
                                         // back 8pt of the 9pt stack spacing) so scrolling directly to the
                                         // concrete tail item satisfies `remainingBelow <= 10pt < 16pt`
@@ -820,7 +888,7 @@ public struct CascadeChatViewController: View {
                                 isOccluded: AntigravityScrollOcclusionMetrics.isContentOccludedBelow(geometry)
                             )
                         } action: { oldSnapshot, newSnapshot in
-                            latestScrollLayoutSnapshot = newSnapshot
+                            scrollBookkeeping.latestScrollLayoutSnapshot = newSnapshot
                             guard !isStaticESDDFixtureView,
                                   newSnapshot.containerHeight > 0,
                                   newSnapshot.contentHeight > 0,
@@ -837,8 +905,8 @@ public struct CascadeChatViewController: View {
                                 let shouldSnapInitial = waitingStepActive
                                     ? (oldSnapshot.containerHeight == 0 || contentExpanded || viewportShrank)
                                     : (newSnapshot.isOccluded || viewportShrank)
-                                if shouldSnapInitial && initialSettleSnapCount < 24 {
-                                    initialSettleSnapCount += 1
+                                if shouldSnapInitial && scrollBookkeeping.initialSettleSnapCount < 24 {
+                                    scrollBookkeeping.initialSettleSnapCount += 1
                                     snapToBottomEdge(scrollProxy: scrollProxy)
                                 }
                                 return
@@ -849,9 +917,11 @@ public struct CascadeChatViewController: View {
                                 return
                             }
 
-                            if isSettlingAutoScroll
+                            if scrollBookkeeping.isSettlingAutoScroll
+                                && scrollBookkeeping.settlingSnapCount < 8
                                 && newSnapshot.isOccluded
                                 && (contentExpanded || !oldSnapshot.isOccluded) {
+                                scrollBookkeeping.settlingSnapCount += 1
                                 snapToBottomEdge(scrollProxy: scrollProxy, alwaysTargetBottomAnchor: true)
                             }
                         }
@@ -913,8 +983,8 @@ public struct CascadeChatViewController: View {
                                 // (e.g. 1 -> 60+ items). Cancel any spurious top pagination and snap
                                 // directly to the bottom without animation so LazyVStack materializes
                                 // the tail cleanly instead of overshooting into a blank viewport.
-                                olderMessagesLoadTask?.cancel()
-                                olderMessagesLoadTask = nil
+                                scrollBookkeeping.olderMessagesLoadTask?.cancel()
+                                scrollBookkeeping.olderMessagesLoadTask = nil
                                 isLoadingOlderMessages = false
                                 scrollToBottom(
                                     scrollProxy: scrollProxy,
@@ -935,7 +1005,7 @@ public struct CascadeChatViewController: View {
                                 if didGrowTotalCount
                                     || store.isCascadeStreaming
                                     || isContentOccludedBelowComposer
-                                    || latestScrollLayoutSnapshot.isOccluded {
+                                    || scrollBookkeeping.latestScrollLayoutSnapshot.isOccluded {
                                     snapToBottomEdge(scrollProxy: scrollProxy)
                                 }
                                 if !isAwaitingHistoricalPrefix && !store.isLoadingSteps {
@@ -947,7 +1017,7 @@ public struct CascadeChatViewController: View {
                             if !store.isCascadeStreaming
                                 && !didGrowTotalCount
                                 && !isContentOccludedBelowComposer
-                                && !latestScrollLayoutSnapshot.isOccluded {
+                                && !scrollBookkeeping.latestScrollLayoutSnapshot.isOccluded {
                                 // Already flush at the bottom on an idle sync update; skip redundant scroll.
                                 return
                             }
@@ -958,17 +1028,19 @@ public struct CascadeChatViewController: View {
                         }
                         .onChange(of: isUserScrolling) { _, userDriving in
                             if userDriving {
-                                autoScrollSettleTask?.cancel()
-                                autoScrollSettleTask = nil
-                                isSettlingAutoScroll = false
-                                isForceSettlingAutoScroll = false
+                                scrollBookkeeping.autoScrollSettleTask?.cancel()
+                                scrollBookkeeping.autoScrollSettleTask = nil
+                                scrollBookkeeping.isSettlingAutoScroll = false
+                                scrollBookkeeping.isForceSettlingAutoScroll = false
+                                scrollBookkeeping.settlingSnapCount = 0
                             }
                         }
                         .onDisappear {
-                            autoScrollSettleTask?.cancel()
-                            autoScrollSettleTask = nil
-                            isSettlingAutoScroll = false
-                            isForceSettlingAutoScroll = false
+                            scrollBookkeeping.autoScrollSettleTask?.cancel()
+                            scrollBookkeeping.autoScrollSettleTask = nil
+                            scrollBookkeeping.isSettlingAutoScroll = false
+                            scrollBookkeeping.isForceSettlingAutoScroll = false
+                            scrollBookkeeping.settlingSnapCount = 0
                         }
                         .onChange(of: store.isCascadeStreaming) { wasStreaming, nowStreaming in
                             if wasStreaming && !nowStreaming {
@@ -1047,12 +1119,7 @@ public struct CascadeChatViewController: View {
                     accessibilityLabel: lang.t("Scroll to bottom", "滚动到底部"),
                     isAnimated: shouldAnimateLive
                 ) {
-                    olderMessagesLoadTask?.cancel()
-                    olderMessagesLoadTask = nil
-                    autoScrollSettleTask?.cancel()
-                    autoScrollSettleTask = nil
-                    isSettlingAutoScroll = false
-                    isForceSettlingAutoScroll = false
+                    scrollBookkeeping.cancelAllTasks()
                     isLoadingOlderMessages = false
                     store.isAutoScrollPinnedToBottom = true
                 }
@@ -1302,12 +1369,7 @@ public struct CascadeChatViewController: View {
             isTurnStopped = false
             draftState.isMentionPopupDismissed = false
             pendingRevertStep = nil
-            olderMessagesLoadTask?.cancel()
-            olderMessagesLoadTask = nil
-            autoScrollSettleTask?.cancel()
-            autoScrollSettleTask = nil
-            isSettlingAutoScroll = false
-            isForceSettlingAutoScroll = false
+            scrollBookkeeping.cancelAllTasks()
             isLoadingOlderMessages = false
             isPullRefreshing = false
             isUserScrolling = false
@@ -1320,10 +1382,10 @@ public struct CascadeChatViewController: View {
             }
             if anchoredCascadeId != store.activeCascadeId {
                 hasSettledInitialScroll = false
-                initialSettleSnapCount = 0
+                scrollBookkeeping.initialSettleSnapCount = 0
                 if store.displayItems.isEmpty {
                     isContentOccludedBelowComposer = false
-                    latestScrollLayoutSnapshot = .empty
+                    scrollBookkeeping.latestScrollLayoutSnapshot = .empty
                 }
             }
             if (store.hasPairedBackend || store.isLiveBackendConnected)
@@ -1357,12 +1419,7 @@ public struct CascadeChatViewController: View {
         .onDisappear {
             pendingRevertStep = nil
             isRenameAlertPresented = false
-            olderMessagesLoadTask?.cancel()
-            olderMessagesLoadTask = nil
-            autoScrollSettleTask?.cancel()
-            autoScrollSettleTask = nil
-            isSettlingAutoScroll = false
-            isForceSettlingAutoScroll = false
+            scrollBookkeeping.cancelAllTasks()
             isLoadingOlderMessages = false
             isPullRefreshing = false
             if case .cascadeChat = store.activeRoute {
@@ -1375,8 +1432,8 @@ public struct CascadeChatViewController: View {
             anchoredHiddenPrefixCount = 0
             lastTotalDisplayItemCount = 0
             hasSettledInitialScroll = false
-            initialSettleSnapCount = 0
-            latestScrollLayoutSnapshot = .empty
+            scrollBookkeeping.initialSettleSnapCount = 0
+            scrollBookkeeping.latestScrollLayoutSnapshot = .empty
             isUserScrolling = false
             store.stopLiveChatStream()
         }
@@ -2341,9 +2398,16 @@ public struct CascadeChatViewController: View {
         return "chat-bottom-anchor"
     }
 
+    private func scrollTargetId(forWaitingStep waiting: CascadeStep) -> String {
+        if waiting.isSubagentWaitingStep {
+            return "chat-subagent-blocked-header"
+        }
+        return scrollTargetId(forStepIndex: waiting.stepIndex)
+    }
+
     private func openPendingApproval(for waiting: CascadeStep, scrollProxy: ScrollViewProxy) {
         withAnimation(.easeOut(duration: 0.2)) {
-            scrollProxy.scrollTo(scrollTargetId(forStepIndex: waiting.stepIndex), anchor: .bottom)
+            scrollProxy.scrollTo(scrollTargetId(forWaitingStep: waiting), anchor: .bottom)
         }
         let effective = waiting.effectiveRequestedInteraction
         let kind = effective?.kind
@@ -2355,7 +2419,7 @@ public struct CascadeChatViewController: View {
             return
         } else {
             // Match Antigravity Browser: 1-tap inline approval directly without wrapping in a second modal sheet.
-            store.resolveWaitingStep(stepIndex: waiting.stepIndex, decision: .allowOnce)
+            store.resolveWaitingStep(stepIndex: waiting.stepIndex, decision: .allowOnce, stepOverride: waiting)
         }
     }
 
@@ -2369,6 +2433,12 @@ public struct CascadeChatViewController: View {
                 return lang.t("Waiting for your approval · Step 5 of 7", "等待你的审批 · 第 5/7 步")
             }
             if let waitingStep {
+                if let role = waitingStep.subagentRole?.trimmingCharacters(in: .whitespacesAndNewlines), !role.isEmpty {
+                    return lang.t("\(role) · Needs approval", "\(role) · 需要审批")
+                }
+                if waitingStep.isSubagentWaitingStep {
+                    return lang.t("Subagent needs approval", "子代理需要审批")
+                }
                 return lang.t("Approval needed · Step \(waitingStep.stepIndex + 1)", "需要审批 · 第 \(waitingStep.stepIndex + 1) 步")
             }
             if store.isCascadeStreaming {
@@ -2390,7 +2460,7 @@ public struct CascadeChatViewController: View {
             if let waiting = waitingStep, !isStaticESDDFixtureView {
                 Button {
                     withAnimation(.easeOut(duration: 0.2)) {
-                        scrollProxy.scrollTo(scrollTargetId(forStepIndex: waiting.stepIndex), anchor: .bottom)
+                        scrollProxy.scrollTo(scrollTargetId(forWaitingStep: waiting), anchor: .bottom)
                     }
                 } label: {
                     HStack(spacing: 8) {
@@ -2802,9 +2872,15 @@ private struct CascadeComposerDockSection<Header: View>: View {
             if persistsDraftToStore && store.composerDraftText != newValue {
                 store.composerDraftText = newValue
             }
-            store.isSlashPopupDismissedManually = false
-            draftState.isMentionPopupDismissed = false
-            draftState.isSlashPopupForced = false
+            if store.isSlashPopupDismissedManually {
+                store.isSlashPopupDismissedManually = false
+            }
+            if draftState.isMentionPopupDismissed {
+                draftState.isMentionPopupDismissed = false
+            }
+            if draftState.isSlashPopupForced {
+                draftState.isSlashPopupForced = false
+            }
         }
         .onChange(of: store.composerDraftText) { _, newValue in
             if draftState.draftText != newValue {

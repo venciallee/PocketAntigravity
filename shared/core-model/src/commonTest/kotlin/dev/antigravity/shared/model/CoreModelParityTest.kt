@@ -273,13 +273,15 @@ class CoreModelParityTest {
 
         // Greeting copy renders real name when available, and clean nameless fallback otherwise
         assertEquals(
-            "Welcome back, Vencial.\nWhat can I help with?",
+            "Welcome back, Vencial.",
             UserGreetingFormatter.homeHeroGreeting("Vencial Lee"),
         )
         assertEquals(
-            "Welcome back.\nWhat can I help with?",
+            "Welcome back.",
             UserGreetingFormatter.homeHeroGreeting(null),
         )
+        assertEquals("Your personal dev agent", UserGreetingFormatter.homeHeroSubtitle())
+        assertEquals("你的个人开发智能体", UserGreetingFormatter.homeHeroSubtitle(AppLanguage.ZH_HANS))
         assertEquals("Welcome back, Vencial.", UserGreetingFormatter.compactBackdropGreeting("Vencial Lee"))
         assertEquals("Welcome back.", UserGreetingFormatter.compactBackdropGreeting(null))
     }

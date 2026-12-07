@@ -18,9 +18,13 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
     }
 
     public static func makeDefault() -> (any AntigravityKmpEnginePort)? {
+        // Swift `AntigravitySessionStore.networkMonitor` is the single authoritative `NWPathMonitor`
+        // on iOS (since `createCoordinatorWithSyncPorts` runs with `enableForegroundHeartbeatLoop = false`).
+        // Passing `NoopNetworkReachabilityMonitor()` eliminates dual-monitor races and prevents a second
+        // monitor from emitting stale `isConnected = false` snapshots right after Swift recovers.
         let coordinator = AntigravitySharedFacade.shared.createCoordinatorWithSyncPorts(
             secretStore: KmpKeychainSecretStore(),
-            networkMonitor: KmpNetworkPathMonitorAdapter(),
+            networkMonitor: AntigravityShared.NoopNetworkReachabilityMonitor(),
             powerStateProvider: KmpPowerStateAdapter(),
             preferencesStore: KmpUserDefaultsPreferencesAdapter(),
             liveCookieProvider: KmpWebKitCookieProvider(),
@@ -99,10 +103,23 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
         allowCrossHostFallback: Bool,
         verifyEndToEnd: Bool
     ) async throws -> AntigravityData.HostReachabilityProbeResult {
+        try await probeHostReachability(
+            allowCrossHostFallback: allowCrossHostFallback,
+            verifyEndToEnd: verifyEndToEnd,
+            deferOfflineTransition: false
+        )
+    }
+
+    public func probeHostReachability(
+        allowCrossHostFallback: Bool,
+        verifyEndToEnd: Bool,
+        deferOfflineTransition: Bool
+    ) async throws -> AntigravityData.HostReachabilityProbeResult {
         do {
             let result = try await coordinator.probeHostReachability(
                 allowCrossHostFallback: allowCrossHostFallback,
-                verifyEndToEnd: verifyEndToEnd
+                verifyEndToEnd: verifyEndToEnd,
+                deferOfflineTransition: deferOfflineTransition
             )
             return KmpModelConverters.toSwiftProbeResult(result)
         } catch {
@@ -224,17 +241,20 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
 
     public func liveChatUpdatesStream() -> AsyncStream<AntigravityData.KmpLiveChatUpdate> {
         return AsyncStream { continuation in
-            let task = Task { [self] in
+            let task = Task.detached(priority: .userInitiated) { [self] in
                 for await update in self.coordinator.liveChatUpdates {
                     if Task.isCancelled { break }
                     let mappedSteps = update.steps.map(KmpModelConverters.toSwiftStep)
+                    let mappedWaiting = update.pendingWaitingSteps.map(KmpModelConverters.toSwiftStep)
                     continuation.yield(
                         AntigravityData.KmpLiveChatUpdate(
                             cascadeId: update.cascadeId,
                             steps: mappedSteps,
                             totalLength: update.totalLength.map { Int($0.int32Value) },
                             runStatus: update.runStatus,
-                            isSnapshotComplete: update.isSnapshotComplete
+                            isSnapshotComplete: update.isSnapshotComplete,
+                            pendingWaitingSteps: mappedWaiting,
+                            hasWaitingStepsUpdate: update.hasWaitingStepsUpdate
                         )
                     )
                 }
@@ -512,7 +532,8 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
 
     public func chatDeliveryStateUpdatesStream() -> AsyncStream<AntigravityData.KmpChatDeliveryStateSnapshot> {
         return AsyncStream { continuation in
-            let task = Task { [self] in
+            let task = Task.detached(priority: .userInitiated) { [self] in
+                var lastYielded: AntigravityData.KmpChatDeliveryStateSnapshot? = nil
                 for await chatState in self.coordinator.chatState {
                     if Task.isCancelled { break }
                     var failedMap: [String: AntigravityData.PersistedFailedSendRecord] = [:]
@@ -523,14 +544,16 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
                     for (cid, status) in chatState.retryingOutboxByCascadeId {
                         retryingMap[cid] = KmpModelConverters.toSwiftOutboxRetry(status)
                     }
-                    continuation.yield(
-                        AntigravityData.KmpChatDeliveryStateSnapshot(
-                            pendingOutboxCount: Int(chatState.pendingOutboxCount),
-                            failedSendsByCascadeId: failedMap,
-                            retryingByCascadeId: retryingMap,
-                            migratedCascadeIds: chatState.lastMigratedCascadeIds
-                        )
+                    let snapshot = AntigravityData.KmpChatDeliveryStateSnapshot(
+                        pendingOutboxCount: Int(chatState.pendingOutboxCount),
+                        failedSendsByCascadeId: failedMap,
+                        retryingByCascadeId: retryingMap,
+                        migratedCascadeIds: chatState.lastMigratedCascadeIds
                     )
+                    if snapshot != lastYielded {
+                        lastYielded = snapshot
+                        continuation.yield(snapshot)
+                    }
                 }
                 continuation.finish()
             }
@@ -584,7 +607,7 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
 
     public func summaryUpdatesStream() -> AsyncStream<[AntigravityData.CascadeSummary]> {
         return AsyncStream { continuation in
-            let task = Task { [self] in
+            let task = Task.detached(priority: .userInitiated) { [self] in
                 for await syncState in self.coordinator.syncState {
                     if Task.isCancelled { break }
                     let mapped = syncState.summaries.map(KmpModelConverters.toSwiftSummary)
@@ -602,30 +625,33 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
 
     public func connectionStateUpdatesStream() -> AsyncStream<AntigravityData.KmpConnectionStateSnapshot> {
         return AsyncStream { continuation in
-            let task = Task { [self] in
+            let task = Task.detached(priority: .userInitiated) { [self] in
+                var lastYielded: AntigravityData.KmpConnectionStateSnapshot? = nil
                 for await connState in self.coordinator.connectionState {
                     if Task.isCancelled { break }
                     let activeHost = connState.activeHost
                     let isRelay = activeHost.map {
                         KmpBridgeHelpers.shared.isCloudRelayChannel(channel: $0.channel)
                     } ?? false
-                    continuation.yield(
-                        AntigravityData.KmpConnectionStateSnapshot(
-                            hasPairedBackend: connState.hasPairedBackend,
-                            isConnected: connState.isConnected,
-                            isCloudOnline: connState.isCloudOnline,
-                            isConnecting: connState.isConnecting,
-                            requiresCloudSignIn: connState.requiresCloudSignIn,
-                            statusText: connState.statusText,
-                            errorText: connState.errorText,
-                            activeHostInstanceId: activeHost?.instanceId,
-                            activeHostName: activeHost?.hostname,
-                            activeHostIsOnline: activeHost?.isOnline ?? false,
-                            isCloudRelay: isRelay,
-                            availableRelayInstances: connState.availableRelayInstances.map(KmpModelConverters.toSwiftRelayInstance),
-                            lastPingLatencyMs: connState.lastPingLatencyMs.map { Int($0.int32Value) }
-                        )
+                    let snapshot = AntigravityData.KmpConnectionStateSnapshot(
+                        hasPairedBackend: connState.hasPairedBackend,
+                        isConnected: connState.isConnected,
+                        isCloudOnline: connState.isCloudOnline,
+                        isConnecting: connState.isConnecting,
+                        requiresCloudSignIn: connState.requiresCloudSignIn,
+                        statusText: connState.statusText,
+                        errorText: connState.errorText,
+                        activeHostInstanceId: activeHost?.instanceId,
+                        activeHostName: activeHost?.hostname,
+                        activeHostIsOnline: activeHost?.isOnline ?? false,
+                        isCloudRelay: isRelay,
+                        availableRelayInstances: connState.availableRelayInstances.map(KmpModelConverters.toSwiftRelayInstance),
+                        lastPingLatencyMs: connState.lastPingLatencyMs.map { Int($0.int32Value) }
                     )
+                    if snapshot != lastYielded {
+                        lastYielded = snapshot
+                        continuation.yield(snapshot)
+                    }
                 }
                 continuation.finish()
             }
@@ -657,6 +683,15 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
 
     public func onForeground() async {
         try? await coordinator.onForeground()
+    }
+
+    public func ensureSummaryStreamRunning(forceRestart: Bool) async -> Bool {
+        let active = try? await coordinator.ensureSummaryStreamRunning(forceRestart: forceRestart)
+        return active?.boolValue ?? false
+    }
+
+    public func stopSummaryStream() {
+        coordinator.stopSummaryStream()
     }
 
     public func resetTransportConnectionPool(reason: String, force: Bool) async {
@@ -1023,6 +1058,7 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
     public func connectCloudRelay(relayURLString: String, sessionCookie: String, authUser: String?, resolvedInstanceUuid: String?, relayApiKey: String?, hostName: String, isRestoringSavedSession: Bool, strictTargetMatch: Bool) async throws -> AntigravityData.BackendHandshakeResult { throw AntigravityRPCError.invalidEndpoint }
     public func probeHostReachability(allowCrossHostFallback: Bool) async throws -> AntigravityData.HostReachabilityProbeResult { throw AntigravityRPCError.invalidEndpoint }
     public func probeHostReachability(allowCrossHostFallback: Bool, verifyEndToEnd: Bool) async throws -> AntigravityData.HostReachabilityProbeResult { throw AntigravityRPCError.invalidEndpoint }
+    public func probeHostReachability(allowCrossHostFallback: Bool, verifyEndToEnd: Bool, deferOfflineTransition: Bool) async throws -> AntigravityData.HostReachabilityProbeResult { throw AntigravityRPCError.invalidEndpoint }
     public func refreshWorkspacesAndSummaries(hostScope: AntigravityData.AgentsHostFilterScope, skipRelayListRefresh: Bool) async throws -> AntigravityData.KmpFederatedSyncResult { throw AntigravityRPCError.invalidEndpoint }
     public func syncSteps(cascadeId: String, knownStepCount: Int, isCloud: Bool, instanceUuidOverride: String?) async throws -> [AntigravityData.CascadeStep] { [] }
     public func preloadSteps(cascadeId: String, knownStepCount: Int, isCloud: Bool, instanceUuidOverride: String?, requireRemoteRefresh: Bool) async throws -> [AntigravityData.CascadeStep] { [] }
@@ -1043,6 +1079,8 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
     public func summaryUpdatesStream() -> AsyncStream<[AntigravityData.CascadeSummary]> { AsyncStream { $0.finish() } }
     public func onBackground() {}
     public func onForeground() async {}
+    public func ensureSummaryStreamRunning(forceRestart: Bool) async -> Bool { false }
+    public func stopSummaryStream() {}
     public func resetTransportConnectionPool(reason: String, force: Bool) async {}
     public func renewCloudSessionIfStale(force: Bool) async -> Bool { false }
     public func disconnectAndClearCredentials() async {}

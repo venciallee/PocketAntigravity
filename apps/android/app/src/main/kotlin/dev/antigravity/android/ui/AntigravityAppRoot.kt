@@ -221,18 +221,21 @@ fun AntigravityAppRoot(
         onResolvedDarkThemeChanged(resolvedDark)
     }
     LaunchedEffect(
+        coordinator,
         initialVerifyScene,
         initialShowcaseScene,
-        connectionState.hasPairedBackend,
-        appearance.notificationsEnabled,
     ) {
-        if (initialVerifyScene == null &&
-            initialShowcaseScene == null &&
-            !coordinator.isVerificationMode &&
-            connectionState.hasPairedBackend &&
-            appearance.notificationsEnabled
-        ) {
-            onRequestNotificationPermission(false)
+        coordinator.userTaskDispatchEvents.collect {
+            val currentAppearance = coordinator.settingsStore.state.value.appearance
+            val currentConnection = coordinator.connectionState.value
+            if (initialVerifyScene == null &&
+                initialShowcaseScene == null &&
+                !coordinator.isVerificationMode &&
+                (currentConnection.hasPairedBackend || currentConnection.isConnected) &&
+                (currentAppearance.notificationsEnabled || currentAppearance.liveUpdatesEnabled)
+            ) {
+                onRequestNotificationPermission(false)
+            }
         }
     }
 
@@ -716,6 +719,7 @@ fun AntigravityAppRoot(
                 is AppRoute.AutomationDetail,
                 is AppRoute.CascadeChat,
                 AppRoute.StructuredQuestion,
+                AppRoute.Settings,
                 -> currentRoute
 
                 else -> AppRoute.NewConversationHome
