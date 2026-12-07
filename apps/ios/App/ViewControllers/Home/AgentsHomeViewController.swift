@@ -281,7 +281,7 @@ public struct AgentsHomeViewController: View {
     }
 
     private var waitingApprovalConversations: [CascadeSummary] {
-        let liveMatches = store.summaries.filter {
+        store.summaries.filter {
             !$0.isArchived
                 && !store.isUnsentLocalNewConversation($0.cascadeId)
                 && ($0.status == .waiting
@@ -290,13 +290,6 @@ public struct AgentsHomeViewController: View {
                     || !$0.pendingWaitingSteps.isEmpty)
                 && (!usesLiveStoreData || store.summaryMatchesHostScope($0))
         }
-        if !liveMatches.isEmpty || usesLiveStoreData {
-            return liveMatches
-        }
-        if let fallback = store.summaries.first(where: { $0.cascadeId == "cas-rate-limiter" }) {
-            return [fallback]
-        }
-        return []
     }
 
     private var selectableProjects: [ProjectWorkspace] {

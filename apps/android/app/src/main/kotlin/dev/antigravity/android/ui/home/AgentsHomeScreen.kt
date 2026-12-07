@@ -421,16 +421,9 @@ fun AgentsHomeScreen(
         }
     }
 
-    val waitingApprovalSummaries = remember(scopedSummaries, coordinator.isVerificationMode) {
-        val waiting = scopedSummaries.filter {
+    val waitingApprovalSummaries = remember(scopedSummaries) {
+        scopedSummaries.filter {
             !it.isArchived && (it.pendingInteractionTitle != null || it.status == CortexStepStatus.WAITING || it.status == CortexStepStatus.BLOCKED)
-        }
-        if (waiting.isNotEmpty()) {
-            waiting
-        } else if (coordinator.isVerificationMode) {
-            listOfNotNull(scopedSummaries.firstOrNull { it.cascadeId == "cas-rate-limiter" })
-        } else {
-            emptyList()
         }
     }
 
