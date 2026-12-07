@@ -131,4 +131,37 @@ struct ChatTailWindowPolicyTests {
         #expect(hit?.binaryData == pngData)
         #expect(hit?.mimeType == "image/png")
     }
+
+    @Test
+    func markdownInlineFastPathSkipsPillTextKitForPlainAndRichTextWithoutPills() {
+        let plainParagraph = AntigravityMarkdownParser.parse("Hello **bold** *italic* [docs](https://example.com) ~~old~~.")
+        if case .paragraph(_, let inlines) = plainParagraph.first {
+            #expect(!MarkdownInline.requiresPillLayoutManager(inlines))
+            let cache: [[MarkdownInline]: Int] = [inlines: 1]
+            #expect(cache[inlines] == 1)
+        } else {
+            Issue.record("Expected paragraph block")
+        }
+
+        let codeParagraph = AntigravityMarkdownParser.parse("Run `swift test` to verify.")
+        if case .paragraph(_, let inlines) = codeParagraph.first {
+            #expect(MarkdownInline.requiresPillLayoutManager(inlines))
+        } else {
+            Issue.record("Expected paragraph block with inline code")
+        }
+
+        let nestedCodeLink = AntigravityMarkdownParser.parse("Open **[`App.swift`](file:///Users/dev/demo/App.swift)** now.")
+        if case .paragraph(_, let inlines) = nestedCodeLink.first {
+            #expect(MarkdownInline.requiresPillLayoutManager(inlines))
+        } else {
+            Issue.record("Expected paragraph block with nested inline code")
+        }
+
+        let kbdParagraph = AntigravityMarkdownParser.parse("Press <kbd>Cmd</kbd> to search.")
+        if case .paragraph(_, let inlines) = kbdParagraph.first {
+            #expect(MarkdownInline.requiresPillLayoutManager(inlines))
+        } else {
+            Issue.record("Expected paragraph block with keyboard key")
+        }
+    }
 }

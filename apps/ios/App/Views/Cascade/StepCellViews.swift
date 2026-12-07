@@ -33,6 +33,32 @@ public enum ChatRelativeTimeFormatter: Sendable {
     }
 }
 
+/// Renders relative timestamps without creating a per-row `TimelineView` timer for historical
+/// messages (>= 1 hour old) so scrolling long conversations never mounts dozens of live timers.
+private struct RelativeTimeLabelView: View {
+    let date: Date
+    let isAnimated: Bool
+    let fontSize: CGFloat
+    let lang: AppLanguage
+
+    var body: some View {
+        let shouldTick = isAnimated && Date().timeIntervalSince(date) < 3600
+        if shouldTick {
+            TimelineView(.periodic(from: .now, by: 60.0)) { context in
+                if let label = ChatRelativeTimeFormatter.format(date: date, now: context.date, language: lang) {
+                    Text(label)
+                        .font(.system(size: fontSize, weight: .regular))
+                        .foregroundStyle(AntigravityTheme.inkMuted)
+                }
+            }
+        } else if let label = ChatRelativeTimeFormatter.format(date: date, language: lang) {
+            Text(label)
+                .font(.system(size: fontSize, weight: .regular))
+                .foregroundStyle(AntigravityTheme.inkMuted)
+        }
+    }
+}
+
 /// Previous user prompt bubble with context chips `[@transfers.go]` `[Skill · go-testing]`
 /// and Antigravity Remote Control–aligned metadata/action footer (`just now  ⧉  ↩`).
 public struct UserPromptContextBubbleView: View {
@@ -55,6 +81,8 @@ public struct UserPromptContextBubbleView: View {
     public let onRetryFailedSend: (() -> Void)?
     public let onDismissFailedSend: (() -> Void)?
     @Environment(\.appLanguage) private var lang
+    @Environment(\.antigravityInspectArtifact) private var parentInspectArtifact
+    @Environment(\.antigravityOpenImagePreview) private var parentOpenImagePreview
     @State private var didCopyPrompt: Bool = false
     @State private var isConfirmingRevert: Bool = false
     @State private var imagePreviewPresentation: ImagePreviewPresentation? = nil
@@ -129,7 +157,89 @@ public struct UserPromptContextBubbleView: View {
             : lang.t("Queued · Waiting for connection", "已排队 · 等待重连")
     }
 
+    private func openImagePreview(_ presentation: ImagePreviewPresentation) {
+        if let parentOpenImagePreview {
+            parentOpenImagePreview(presentation)
+        } else {
+            imagePreviewPresentation = presentation
+        }
+    }
+
+    private func openArtifactURI(_ uri: String) {
+        if let parentInspectArtifact {
+            parentInspectArtifact(uri)
+        } else {
+            attachedArtifactURI = uri
+        }
+    }
+
     public var body: some View {
+        let base = bubbleContent
+        if onRequestRevert != nil && parentOpenImagePreview != nil && parentInspectArtifact != nil {
+            // Fast path inside `CascadeChatViewController`: all modals are hoisted to one root host
+            // so scrolling through dozens of user bubbles registers zero per-cell presentation anchors.
+            base
+        } else {
+            base
+                .alert(
+                    lang.t("Revert conversation to this message?", "回退对话到此消息？"),
+                    isPresented: $isConfirmingRevert
+                ) {
+                    Button(lang.t("Cancel", "取消"), role: .cancel) {}
+                    Button(lang.t("Revert", "回退"), role: .destructive) {
+                        if let stepIndex {
+                            store?.revertConversationToStep(
+                                stepIndex - 1,
+                                conversationOnly: false,
+                                restoredDraftText: promptText
+                            )
+                        }
+                    }
+                } message: {
+                    Text(lang.t(
+                        "This message and subsequent steps will be removed, and its text will return to the composer.",
+                        "此消息及之后的步骤将被移除，原消息会回填到输入框以便重新编辑。"
+                    ))
+                }
+                .background {
+                    // Isolate fullScreenCover/image-preview modal host onto a dedicated sibling anchor
+                    // so SwiftUI never stacks two presentation hosts on the same view (CLI-IOS-008).
+                    #if os(iOS)
+                    Color.clear
+                        .frame(width: 0, height: 0)
+                        .fullScreenCover(item: $imagePreviewPresentation) { presentation in
+                            FullScreenImagePreviewSheet(
+                                items: presentation.items,
+                                initialIndex: presentation.initialIndex,
+                                store: store
+                            )
+                        }
+                    #else
+                    Color.clear
+                        .frame(width: 0, height: 0)
+                        .sheet(item: $imagePreviewPresentation) { presentation in
+                            FullScreenImagePreviewSheet(
+                                items: presentation.items,
+                                initialIndex: presentation.initialIndex,
+                                store: store
+                            )
+                        }
+                    #endif
+                }
+                .sheet(
+                    isPresented: Binding(
+                        get: { attachedArtifactURI != nil },
+                        set: { if !$0 { attachedArtifactURI = nil } }
+                    )
+                ) {
+                    if let uri = attachedArtifactURI {
+                        RemoteArtifactPreviewSheet(uri: uri, store: store)
+                    }
+                }
+        }
+    }
+
+    private var bubbleContent: some View {
         HStack {
             Spacer(minLength: isFailedSend ? 16 : 48)
             VStack(alignment: .trailing, spacing: 6) {
@@ -169,9 +279,11 @@ public struct UserPromptContextBubbleView: View {
                                     height: 150,
                                     cornerRadius: 14
                                 ) {
-                                    imagePreviewPresentation = ImagePreviewPresentation(
-                                        items: imageMedia.map(ImagePreviewItem.fromStepMedia),
-                                        initialIndex: 0
+                                    openImagePreview(
+                                        ImagePreviewPresentation(
+                                            items: imageMedia.map(ImagePreviewItem.fromStepMedia),
+                                            initialIndex: 0
+                                        )
                                     )
                                 }
                             } else {
@@ -185,9 +297,11 @@ public struct UserPromptContextBubbleView: View {
                                                 height: 88,
                                                 cornerRadius: 12
                                             ) {
-                                                imagePreviewPresentation = ImagePreviewPresentation(
-                                                    items: imageMedia.map(ImagePreviewItem.fromStepMedia),
-                                                    initialIndex: idx
+                                                openImagePreview(
+                                                    ImagePreviewPresentation(
+                                                        items: imageMedia.map(ImagePreviewItem.fromStepMedia),
+                                                        initialIndex: idx
+                                                    )
                                                 )
                                             }
                                         }
@@ -203,7 +317,7 @@ public struct UserPromptContextBubbleView: View {
                                         Button {
                                             if let uri = media.uri, !uri.isEmpty {
                                                 AntigravityHaptics.selection()
-                                                attachedArtifactURI = uri
+                                                openArtifactURI(uri)
                                             }
                                         } label: {
                                             let kind = MarkdownEmbedKind.detect(from: media.uri ?? media.label)
@@ -320,61 +434,6 @@ public struct UserPromptContextBubbleView: View {
                 }
             }
         }
-        .alert(
-            lang.t("Revert conversation to this message?", "回退对话到此消息？"),
-            isPresented: $isConfirmingRevert
-        ) {
-            Button(lang.t("Cancel", "取消"), role: .cancel) {}
-            Button(lang.t("Revert", "回退"), role: .destructive) {
-                if let stepIndex {
-                    store?.revertConversationToStep(
-                        stepIndex - 1,
-                        conversationOnly: false,
-                        restoredDraftText: promptText
-                    )
-                }
-            }
-        } message: {
-            Text(lang.t(
-                "This message and subsequent steps will be removed, and its text will return to the composer.",
-                "此消息及之后的步骤将被移除，原消息会回填到输入框以便重新编辑。"
-            ))
-        }
-        .background {
-            // Isolate fullScreenCover/image-preview modal host onto a dedicated sibling anchor
-            // so SwiftUI never stacks two presentation hosts on the same view (CLI-IOS-008).
-            #if os(iOS)
-            Color.clear
-                .frame(width: 0, height: 0)
-                .fullScreenCover(item: $imagePreviewPresentation) { presentation in
-                    FullScreenImagePreviewSheet(
-                        items: presentation.items,
-                        initialIndex: presentation.initialIndex,
-                        store: store
-                    )
-                }
-            #else
-            Color.clear
-                .frame(width: 0, height: 0)
-                .sheet(item: $imagePreviewPresentation) { presentation in
-                    FullScreenImagePreviewSheet(
-                        items: presentation.items,
-                        initialIndex: presentation.initialIndex,
-                        store: store
-                    )
-                }
-            #endif
-        }
-        .sheet(
-            isPresented: Binding(
-                get: { attachedArtifactURI != nil },
-                set: { if !$0 { attachedArtifactURI = nil } }
-            )
-        ) {
-            if let uri = attachedArtifactURI {
-                RemoteArtifactPreviewSheet(uri: uri, store: store)
-            }
-        }
     }
 
     @ViewBuilder
@@ -443,20 +502,13 @@ public struct UserPromptContextBubbleView: View {
         let hasTimestamp = createdAt.map { $0.timeIntervalSince1970 > 1_000_000_000 } ?? false
         if hasTimestamp || canCopy || canRevert {
             HStack(spacing: 10) {
-                if hasTimestamp {
-                    if isAnimatedRelativeTime {
-                        TimelineView(.periodic(from: .now, by: 30.0)) { context in
-                            if let label = ChatRelativeTimeFormatter.format(date: createdAt, now: context.date, language: lang) {
-                                Text(label)
-                                    .font(.system(size: 12, weight: .regular))
-                                    .foregroundStyle(AntigravityTheme.inkMuted)
-                            }
-                        }
-                    } else if let label = ChatRelativeTimeFormatter.format(date: createdAt, language: lang) {
-                        Text(label)
-                            .font(.system(size: 12, weight: .regular))
-                            .foregroundStyle(AntigravityTheme.inkMuted)
-                    }
+                if let createdAt, hasTimestamp {
+                    RelativeTimeLabelView(
+                        date: createdAt,
+                        isAnimated: isAnimatedRelativeTime,
+                        fontSize: 12,
+                        lang: lang
+                    )
                 }
 
                 if canCopy {
@@ -682,21 +734,13 @@ private struct AssistantMessageFooterRow: View {
                 .accessibilityIdentifier("btn-assistant-thumbs-down-\(stepIndex)")
 
                 if let createdAt, createdAt.timeIntervalSince1970 > 1_000_000_000 {
-                    if isAnimatedRelativeTime {
-                        TimelineView(.periodic(from: .now, by: 30.0)) { context in
-                            if let label = ChatRelativeTimeFormatter.format(date: createdAt, now: context.date, language: lang) {
-                                Text(label)
-                                    .font(.system(size: 12.5, weight: .regular))
-                                    .foregroundStyle(AntigravityTheme.inkMuted)
-                                    .padding(.leading, 2)
-                            }
-                        }
-                    } else if let label = ChatRelativeTimeFormatter.format(date: createdAt, language: lang) {
-                        Text(label)
-                            .font(.system(size: 12.5, weight: .regular))
-                            .foregroundStyle(AntigravityTheme.inkMuted)
-                            .padding(.leading, 2)
-                    }
+                    RelativeTimeLabelView(
+                        date: createdAt,
+                        isAnimated: isAnimatedRelativeTime,
+                        fontSize: 12.5,
+                        lang: lang
+                    )
+                    .padding(.leading, 2)
                 }
 
                 Spacer(minLength: 0)
@@ -2044,7 +2088,11 @@ public struct CascadeStepCellView: View {
     public let isTargetHostOnline: Bool?
     public let isCloudConversation: Bool
     public let isTrailingItem: Bool
+    public let precomputedHasWorkspace: Bool?
+    public let precomputedLatestConversationalStepIndex: Int?
+    public let precomputedLastUserStepIndex: Int?
     public let onRequestRevert: (() -> Void)?
+    @Environment(\.antigravityInspectArtifact) private var parentInspectArtifact
     @State private var previewArtifactURI: String? = nil
 
     public init(
@@ -2053,6 +2101,9 @@ public struct CascadeStepCellView: View {
         isTargetHostOnline: Bool? = nil,
         isCloudConversation: Bool = false,
         isTrailingItem: Bool = true,
+        precomputedHasWorkspace: Bool? = nil,
+        precomputedLatestConversationalStepIndex: Int? = nil,
+        precomputedLastUserStepIndex: Int? = nil,
         onRequestRevert: (() -> Void)? = nil
     ) {
         self.store = store
@@ -2060,7 +2111,18 @@ public struct CascadeStepCellView: View {
         self.isTargetHostOnline = isTargetHostOnline
         self.isCloudConversation = isCloudConversation
         self.isTrailingItem = isTrailingItem
+        self.precomputedHasWorkspace = precomputedHasWorkspace
+        self.precomputedLatestConversationalStepIndex = precomputedLatestConversationalStepIndex
+        self.precomputedLastUserStepIndex = precomputedLastUserStepIndex
         self.onRequestRevert = onRequestRevert
+    }
+
+    private func openArtifactPreview(_ uri: String) {
+        if let parentInspectArtifact {
+            parentInspectArtifact(uri)
+        } else {
+            previewArtifactURI = uri
+        }
     }
 
     private var lang: AppLanguage { store.appearancePreferences.language }
@@ -2070,8 +2132,27 @@ public struct CascadeStepCellView: View {
     }
 
     public var body: some View {
+        let base = stepBodyContent
+        if parentInspectArtifact != nil {
+            base
+        } else {
+            base
+                .sheet(
+                    isPresented: Binding(
+                        get: { previewArtifactURI != nil },
+                        set: { if !$0 { previewArtifactURI = nil } }
+                    )
+                ) {
+                    if let uri = previewArtifactURI {
+                        RemoteArtifactPreviewSheet(uri: uri, store: store)
+                    }
+                }
+        }
+    }
+
+    private var stepBodyContent: some View {
         let effectiveWaitingReq = step.isWaitingForUser ? step.effectiveRequestedInteraction : nil
-        VStack(alignment: .leading, spacing: 8) {
+        return VStack(alignment: .leading, spacing: 8) {
             switch step.type {
             case .userInput:
                 let matchedFailedSend: PersistedFailedSendRecord? = {
@@ -2079,7 +2160,8 @@ public struct CascadeStepCellView: View {
                     if step.stepIndex == failed.stepIndex { return failed }
                     let trimmedStep = step.userInput?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                     let trimmedFailed = failed.message.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let lastUserIdx = store.stepsByCascadeId[step.cascadeId]?.last(where: { $0.type == .userInput })?.stepIndex
+                    let lastUserIdx = precomputedLastUserStepIndex
+                        ?? store.stepsByCascadeId[step.cascadeId]?.last(where: { $0.type == .userInput })?.stepIndex
                     if step.stepIndex == lastUserIdx && !trimmedFailed.isEmpty && trimmedStep == trimmedFailed {
                         return failed
                     }
@@ -2137,20 +2219,30 @@ public struct CascadeStepCellView: View {
                                     isCloudConversation: isCloudConversation,
                                     isStepActivelyStreaming: stepIsActive
                                 )
-                                let activeSummary = store.summaries.first(where: {
-                                    $0.cascadeId == store.activeCascadeId
-                                        || AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, store.activeCascadeId)
-                                })
-                                let hasWorkspace = !(activeSummary?.workspaceUri
-                                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                                    .isEmpty ?? true)
+                                let hasWorkspace: Bool = {
+                                    if let precomputedHasWorkspace {
+                                        return precomputedHasWorkspace
+                                    }
+                                    let activeSummary = store.summaries.first(where: {
+                                        $0.cascadeId == store.activeCascadeId
+                                            || AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, store.activeCascadeId)
+                                    })
+                                    return !(activeSummary?.workspaceUri
+                                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                                        .isEmpty ?? true)
+                                }()
                                 let forkTargets = canFork
                                     ? ForkConversationResult.availableTargets(hasWorkspace: hasWorkspace)
                                     : []
-                                let isHistoricalFork = store.activeSteps.contains { other in
-                                    other.stepIndex > step.stepIndex
-                                        && (other.type == .userInput || other.type == .plannerResponse || other.type == .notifyUser)
-                                }
+                                let isHistoricalFork: Bool = {
+                                    if let latestIdx = precomputedLatestConversationalStepIndex {
+                                        return step.stepIndex < latestIdx
+                                    }
+                                    return store.activeSteps.contains { other in
+                                        other.stepIndex > step.stepIndex
+                                            && (other.type == .userInput || other.type == .plannerResponse || other.type == .notifyUser)
+                                    }
+                                }()
                                 AssistantMessageFooterRow(
                                     proseText: prose,
                                     createdAt: step.createdAt,
@@ -2180,7 +2272,7 @@ public struct CascadeStepCellView: View {
                             } else if store.activeArtifacts.contains(where: { $0.artifactPath == tappedPath }) {
                                 store.presentedSheet = .richArtifactViewer(artifactPath: tappedPath)
                             } else if ResolvedEmbedResource.isPreviewableArtifactPath(tappedPath) {
-                                previewArtifactURI = tappedPath
+                                openArtifactPreview(tappedPath)
                             } else {
                                 MarkdownClipboardHelper.copyText(MarkdownLinkFormatting.cleanDisplayPath(tappedPath))
                             }
@@ -2272,7 +2364,7 @@ public struct CascadeStepCellView: View {
                     Button {
                         let embedKind = MarkdownEmbedKind.detect(from: ca.targetFileUri)
                         if ca.isArtifactFile || [.image, .video, .audio, .pdf, .document].contains(embedKind) {
-                            previewArtifactURI = ca.targetFileUri
+                            openArtifactPreview(ca.targetFileUri)
                         } else {
                             store.presentedSheet = .fileDiffPreview(filePath: ca.targetFileUri, stepIndex: step.stepIndex)
                         }
@@ -2326,7 +2418,7 @@ public struct CascadeStepCellView: View {
                         if step.type != .listDirectory {
                             let embedKind = MarkdownEmbedKind.detect(from: vf.fileUri)
                             if [.htmlWidget, .svg, .image, .video, .audio, .pdf, .document].contains(embedKind) {
-                                previewArtifactURI = vf.fileUri
+                                openArtifactPreview(vf.fileUri)
                             } else {
                                 store.presentedSheet = .fileDiffPreview(filePath: vf.fileUri, stepIndex: step.stepIndex)
                             }
@@ -2507,16 +2599,6 @@ public struct CascadeStepCellView: View {
                 } else {
                     StepInlineApprovalCardView(store: store, step: step, requested: waitingReq)
                 }
-            }
-        }
-        .sheet(
-            isPresented: Binding(
-                get: { previewArtifactURI != nil },
-                set: { if !$0 { previewArtifactURI = nil } }
-            )
-        ) {
-            if let uri = previewArtifactURI {
-                RemoteArtifactPreviewSheet(uri: uri, store: store)
             }
         }
     }

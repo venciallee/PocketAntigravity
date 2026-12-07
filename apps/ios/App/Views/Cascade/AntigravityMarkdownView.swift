@@ -55,11 +55,36 @@ public enum MarkdownRenderVariant: Sendable, Equatable {
     }
 }
 
+private struct AntigravityInspectArtifactKey: EnvironmentKey {
+    static let defaultValue: (@MainActor (String) -> Void)? = nil
+}
+
+private struct AntigravityOpenImagePreviewKey: EnvironmentKey {
+    static let defaultValue: (@MainActor (ImagePreviewPresentation) -> Void)? = nil
+}
+
+public extension EnvironmentValues {
+    /// Hoisted artifact preview handler provided by `CascadeChatViewController` so individual
+    /// `AntigravityMarkdownView` / `CascadeStepCellView` cells do not attach per-cell `.sheet` hosts.
+    var antigravityInspectArtifact: (@MainActor (String) -> Void)? {
+        get { self[AntigravityInspectArtifactKey.self] }
+        set { self[AntigravityInspectArtifactKey.self] = newValue }
+    }
+
+    /// Hoisted full-screen image preview handler provided by `CascadeChatViewController` so individual
+    /// `UserPromptContextBubbleView` cells do not attach per-cell `.fullScreenCover` hosts.
+    var antigravityOpenImagePreview: (@MainActor (ImagePreviewPresentation) -> Void)? {
+        get { self[AntigravityOpenImagePreviewKey.self] }
+        set { self[AntigravityOpenImagePreviewKey.self] = newValue }
+    }
+}
+
 public struct AntigravityMarkdownView: View {
     public let markdown: String
     public let variant: MarkdownRenderVariant
     public let store: AntigravitySessionStore?
     @Environment(\.appLanguage) private var lang
+    @Environment(\.antigravityInspectArtifact) private var parentInspectArtifact
 
     @State private var copiedRefLabel: String? = nil
     @State private var copyGeneration: Int = 0
@@ -76,8 +101,27 @@ public struct AntigravityMarkdownView: View {
     }
 
     public var body: some View {
+        let content = markdownBody
+        if parentInspectArtifact != nil {
+            content
+        } else {
+            content
+                .sheet(
+                    isPresented: Binding(
+                        get: { inspectedArtifactURI != nil },
+                        set: { if !$0 { inspectedArtifactURI = nil } }
+                    )
+                ) {
+                    if let uri = inspectedArtifactURI {
+                        RemoteArtifactPreviewSheet(uri: uri, store: store)
+                    }
+                }
+        }
+    }
+
+    private var markdownBody: some View {
         let blocks = AntigravityMarkdownParser.parse(markdown)
-        VStack(alignment: .leading, spacing: 6) {
+        return VStack(alignment: .leading, spacing: 6) {
             if blocks.isEmpty {
                 Text(markdown)
                     .font(.system(size: variant.baseFontSize))
@@ -118,7 +162,11 @@ public struct AntigravityMarkdownView: View {
                 let isPreviewableArtifact = ResolvedEmbedResource.isPreviewableArtifactPath(targetRef)
                 Task { @MainActor in
                     if isPreviewableArtifact, store != nil {
-                        inspectedArtifactURI = targetRef
+                        if let parentInspectArtifact {
+                            parentInspectArtifact(targetRef)
+                        } else {
+                            inspectedArtifactURI = targetRef
+                        }
                         return
                     }
                     MarkdownClipboardHelper.copyText(targetRef)
@@ -138,16 +186,6 @@ public struct AntigravityMarkdownView: View {
             }
             return .systemAction
         })
-        .sheet(
-            isPresented: Binding(
-                get: { inspectedArtifactURI != nil },
-                set: { if !$0 { inspectedArtifactURI = nil } }
-            )
-        ) {
-            if let uri = inspectedArtifactURI {
-                RemoteArtifactPreviewSheet(uri: uri, store: store)
-            }
-        }
     }
 }
 
@@ -417,6 +455,59 @@ internal enum MarkdownInlineBuilder {
             guard let dest = linkDestination else { return nil }
             return MarkdownLinkFormatting.resolvedActionURL(for: dest)
         }
+    }
+
+    private struct CacheKey: Hashable {
+        let nodes: [MarkdownInline]
+        let baseSizeTenths: Int
+        let weightTag: Int
+        let colorKey: String
+    }
+
+    @MainActor
+    private static var cache: [CacheKey: AttributedString] = [:]
+    @MainActor
+    private static var cacheOrder: [CacheKey] = []
+    private static let cacheCapacity: Int = 384
+
+    private static func weightTag(_ weight: Font.Weight) -> Int {
+        switch weight {
+        case .ultraLight: return 1
+        case .thin: return 2
+        case .light: return 3
+        case .medium: return 5
+        case .semibold: return 6
+        case .bold: return 7
+        case .heavy: return 8
+        case .black: return 9
+        default: return 4
+        }
+    }
+
+    @MainActor
+    static func buildCached(
+        _ nodes: [MarkdownInline],
+        baseSize: CGFloat,
+        baseWeight: Font.Weight,
+        defaultColor: Color
+    ) -> AttributedString {
+        let key = CacheKey(
+            nodes: nodes,
+            baseSizeTenths: Int((baseSize * 10).rounded()),
+            weightTag: weightTag(baseWeight),
+            colorKey: String(describing: defaultColor)
+        )
+        if let hit = cache[key] {
+            return hit
+        }
+        let built = build(nodes, baseSize: baseSize, baseWeight: baseWeight, defaultColor: defaultColor)
+        cache[key] = built
+        cacheOrder.append(key)
+        if cacheOrder.count > cacheCapacity {
+            let evicted = cacheOrder.removeFirst()
+            cache.removeValue(forKey: evicted)
+        }
+        return built
     }
 
     static func build(
