@@ -339,65 +339,35 @@ extension AntigravitySessionStore {
                 activeCascadeId = hydratedSummaries.first?.cascadeId ?? ""
             }
 
-            // Warm persisted trajectory steps for recent & active conversations (up to 24)
-            // so tapping recent/running/pinned conversations renders immediately on Frame 0.
-            let maxWarmCount = 24
-            var idsToWarm: [String] = []
-            var seenWarm = Set<String>()
-            if !activeCascadeId.isEmpty, seenWarm.insert(activeCascadeId).inserted {
-                idsToWarm.append(activeCascadeId)
-            }
-            for s in hydratedSummaries where !s.isArchived
-                && (s.status == .inProgress || s.status == .pending || s.status == .waiting || s.status == .blocked) {
-                if seenWarm.insert(s.cascadeId).inserted {
-                    idsToWarm.append(s.cascadeId)
-                }
-                if idsToWarm.count >= maxWarmCount { break }
-            }
-            for s in hydratedSummaries where !s.isArchived && s.isPinned {
-                if seenWarm.insert(s.cascadeId).inserted {
-                    idsToWarm.append(s.cascadeId)
-                }
-                if idsToWarm.count >= maxWarmCount { break }
-            }
-            for s in hydratedSummaries where s.needsTitleHydration {
-                if seenWarm.insert(s.cascadeId).inserted {
-                    idsToWarm.append(s.cascadeId)
-                }
-                if idsToWarm.count >= maxWarmCount { break }
-            }
-            for s in hydratedSummaries where !s.isArchived {
-                if seenWarm.insert(s.cascadeId).inserted {
-                    idsToWarm.append(s.cascadeId)
-                }
-                if idsToWarm.count >= maxWarmCount { break }
-            }
-            if !idsToWarm.isEmpty {
+            // Warm only the active conversation off-main (instead of a 24-chat main-thread burst)
+            // so cold launch reaches an interactive Home screen immediately with zero main-thread stalls.
+            if !activeCascadeId.isEmpty {
+                let targetCid = activeCascadeId
+                let storeRef = projectionStore
                 if deferStepWarmup {
-                    let warmIds = idsToWarm
-                    let storeRef = projectionStore
                     Task(priority: .utility) { [weak self] in
-                        let warmedBatch = await storeRef.loadProjectedStepsBatch(cascadeIds: warmIds)
-                        guard !warmedBatch.isEmpty else { return }
-                        await MainActor.run { [weak self] in
-                            guard let self else { return }
-                            for (cid, cachedSteps) in warmedBatch where !cachedSteps.isEmpty {
-                                if (self.stepsByCascadeId[cid] ?? []).isEmpty {
-                                    self.stepsByCascadeId[cid] = cachedSteps
-                                    self.harvestEmbedResources(from: cachedSteps)
-                                }
-                                self.applyHydratedMetadataIfNeeded(cascadeId: cid, steps: cachedSteps, persist: false)
+                        let cachedSteps = await storeRef.loadProjectedSteps(cascadeId: targetCid)
+                        guard !cachedSteps.isEmpty, let self else { return }
+                        await MainActor.run {
+                            if (self.stepsByCascadeId[targetCid] ?? []).isEmpty {
+                                self.scheduleOffMainChatProjection(
+                                    cascadeId: targetCid,
+                                    steps: cachedSteps,
+                                    includeEmbedHarvest: true,
+                                    applyStepsToStore: true
+                                )
                             }
+                            self.applyHydratedMetadataIfNeeded(cascadeId: targetCid, steps: cachedSteps, persist: false)
                         }
                     }
                 } else {
-                    let warmedBatch = await projectionStore.loadProjectedStepsBatch(cascadeIds: idsToWarm)
-                    for (cid, cachedSteps) in warmedBatch where !cachedSteps.isEmpty {
-                        if (stepsByCascadeId[cid] ?? []).isEmpty {
-                            stepsByCascadeId[cid] = cachedSteps
+                    let cachedSteps = await projectionStore.loadProjectedSteps(cascadeId: targetCid)
+                    if !cachedSteps.isEmpty {
+                        if (stepsByCascadeId[targetCid] ?? []).isEmpty {
+                            stepsByCascadeId[targetCid] = cachedSteps
                             harvestEmbedResources(from: cachedSteps)
                         }
-                        applyHydratedMetadataIfNeeded(cascadeId: cid, steps: cachedSteps, persist: false)
+                        applyHydratedMetadataIfNeeded(cascadeId: targetCid, steps: cachedSteps, persist: false)
                     }
                 }
             }

@@ -40,6 +40,7 @@ public final class LiveActivityCoordinator {
 
     private var lastActivityOpTask: Task<Void, Never>? = nil
     private var backgroundSyncTask: Task<Void, Never>? = nil
+    private var coalescedSyncTask: Task<Void, Never>? = nil
     private var isBackgroundLiveSyncActive: Bool = false
     private var backgroundSuspendCallback: (@MainActor () -> Void)? = nil
     #if canImport(UIKit) && os(iOS)
@@ -199,14 +200,33 @@ public final class LiveActivityCoordinator {
 
     public func sync(with store: AntigravitySessionStore) {
         guard !store.isVerificationMode else { return }
-        refreshTrackedActiveTasks(from: store, recordCompletions: !isAppInForeground)
 
-        #if canImport(ActivityKit) && os(iOS)
-        // Do not redundantly display the Dynamic Island while the user is already inside the app.
-        guard !isAppInForeground else {
-            endAllActivities(preserveRunStartTimes: true)
+        // Fast-path when app is actively in the foreground: skip scanning 100+ summaries and
+        // skip ActivityKit IPCs on every `@Observable` state change during startup/scrolling.
+        if isAppInForeground {
+            coalescedSyncTask?.cancel()
+            coalescedSyncTask = nil
+            #if canImport(ActivityKit) && os(iOS)
+            if !Activity<AntigravityActivityAttributes>.activities.isEmpty {
+                endAllActivities(preserveRunStartTimes: true)
+            }
+            #endif
             return
         }
+
+        coalescedSyncTask?.cancel()
+        coalescedSyncTask = Task { @MainActor [weak self, weak store] in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard let self, let store, !Task.isCancelled, !self.isAppInForeground else { return }
+            self.performBackgroundSyncNow(with: store)
+        }
+    }
+
+    private func performBackgroundSyncNow(with store: AntigravitySessionStore) {
+        guard !store.isVerificationMode, !isAppInForeground else { return }
+        refreshTrackedActiveTasks(from: store, recordCompletions: true)
+
+        #if canImport(ActivityKit) && os(iOS)
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
 
         let eligible = eligibleSummaries(in: store)
