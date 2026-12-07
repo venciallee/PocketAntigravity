@@ -63,14 +63,14 @@ PHONE_SCREEN_CATALOG: list[tuple[str, str, str]] = [
     ("ue07-chat-and-composer", "Cascade Chat & Biometric", "7-segment progress & biometric command gate"),
     ("ue07-chat-and-composer-light", "Cascade Chat (Light)", "Light mode conversation & approval gate"),
     ("ue07b-permissions-preset", "Permissions Preset", "Per-conversation Request Review / Auto / Turbo"),
-    ("ue07c-conversation-overview", "Conversation Overview", "Modified files, PRs, subagents & artifacts"),
+    ("ue07c-conversation-overview", "Conversation Overview", "Changed files, artifacts & pull requests"),
     ("ue08-add-context", "Add Context Menu", "Attach files, folders, mentions, actions & Drive"),
     ("ue08b-slash-menu", "/ Actions & Skills", "Slash command & project skill autocomplete"),
     ("ue09-model-and-mode", "Model & Thinking Effort", "Claude-style model sheet & effort chips"),
     ("ue09b-model-usage", "Model Usage & Quotas", "5-hour & weekly remaining limit bars"),
     ("ue10-structured-question", "/plan Interview Card", "Multi-step multi-select interview prompt"),
     ("ue11-plan-review", "Implementation Plan", "Inline selection comments & Proceed gate"),
-    ("ue12-turn-diff-review", "Changed Files & Diff", "Clean file tabs, unified diff & tap-a-line comments"),
+    ("ue12-turn-diff-review", "Changed Files & Diff", "All changed files in one scroll, sticky headers & line comments"),
     ("ue12-turn-diff-review-light", "Changed Files & Diff (Light)", "Light mode changed files & inline line comments"),
     ("ue13-live-activity-spec", "Live Activity / Live Updates", "7-state Dynamic Island / ProgressStyle showcase"),
     ("ue13b-dynamic-island-compact", "Dynamic Island (Live Compact)", "Real system Dynamic Island on Home Screen"),
@@ -96,7 +96,7 @@ IOS_HERO_SLUGS = [
     ("ue01-agents-home", "Agents Home", "Host switcher, approval banner & composer"),
     ("ue07-chat-and-composer", "Cascade Chat & Face ID", "7-segment progress & command approval"),
     ("ue13c-dynamic-island-expanded", "Dynamic Island (Live)", "Real ActivityKit island on Home Screen"),
-    ("ue12-turn-diff-review", "Changed Files & Diff", "Unified diff & tap-a-line agent comments"),
+    ("ue12-turn-diff-review", "Changed Files & Diff", "All changed files, sticky headers & line comments"),
 ]
 
 ANDROID_HERO_SLUGS = [
@@ -181,8 +181,20 @@ def is_blank_frame(img_path: Path) -> bool:
                 # Crop out iOS status bar / Dynamic Island (top 8%) when inspecting body content
                 body = rgb.crop((0, int(h * 0.08), w, int(h * 0.96)))
                 stat = ImageStat.Stat(body)
-                max_std = max(stat.stddev)
-                return max_std < 3.0
+                if max(stat.stddev) < 3.0:
+                    return True
+                # Detect white UILaunchScreen splash (centered app icon on pure-white canvas)
+                upper = rgb.crop((0, int(h * 0.10), w, int(h * 0.28)))
+                lower = rgb.crop((0, int(h * 0.72), w, int(h * 0.90)))
+                u_stat, l_stat = ImageStat.Stat(upper), ImageStat.Stat(lower)
+                if (
+                    max(u_stat.stddev) < 2.0
+                    and max(l_stat.stddev) < 2.0
+                    and min(u_stat.mean) > 245.0
+                    and min(l_stat.mean) > 245.0
+                ):
+                    return True
+                return False
         except Exception:
             return True
 

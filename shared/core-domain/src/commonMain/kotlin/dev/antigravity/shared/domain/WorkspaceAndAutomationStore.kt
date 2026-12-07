@@ -1088,11 +1088,13 @@ public class WorkspaceAndAutomationStore(
         repeatsLabel: String,
         timeLabel: String,
         modelLabel: String,
+        modelArg: String? = null,
+        cronExpression: String = "",
     ) {
         val trimmedTitle = title.trim().ifEmpty { "Scheduled automation" }
         val trimmedPrompt = prompt.trim().ifEmpty { trimmedTitle }
         val summary = if (section == AutomationSectionKind.ALWAYS_ON) {
-            "$projectSlug · On PR opened · $modelLabel"
+            "$projectSlug · Always On · $modelLabel"
         } else {
             "$projectSlug · $repeatsLabel at $timeLabel · $modelLabel"
         }
@@ -1130,8 +1132,10 @@ public class WorkspaceAndAutomationStore(
                 automationId = automationId,
                 displayName = trimmedTitle,
                 prompt = trimmedPrompt,
+                cronExpression = cronExpression,
                 projectSlug = projectSlug,
                 paused = section == AutomationSectionKind.PAUSED,
+                modelArg = modelArg,
                 instanceUuidOverride = targetOrigin,
             )
         }

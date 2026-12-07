@@ -71,7 +71,7 @@ SHOWCASE_EXTRA_CAPTURES: list[tuple[str, str, str]] = [
 
 
 def _is_blank_screenshot(shot_path: Path) -> bool:
-    """Detects monochrome or mid-launch white splash frames so the runner can retry."""
+    """Detects monochrome or mid-launch white UILaunchScreen splash frames so the runner can retry."""
     if not shot_path.is_file():
         return True
     try:
@@ -81,7 +81,20 @@ def _is_blank_screenshot(shot_path: Path) -> bool:
             rgb = im.convert("RGB")
             w, h = rgb.size
             body = rgb.crop((0, int(h * 0.08), w, int(h * 0.96)))
-            return max(ImageStat.Stat(body).stddev) < 3.0
+            if max(ImageStat.Stat(body).stddev) < 3.0:
+                return True
+            # Detect white UILaunchScreen splash (centered app icon surrounded by pure-white bands)
+            upper = rgb.crop((0, int(h * 0.10), w, int(h * 0.28)))
+            lower = rgb.crop((0, int(h * 0.72), w, int(h * 0.90)))
+            u_stat, l_stat = ImageStat.Stat(upper), ImageStat.Stat(lower)
+            if (
+                max(u_stat.stddev) < 2.0
+                and max(l_stat.stddev) < 2.0
+                and min(u_stat.mean) > 245.0
+                and min(l_stat.mean) > 245.0
+            ):
+                return True
+            return False
     except Exception:
         return shot_path.stat().st_size < 85_000
 
@@ -703,7 +716,8 @@ def main() -> None:
 
     t_build = time.monotonic()
     has_xcuitests = len(cfg["xcuitests"]) > 0
-    xcode_action = "build-for-testing" if has_xcuitests else "build"
+    needs_test_bundle = has_xcuitests or bool(cfg["allScreensSelected"])
+    xcode_action = "build-for-testing" if needs_test_bundle else "build"
     print(
         f"=== [3a/5] Running `xcodebuild {xcode_action}` for {sim_name} (overlapping with Simulator boot) ===",
         flush=True,
@@ -1086,17 +1100,25 @@ def main() -> None:
 
     if cfg.get("runWatchOSSim"):
         t_watch = time.monotonic()
-        print("=== [5c/5] Running Real Apple Watch Simulator Build + XCUITests + 8 Native watchOS Screens (W01–W08) ===", flush=True)
+        watch_mode_label = (
+            "Build + 8 Native watchOS Screens (W01–W08)"
+            if not cfg["xcuitests"]
+            else "Build + XCUITests + 8 Native watchOS Screens (W01–W08)"
+        )
+        print(f"=== [5c/5] Running Real Apple Watch Simulator {watch_mode_label} ===", flush=True)
         subprocess.run(["xcrun", "simctl", "shutdown", udid], check=False)
+        watch_cmd = [
+            sys.executable,
+            str(repo_root / "verification" / "watchos-simulator-runner.py"),
+            "--out-dir",
+            str(out_dir / "watch"),
+            "--preferred-phone-udid",
+            udid,
+        ]
+        if not cfg["xcuitests"]:
+            watch_cmd.extend(["--skip-uitests", "--skip-device-build"])
         subprocess.run(
-            [
-                sys.executable,
-                str(repo_root / "verification" / "watchos-simulator-runner.py"),
-                "--out-dir",
-                str(out_dir / "watch"),
-                "--preferred-phone-udid",
-                udid,
-            ],
+            watch_cmd,
             cwd=repo_root,
             check=True,
         )

@@ -812,8 +812,8 @@ fun MentionAutocompletePopup(
     val browseCategories = remember(isCloudSession) {
         MentionContextEngine.browseCategories(isCloudSession)
     }
-    val showsGoogleDriveRow = remember(isCloudSession, onSelectGoogleDrive, query, activeBrowseFilter) {
-        if (isCloudSession || onSelectGoogleDrive == null) {
+    val showsGoogleDriveRow = remember(isCloudSession, isGoogleDriveEnabled, onSelectGoogleDrive, query, activeBrowseFilter) {
+        if (isCloudSession || !isGoogleDriveEnabled || onSelectGoogleDrive == null) {
             false
         } else {
             val q = query.trim().lowercase()
