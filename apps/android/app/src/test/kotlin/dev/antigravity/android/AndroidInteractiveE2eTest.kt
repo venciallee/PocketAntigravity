@@ -857,7 +857,7 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("btn-save-automation").performClick()
         composeRule.onNodeWithTag("btn-automation-run-now").assertIsDisplayed()
         assertEquals(
-            "Claude Opus 5.5",
+            "Claude Opus 5.5 (Thinking)",
             coordinator.workspaceStore.state.value.automations.first { it.id == "auto-nightly-audit" }.modelLabel,
         )
     }
@@ -6786,7 +6786,7 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("btn-model-done").performClick()
         composeRule.waitForIdle()
 
-        // 8. `/new` in Chat clears attachments and navigates back to Home
+        // 8. `/new` in Chat clears attachments and opens a fresh draft conversation in Chat
         coordinator.workspaceStore.addComposerChip(
             dev.antigravity.shared.model.ComposerAttachmentChip(
                 id = "chip-chat-clear",
@@ -6802,7 +6802,12 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("composer-slash-item-new").performClick()
         composeRule.waitForIdle()
         assertTrue(coordinator.workspaceStore.state.value.attachedComposerChips.isEmpty())
-        composeRule.onNodeWithTag("home-greeting").assertIsDisplayed()
+        assertTrue(
+            "Expected /new in Chat to open a fresh draft conversation instead of staying on cas-rate-limiter",
+            coordinator.chatState.value.activeCascadeId.isNotBlank() &&
+                coordinator.chatState.value.activeCascadeId != "cas-rate-limiter",
+        )
+        composeRule.onNodeWithTag("composer-text-input").assertIsDisplayed()
     }
 
     @Test
