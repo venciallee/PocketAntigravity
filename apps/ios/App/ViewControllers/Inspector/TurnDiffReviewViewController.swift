@@ -88,6 +88,7 @@ public struct TurnDiffReviewViewController: View {
     @Bindable public var store: AntigravitySessionStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.antigravityDuoLayoutProfile) private var duoLayout
 
     @State private var selectedLine: LineSelection? = nil
     @State private var commentDraft: String = ""
@@ -251,7 +252,23 @@ public struct TurnDiffReviewViewController: View {
                     DiffRefreshFailedBanner(failure: failure, lang: lang, onRetry: retryLiveLoad)
                 }
 
-                continuousDiffList(files)
+                if duoLayout.isPartiallyFolded,
+                   let activeLine = selectedLine,
+                   let activeFile = files.first(where: { $0.id == activeLine.fileId }) {
+                    AntigravityDuoFoldedSplitContainer {
+                        continuousDiffList(files)
+                    } secondary: {
+                        inlineLineCommentCard(
+                            filePath: activeFile.displayPath,
+                            lineNumber: activeLine.lineNumber
+                        )
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .antigravityReadableContentWidth()
+                    }
+                } else {
+                    continuousDiffList(files)
+                }
             } else if isLoadingLiveDiffs {
                 DiffSkeletonRows(rowCount: 18)
                     .padding(.top, 10)
@@ -758,7 +775,7 @@ public struct TurnDiffReviewViewController: View {
             }
         }
 
-        if isSelected, let lineNumber {
+        if isSelected, !duoLayout.isPartiallyFolded, let lineNumber {
             inlineLineCommentCard(filePath: file.displayPath, lineNumber: lineNumber)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)

@@ -724,7 +724,7 @@ public struct CascadeChatViewController: View {
             // with an explicit fixed frame so SwiftUI's native keyboard safe-area layout
             // tracks `.scrollDismissesKeyboard(.interactively)` smoothly frame-by-frame.
             ZStack(alignment: .bottom) {
-                VStack(spacing: 0) {
+                AntigravityDuoFoldedOverlayContainer {
                     ScrollViewReader { scrollProxy in
                 ZStack(alignment: .top) {
                     if !isStaticESDDFixtureView && allDisplayItems.isEmpty {
@@ -1507,7 +1507,7 @@ public struct CascadeChatViewController: View {
                         .padding(.top, 4)
                 }
             }
-
+                } overlay: {
                         // Docked Bottom Area: live approval takeover card (Option A) OR normal Chat Composer.
                         let bottomTakeover: (step: CascadeStep, req: RequestedInteraction)? = {
                             guard !isStaticESDDFixtureView,

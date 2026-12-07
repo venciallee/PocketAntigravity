@@ -318,6 +318,7 @@ public struct RemoteControlQRScannerSheet: View {
         .background(AntigravityTheme.canvasObsidian.ignoresSafeArea())
         .presentationDragIndicator(.visible)
         .presentationCornerRadius(30)
+        .antigravityDuoSheetBehavior(disableVerticalBar: true, placement: .centered)
     }
 
     private func toggleQuickZoom() {
@@ -554,10 +555,32 @@ private final class QRCameraSessionController: NSObject, @unchecked Sendable,
     private var subjectAreaObserver: NSObjectProtocol?
     private var restoreContinuousAFWorkItem: DispatchWorkItem?
     private var initialSettleAFWorkItem: DispatchWorkItem?
+    private let rotationAngleLock = NSLock()
+    private var currentCaptureRotationAngle: CGFloat = 90.0
 
     var onDetectedPayloads: (@Sendable ([String]) -> Void)?
     var onCameraUnavailable: (@Sendable (String) -> Void)?
     var onCapabilitiesChanged: (@Sendable (_ displayZoom: CGFloat, _ maxDisplayZoom: CGFloat, _ hasTorch: Bool, _ isTorchOn: Bool) -> Void)?
+    var onVideoDeviceConfigured: (@Sendable (AVCaptureDevice) -> Void)?
+
+    func updateCaptureRotationAngle(_ angle: CGFloat) {
+        rotationAngleLock.lock()
+        currentCaptureRotationAngle = angle
+        rotationAngleLock.unlock()
+    }
+
+    private func currentVisionImageOrientation() -> CGImagePropertyOrientation {
+        rotationAngleLock.lock()
+        let angle = currentCaptureRotationAngle
+        rotationAngleLock.unlock()
+        let normalized = Int(angle.rounded()) % 360
+        switch normalized {
+        case 0: return .up
+        case 180: return .down
+        case 270: return .left
+        default: return .right
+        }
+    }
 
     deinit {
         if let subjectAreaObserver {
@@ -784,6 +807,7 @@ private final class QRCameraSessionController: NSObject, @unchecked Sendable,
         observeSubjectAreaChanges(for: videoDevice)
         isConfigured = true
         publishCapabilities(for: videoDevice)
+        onVideoDeviceConfigured?(videoDevice)
 
         if !readDetectionPaused() {
             captureSession.startRunning()
@@ -802,7 +826,8 @@ private final class QRCameraSessionController: NSObject, @unchecked Sendable,
     }
 
     /// Prefer virtual multi-camera devices (`.builtInTripleCamera` / `.builtInDualWideCamera`)
-    /// so iPhone Pro & iPhone 16+ models automatically switch to Ultra-Wide Macro at close range.
+    /// so iPhone Pro & iPhone 16+ models automatically switch to Ultra-Wide Macro at close range,
+    /// with an `.unspecified` position fallback for foldable iPhone Duo postures.
     private static func selectOptimalBackCamera() -> AVCaptureDevice? {
         let preferredTypes: [AVCaptureDevice.DeviceType] = [
             .builtInTripleCamera,
@@ -810,12 +835,20 @@ private final class QRCameraSessionController: NSObject, @unchecked Sendable,
             .builtInDualCamera,
             .builtInWideAngleCamera
         ]
-        let discovery = AVCaptureDevice.DiscoverySession(
+        let backDiscovery = AVCaptureDevice.DiscoverySession(
             deviceTypes: preferredTypes,
             mediaType: .video,
             position: .back
         )
-        return discovery.devices.first ?? AVCaptureDevice.default(for: .video)
+        if let backCamera = backDiscovery.devices.first {
+            return backCamera
+        }
+        let anyDiscovery = AVCaptureDevice.DiscoverySession(
+            deviceTypes: preferredTypes,
+            mediaType: .video,
+            position: .unspecified
+        )
+        return anyDiscovery.devices.first ?? AVCaptureDevice.default(for: .video)
     }
 
     private func configureInitialOptics(on device: AVCaptureDevice) {
@@ -971,7 +1004,7 @@ private final class QRCameraSessionController: NSObject, @unchecked Sendable,
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         let request = VNDetectBarcodesRequest()
         request.symbologies = [.qr]
-        let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: .right, options: [:])
+        let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: currentVisionImageOrientation(), options: [:])
         do {
             try handler.perform([request])
             let payloads = (request.results ?? [])
@@ -994,6 +1027,9 @@ private final class QRCameraScannerViewController: UIViewController {
 
     private let sessionController = QRCameraSessionController()
     private var previewLayer: AVCaptureVideoPreviewLayer?
+    private var rotationCoordinator: AVCaptureDevice.RotationCoordinator?
+    private var previewRotationObservation: NSKeyValueObservation?
+    private var captureRotationObservation: NSKeyValueObservation?
     private var focusRingView: UIView?
     private var didEmitCode = false
     private var lastRejectedValue: String?
@@ -1092,10 +1128,48 @@ private final class QRCameraScannerViewController: UIViewController {
                 self?.onCapabilitiesUpdated?(displayZoom, maxZoom, hasTorch, isTorchOn)
             }
         }
+        sessionController.onVideoDeviceConfigured = { [weak self] device in
+            Task { @MainActor [weak self] in
+                self?.configureRotationCoordinator(for: device)
+            }
+        }
+    }
+
+    /// Uses `AVCaptureDevice.RotationCoordinator` so preview and Vision QR orientation stay
+    /// horizon-level across folded/unfolded/landscape postures on iPhone Duo and standard iPhones.
+    private func configureRotationCoordinator(for device: AVCaptureDevice) {
+        guard let previewLayer else { return }
+        previewRotationObservation?.invalidate()
+        captureRotationObservation?.invalidate()
+        let coordinator = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: previewLayer)
+        self.rotationCoordinator = coordinator
+        applyPreviewRotationAngle(coordinator.videoRotationAngleForHorizonLevelPreview)
+        sessionController.updateCaptureRotationAngle(coordinator.videoRotationAngleForHorizonLevelCapture)
+        previewRotationObservation = coordinator.observe(\.videoRotationAngleForHorizonLevelPreview, options: [.new]) { [weak self] _, change in
+            guard let angle = change.newValue else { return }
+            Task { @MainActor [weak self] in
+                self?.applyPreviewRotationAngle(angle)
+            }
+        }
+        captureRotationObservation = coordinator.observe(\.videoRotationAngleForHorizonLevelCapture, options: [.new]) { [weak self] _, change in
+            guard let angle = change.newValue else { return }
+            self?.sessionController.updateCaptureRotationAngle(angle)
+        }
+    }
+
+    private func applyPreviewRotationAngle(_ angle: CGFloat) {
+        guard let connection = previewLayer?.connection else { return }
+        if connection.isVideoRotationAngleSupported(angle) {
+            connection.videoRotationAngle = angle
+        }
     }
 
     private func updatePreviewRotation() {
-        guard let connection = previewLayer?.connection else { return }
+        if let coordinator = rotationCoordinator {
+            applyPreviewRotationAngle(coordinator.videoRotationAngleForHorizonLevelPreview)
+            sessionController.updateCaptureRotationAngle(coordinator.videoRotationAngleForHorizonLevelCapture)
+            return
+        }
         let angle: CGFloat
         switch view.window?.windowScene?.interfaceOrientation {
         case .landscapeLeft:
@@ -1107,9 +1181,8 @@ private final class QRCameraScannerViewController: UIViewController {
         default:
             angle = 90
         }
-        if connection.isVideoRotationAngleSupported(angle) {
-            connection.videoRotationAngle = angle
-        }
+        applyPreviewRotationAngle(angle)
+        sessionController.updateCaptureRotationAngle(angle)
     }
 
     @objc private func handleTapToFocus(_ recognizer: UITapGestureRecognizer) {

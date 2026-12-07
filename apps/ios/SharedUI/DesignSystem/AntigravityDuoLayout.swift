@@ -288,3 +288,84 @@ public struct AntigravityDuoNavigationBarVisibilityModifier: ViewModifier {
         }
     }
 }
+
+/// Half-folded `.overlay` layout container for iPhone Duo (iOS 27+).
+///
+/// When compiled with the iOS 27 SDK (`ANTIGRAVITY_IOS27_SDK`) on iOS 27+, wraps `primary`
+/// (e.g. scrolling chat transcript) and `overlay` (e.g. bottom-docked approval card or composer)
+/// inside SwiftUI's `ArrangementView` so the hinge never splits interactive controls.
+/// On iOS 18–26 and flat screens, renders a zero-overhead `VStack(spacing: 0)`.
+public struct AntigravityDuoFoldedOverlayContainer<Primary: View, Overlay: View>: View {
+    private let primary: () -> Primary
+    private let overlay: () -> Overlay
+
+    public init(
+        @ViewBuilder primary: @escaping () -> Primary,
+        @ViewBuilder overlay: @escaping () -> Overlay
+    ) {
+        self.primary = primary
+        self.overlay = overlay
+    }
+
+    public var body: some View {
+        #if ANTIGRAVITY_IOS27_SDK && os(iOS)
+        if #available(iOS 27.0, *) {
+            ArrangementView {
+                primary()
+            } overlay: {
+                overlay()
+            }
+        } else {
+            VStack(spacing: 0) {
+                primary()
+                overlay()
+            }
+        }
+        #else
+        VStack(spacing: 0) {
+            primary()
+            overlay()
+        }
+        #endif
+    }
+}
+
+/// Half-folded `.split` layout container for iPhone Duo (iOS 27+).
+///
+/// Places `primary` (read-only context, prompt, or code diff) on the upper side of the folding
+/// hinge and `secondary` (interactive response / comment controls) on the lower side when the
+/// device is partially folded. Falls back to `VStack(spacing: 0)` on iOS 18–26 and flat screens.
+public struct AntigravityDuoFoldedSplitContainer<Primary: View, Secondary: View>: View {
+    private let primary: () -> Primary
+    private let secondary: () -> Secondary
+
+    public init(
+        @ViewBuilder primary: @escaping () -> Primary,
+        @ViewBuilder secondary: @escaping () -> Secondary
+    ) {
+        self.primary = primary
+        self.secondary = secondary
+    }
+
+    public var body: some View {
+        #if ANTIGRAVITY_IOS27_SDK && os(iOS)
+        if #available(iOS 27.0, *) {
+            ArrangementView {
+                primary()
+            } secondary: {
+                secondary()
+            }
+        } else {
+            VStack(spacing: 0) {
+                primary()
+                secondary()
+            }
+        }
+        #else
+        VStack(spacing: 0) {
+            primary()
+            secondary()
+        }
+        #endif
+    }
+}
