@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       version_name:
-        description: "Semantic version name (e.g. 2.33.0); leave blank to use Gradle default"
+        description: "Semantic version name (e.g. 0.0.1); leave blank to use root VERSION"
         required: false
         default: ""
       version_code:
@@ -17,7 +17,7 @@ on:
         type: boolean
         default: false
       release_tag:
-        description: "GitHub Release tag when publish_github_release=true (e.g. android-v2.33.0)"
+        description: "GitHub Release tag when publish_github_release=true (e.g. v0.0.1 or android-v0.0.1)"
         required: false
         default: ""
   push:
@@ -142,8 +142,11 @@ jobs:
           if [ -z "${VERSION_NAME}" ] && [[ "${GITHUB_REF_NAME}" =~ ^(android-)?v([0-9]+\.[0-9]+\.[0-9]+.*)$ ]]; then
             VERSION_NAME="${BASH_REMATCH[2]}"
           fi
+          if [ -z "${VERSION_NAME}" ] && [ -f VERSION ]; then
+            VERSION_NAME="$(tr -d '[:space:]' < VERSION)"
+          fi
           if [ -z "${VERSION_NAME}" ]; then
-            VERSION_NAME="2.33.0"
+            VERSION_NAME="0.0.1"
           fi
           VERSION_CODE="${INPUT_VERSION_CODE}"
           if [ -z "${VERSION_CODE}" ]; then

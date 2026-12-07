@@ -82,6 +82,7 @@ jobs:
           set -euo pipefail
           python3 -m py_compile \
             scripts/verify.py \
+            scripts/release_version.py \
             scripts/sync-antigravity-docs.py \
             scripts/run-doc-sync-agent.py \
             scripts/prepare-cr-context.py \
@@ -101,6 +102,8 @@ jobs:
             verification/esdd_inspector.py \
             verification/esdd-verify.py
           python3 scripts/verify.py --self-test
+          python3 scripts/release_version.py --self-test
+          python3 scripts/release_version.py --check
           python3 scripts/sync-antigravity-docs.py --self-test
           if [ "${RUN_COMPAT_GUARDRAILS}" = "true" ] || [ "${IS_RELEASE}" = "true" ]; then
             python3 verification/verify_compat_guardrails.py

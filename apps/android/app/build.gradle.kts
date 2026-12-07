@@ -40,10 +40,18 @@ val resolvedVersionCode = (
         ?: System.getenv("POCKETAGY_VERSION_CODE")
     )?.toIntOrNull() ?: 1
 
+val repoVersionFile = rootProject.file("VERSION")
+val repoDefaultVersionName = repoVersionFile
+    .takeIf { it.isFile }
+    ?.readText()
+    ?.trim()
+    ?.takeIf { it.isNotBlank() }
+    ?: "0.0.1"
+
 val resolvedVersionName = (
     providers.gradleProperty("POCKETAGY_VERSION_NAME").orNull
         ?: System.getenv("POCKETAGY_VERSION_NAME")
-    )?.takeIf { it.isNotBlank() } ?: "2.33.0"
+    )?.takeIf { it.isNotBlank() } ?: repoDefaultVersionName
 
 android {
     namespace = "dev.antigravity.android"
