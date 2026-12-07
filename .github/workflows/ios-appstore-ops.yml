@@ -1,0 +1,150 @@
+name: iOS App Store Operations (Status / Submit / Release / Phased Rollout)
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: "Action to execute on App Store Connect"
+        required: true
+        default: "status"
+        type: choice
+        options:
+          - status
+          - submit
+          - release
+          - phased-pause
+          - phased-resume
+          - phased-complete
+      version_name:
+        description: "Target iOS version (e.g. 0.1.0; blank = root VERSION for submit, or auto-detect for release/phased)"
+        required: false
+        default: ""
+      build_number:
+        description: "Optional specific TestFlight build number for submit (blank = latest VALID build)"
+        required: false
+        default: ""
+      release_type:
+        description: "Release strategy for submit (MANUAL recommended)"
+        required: false
+        default: "MANUAL"
+        type: choice
+        options:
+          - MANUAL
+          - AFTER_APPROVAL
+      phased_release:
+        description: "Enable 7-day Phased Release (1%->100%, supported on app updates only)"
+        required: false
+        type: boolean
+        default: false
+      whats_new:
+        description: "Optional What's New text for submit"
+        required: false
+        default: ""
+      bundle_id:
+        description: "iOS primary Bundle ID"
+        required: false
+        default: "com.thousandtimes.pocketagy"
+      dry_run:
+        description: "Preview action without mutating App Store Connect"
+        required: false
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: ios-appstore-ops-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  appstore-ops:
+    name: App Store Connect Operation (${{ inputs.operation }})
+    runs-on: ubuntu-latest
+    environment: ios-production
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Decode ASC API Key (.p8) to runner temp
+        env:
+          ASC_API_KEY_P8_BASE64: ${{ secrets.ASC_API_KEY_P8_BASE64 }}
+          ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+          ASC_API_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          for var_name in ASC_API_KEY_P8_BASE64 ASC_API_KEY_ID ASC_API_ISSUER_ID; do
+            if [ -z "${!var_name:-}" ]; then
+              echo "::error::Missing required ios-production environment secret: ${var_name}"
+              exit 1
+            fi
+          done
+          KEY_PATH="${RUNNER_TEMP}/AuthKey_${ASC_API_KEY_ID}.p8"
+          printf '%s' "${ASC_API_KEY_P8_BASE64}" | base64 --decode > "${KEY_PATH}"
+          chmod 600 "${KEY_PATH}"
+          echo "ASC_KEY_PATH=${KEY_PATH}" >> "$GITHUB_ENV"
+
+      - name: Execute App Store Connect Operation
+        env:
+          ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+          ASC_API_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
+          OP: ${{ inputs.operation }}
+          BUNDLE_ID: ${{ inputs.bundle_id }}
+          VERSION_NAME: ${{ inputs.version_name }}
+          BUILD_NUM: ${{ inputs.build_number }}
+          RELEASE_TYPE: ${{ inputs.release_type }}
+          PHASED_RELEASE: ${{ inputs.phased_release }}
+          WHATS_NEW: ${{ inputs.whats_new }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          python3 scripts/asc_release.py --self-test
+
+          COMMON_ARGS=(
+            --bundle-id "${BUNDLE_ID}"
+            --key-path "${ASC_KEY_PATH}"
+            --key-id "${ASC_API_KEY_ID}"
+            --issuer-id "${ASC_API_ISSUER_ID}"
+            --github-step-summary "${GITHUB_STEP_SUMMARY}"
+          )
+          DRY_ARGS=()
+          if [ "${DRY_RUN}" = "true" ]; then
+            DRY_ARGS+=(--dry-run)
+          fi
+
+          case "${OP}" in
+            status)
+              python3 scripts/asc_release.py "${COMMON_ARGS[@]}" status
+              ;;
+            submit)
+              SUBMIT_ARGS=(--release-type "${RELEASE_TYPE}")
+              [ -n "${VERSION_NAME}" ] && SUBMIT_ARGS+=(--version "${VERSION_NAME}")
+              [ -n "${BUILD_NUM}" ] && SUBMIT_ARGS+=(--build-number "${BUILD_NUM}")
+              [ -n "${WHATS_NEW}" ] && SUBMIT_ARGS+=(--whats-new "${WHATS_NEW}")
+              [ "${PHASED_RELEASE}" = "true" ] && SUBMIT_ARGS+=(--phased-release)
+              python3 scripts/asc_release.py "${COMMON_ARGS[@]}" submit "${SUBMIT_ARGS[@]}" "${DRY_ARGS[@]}"
+              ;;
+            release)
+              REL_ARGS=()
+              [ -n "${VERSION_NAME}" ] && REL_ARGS+=(--version "${VERSION_NAME}")
+              python3 scripts/asc_release.py "${COMMON_ARGS[@]}" release "${REL_ARGS[@]}" "${DRY_ARGS[@]}"
+              ;;
+            phased-pause|phased-resume|phased-complete)
+              ACTION="${OP#phased-}"
+              PH_ARGS=()
+              [ -n "${VERSION_NAME}" ] && PH_ARGS+=(--version "${VERSION_NAME}")
+              python3 scripts/asc_release.py "${COMMON_ARGS[@]}" phased "${ACTION}" "${PH_ARGS[@]}" "${DRY_ARGS[@]}"
+              ;;
+            *)
+              echo "::error::Unsupported operation: ${OP}"
+              exit 1
+              ;;
+          esac
+
+      - name: Clean up ASC API Key
+        if: always()
+        run: rm -f "${ASC_KEY_PATH:-}"
