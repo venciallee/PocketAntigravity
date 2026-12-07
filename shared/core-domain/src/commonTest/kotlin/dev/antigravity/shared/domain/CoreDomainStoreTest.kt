@@ -10154,7 +10154,7 @@ class CoreDomainStoreTest {
                     name = "sample-svc",
                     pathDisplay = "~/code/sample-svc",
                     workspaceUri = "file:///Users/dev/code/sample-svc",
-                    runtime = ProjectRuntimeTarget.MACBOOK_PRO,
+                    runtime = ProjectRuntimeTarget.MAC_BOOK_PRO,
                     hostName = "MacBook-Offline",
                     originInstanceUuid = offlineMac.instanceId,
                 )
