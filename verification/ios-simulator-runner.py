@@ -702,7 +702,8 @@ def main() -> None:
     )
 
     t_build = time.monotonic()
-    needs_test_bundle = len(cfg["xcuitests"]) > 0 or bool(cfg["allScreensSelected"])
+    has_xcuitests = len(cfg["xcuitests"]) > 0
+    needs_test_bundle = has_xcuitests or bool(cfg["allScreensSelected"])
     xcode_action = "build-for-testing" if needs_test_bundle else "build"
     print(
         f"=== [3a/5] Running `xcodebuild {xcode_action}` for {sim_name} (overlapping with Simulator boot) ===",
