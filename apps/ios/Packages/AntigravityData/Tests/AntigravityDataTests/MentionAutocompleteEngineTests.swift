@@ -372,6 +372,10 @@ final class MentionAutocompleteEngineTests: XCTestCase {
         let box = CounterBox()
         MentionMockURLProtocol.storage.setHandler { req in
             let url = req.url ?? URL(string: "http://127.0.0.1:8787/")!
+            if url.path.hasSuffix("/SearchFiles") {
+                let resp = HTTPURLResponse(url: url, statusCode: 404, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
+                return (resp, Data("{\"code\":\"unimplemented\",\"message\":\"SearchFiles not implemented\"}".utf8))
+            }
             if url.path.hasSuffix("/SearchWorkspaceFiles") {
                 if box.nextMode() {
                     let resp = HTTPURLResponse(url: url, statusCode: 404, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!

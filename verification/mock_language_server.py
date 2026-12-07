@@ -626,7 +626,7 @@ class LiveMockServer:
                             with outer_state.lock:
                                 outer_state.messages.append(inner_req)
                             payload_obj = {"ok": True, "turnId": len(outer_state.messages), "echoed": inner_req}
-                        elif inner_method == "SearchWorkspaceFiles":
+                        elif inner_method in ("SearchFiles", "SearchWorkspaceFiles"):
                             q = str(inner_req.get("query") or "").strip().lower()
                             ws_uri = str(inner_req.get("workspaceUri") or "file:///Users/dev/code/ledger-svc").strip()
                             if ws_uri.startswith("cloud://"):
@@ -643,7 +643,7 @@ class LiveMockServer:
                                     "recentFiles": [f for f in filtered if f["isRecent"]],
                                     "files": [f for f in filtered if not f["isRecent"]],
                                 }
-                        elif inner_method == "SearchAllConversations":
+                        elif inner_method in ("SearchConversations", "SearchAllConversations"):
                             q = (inner_req.get("query") or "").lower()
                             payload_obj = {
                                 "trajectories": [
@@ -1302,7 +1302,7 @@ class LiveMockServer:
                     self._send_json(200, {"ok": True, "method": method})
                     return
 
-                if method == "SearchWorkspaceFiles":
+                if method in ("SearchFiles", "SearchWorkspaceFiles"):
                     outer_state.record(method, req)
                     q = str(req.get("query") or "").strip().lower()
                     ws_uri = str(req.get("workspaceUri") or "file:///Users/dev/code/ledger-svc").strip()
@@ -1325,7 +1325,7 @@ class LiveMockServer:
                     )
                     return
 
-                if method == "SearchAllConversations":
+                if method in ("SearchConversations", "SearchAllConversations"):
                     outer_state.record(method, req)
                     q = (req.get("query") or "").lower()
                     matches = [

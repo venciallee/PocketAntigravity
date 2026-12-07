@@ -1044,6 +1044,13 @@ class CoreProtocolParityTest {
         var searchHitCount = 0
         var returnUnimplemented = false
         val mockEngine = MockEngine { request ->
+            if (request.url.encodedPath.endsWith("/SearchFiles")) {
+                return@MockEngine respond(
+                    content = """{"code":"unimplemented","message":"Method SearchFiles is not implemented"}""",
+                    status = HttpStatusCode.NotFound,
+                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                )
+            }
             if (request.url.encodedPath.endsWith("/SearchWorkspaceFiles")) {
                 searchHitCount += 1
                 if (returnUnimplemented) {

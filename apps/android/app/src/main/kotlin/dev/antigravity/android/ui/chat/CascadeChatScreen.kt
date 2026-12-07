@@ -431,7 +431,7 @@ fun CascadeChatScreen(
     onOpenOverview: () -> Unit,
     onOpenSideQuestion: () -> Unit,
     onOpenSwarmBoard: () -> Unit,
-    onOpenVoiceMode: () -> Unit,
+    onOpenVoiceMode: () -> Unit = {},
     onOpenCustomizations: () -> Unit = {},
     onOpenConversation: (String) -> Unit = {},
     mentionTriggerNonce: Int = 0,

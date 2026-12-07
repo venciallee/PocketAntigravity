@@ -22,7 +22,7 @@ public struct SideQuestionSheetView: View {
             VStack(spacing: 0) {
                 HStack(spacing: 8) {
                     Image(systemName: isLiveDesktopUnsupported ? "info.circle.fill" : "questionmark.bubble.fill")
-                        .foregroundStyle(isLiveDesktopUnsupported ? AntigravityTheme.statusWarning : AntigravityTheme.accentPeriwinkle)
+                        .foregroundStyle(isLiveDesktopUnsupported ? AntigravityTheme.statusWaiting : AntigravityTheme.accentPeriwinkle)
                     Text(
                         isLiveDesktopUnsupported
                             ? lang.t("/btw side questions are not supported by Antigravity Desktop yet.", "Antigravity 桌面端暂不支持 /btw 旁路提问。")
