@@ -1239,7 +1239,7 @@ public final class AntigravitySessionStore {
         return merged
     }
 
-    internal var isSummaryStreamHealthy: Bool {
+    public var isSummaryStreamHealthy: Bool {
         if let engine = kmpEngine {
             return kmpSummaryStreamTask != nil && engine.isSummaryStreamHealthy
         }
