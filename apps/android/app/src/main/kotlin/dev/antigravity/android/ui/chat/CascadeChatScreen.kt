@@ -1717,23 +1717,6 @@ fun CascadeChatScreen(
                                 )
                             },
                             onRefresh = { onRetryLoadSteps() },
-                            onStopTurn = {
-                                keyboardController?.hide()
-                                focusManager.clearFocus()
-                                voiceController.stopRecording()
-                                scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                                    try {
-                                        coordinator.cancelActiveTurn(
-                                            cascadeId = activeCascadeId,
-                                            instanceUuidOverride = activeSummary?.originInstanceUuid,
-                                        )
-                                    } catch (e: kotlinx.coroutines.CancellationException) {
-                                        throw e
-                                    } catch (_: Throwable) {
-                                        // Best-effort cancel; local state already transitioned to cancelled.
-                                    }
-                                }
-                            },
                             onExpandCommandDetail = { preview ->
                                 keyboardController?.hide()
                                 focusManager.clearFocus()
@@ -6317,7 +6300,6 @@ private fun GenericFallbackInteractionCard(
     onResolve: (InteractionDecision) -> Unit,
     onRejectWithFeedback: (String) -> Unit = { onResolve(InteractionDecision.Reject) },
     onRefresh: () -> Unit = {},
-    onStopTurn: (() -> Unit)? = null,
     onExpandCommandDetail: ((ApprovalCommandDetailPreview) -> Unit)? = null,
 ) {
     val colors = LocalAntigravityColors.current
@@ -6958,41 +6940,6 @@ private fun GenericFallbackInteractionCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (onStopTurn != null) {
-                    val stopInteraction = remember { MutableInteractionSource() }
-                    Surface(
-                        onClick = onStopTurn,
-                        interactionSource = stopInteraction,
-                        shape = RoundedCornerShape(100.dp),
-                        color = colors.surfaceSubtleBox,
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = 38.dp)
-                            .antigravityTactilePress(stopInteraction)
-                            .testTag("btn-approval-stop-${step.stepIndex}"),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(8.5.dp)
-                                    .clip(RoundedCornerShape(2.dp))
-                                    .background(colors.composerStopIcon),
-                            )
-                            Text(
-                                text = tr("Stop", "停止"),
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Medium,
-                                ),
-                                color = colors.inkSecondary,
-                            )
-                        }
-                    }
-                }
-
                 Spacer(modifier = Modifier.weight(1f))
 
                 TextButton(
@@ -7006,7 +6953,7 @@ private fun GenericFallbackInteractionCard(
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                 ) {
                     Text(
-                        text = tr("Deny", "拒绝"),
+                        text = tr("Skip", "跳过"),
                         style = MaterialTheme.typography.labelLarge.copy(
                             fontSize = 13.5.sp,
                             fontWeight = FontWeight.Medium,

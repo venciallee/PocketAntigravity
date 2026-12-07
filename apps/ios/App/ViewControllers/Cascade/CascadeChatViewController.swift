@@ -1558,11 +1558,7 @@ public struct CascadeChatViewController: View {
                             StepInlineApprovalCardView(
                                 store: store,
                                 step: takeover.step,
-                                requested: takeover.req,
-                                onStopTurn: {
-                                    isTurnStopped = true
-                                    store.stopActiveCascadeStreaming()
-                                }
+                                requested: takeover.req
                             )
                             .padding(.horizontal, 12)
                             .padding(.top, 6)
