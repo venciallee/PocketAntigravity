@@ -1974,10 +1974,13 @@ public struct CascadeEvidenceGroupCardView: View {
     public var body: some View {
         let visibleSteps = steps.filter(\.hasVisibleEvidenceRowContent)
         let isExpanded = store.expandedEvidenceGroupIds.contains(groupId) && !visibleSteps.isEmpty
-        var resolvedMeta = metadata
-        if resolvedMeta.cachedWorkedDurationSeconds == nil {
-            resolvedMeta.cachedWorkedDurationSeconds = steps.resolveWorkedDurationSeconds(metadata: metadata)
-        }
+        let resolvedMeta: CascadeEvidenceGroupMetadata = {
+            var m = metadata
+            if m.cachedWorkedDurationSeconds == nil {
+                m.cachedWorkedDurationSeconds = steps.resolveWorkedDurationSeconds(metadata: metadata)
+            }
+            return m
+        }()
         let hasActiveStep = metadata.hasActiveWork
             || steps.contains(where: { $0.status == .inProgress || $0.status == .pending })
 
