@@ -9,7 +9,6 @@ import dev.antigravity.android.core.platform.AndroidPowerStateProvider
 import dev.antigravity.android.core.platform.AndroidPreferencesStore
 import dev.antigravity.android.core.platform.AndroidProjectionStorage
 import dev.antigravity.android.core.platform.AndroidSecretStore
-import dev.antigravity.android.core.platform.BiometricApprovalController
 import dev.antigravity.android.core.platform.CloudRelayCookieBridge
 import dev.antigravity.android.core.platform.LiveUpdateDismissTracker
 import dev.antigravity.shared.domain.AntigravityCoreCoordinator
@@ -35,7 +34,6 @@ object AppGraph {
 
     val appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default + appExceptionHandler)
     val dismissTracker: LiveUpdateDismissTracker = LiveUpdateDismissTracker()
-    val biometricController: BiometricApprovalController = BiometricApprovalController()
 
     @Volatile
     var isAppInForeground: Boolean = false

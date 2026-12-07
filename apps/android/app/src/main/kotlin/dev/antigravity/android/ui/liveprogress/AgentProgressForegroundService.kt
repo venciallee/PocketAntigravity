@@ -330,21 +330,8 @@ class AgentProgressForegroundService : Service() {
         )
     }
 
-    private fun buildApprovePendingIntent(snapshot: LiveProgressSnapshot): PendingIntent {
-        val intent = Intent(this, BiometricApprovalTrampolineActivity::class.java).apply {
-            action = AndroidLiveUpdateBuilder.ACTION_APPROVE_BIOMETRIC
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
-            putExtra(AndroidLiveUpdateBuilder.EXTRA_CASCADE_ID, snapshot.cascadeId)
-            putExtra(AndroidLiveUpdateBuilder.EXTRA_STEP_INDEX, snapshot.currentStepIndex + 1)
-            putExtra(EXTRA_COMMAND_PREVIEW, snapshot.pendingApprovalCommand ?: snapshot.activeToolAction)
-        }
-        return PendingIntent.getActivity(
-            this,
-            REQUEST_CODE_APPROVE,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-    }
+    private fun buildApprovePendingIntent(snapshot: LiveProgressSnapshot): PendingIntent =
+        buildContentPendingIntent(snapshot)
 
     private fun buildActionBroadcastPendingIntent(
         action: String,
