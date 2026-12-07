@@ -77,6 +77,7 @@ fun AntigravityMaterialSheetContainer(
     enableBackHandler: Boolean = true,
     showDragHandle: Boolean = true,
     containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLow,
+    shadowElevation: Dp = 8.dp,
     backdrop: (@Composable BoxScope.() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -123,7 +124,7 @@ fun AntigravityMaterialSheetContainer(
             shape = BottomSheetDefaults.ExpandedShape,
             color = containerColor,
             tonalElevation = 1.dp,
-            shadowElevation = 8.dp,
+            shadowElevation = shadowElevation,
         ) {
             Column(
                 modifier = Modifier
