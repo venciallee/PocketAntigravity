@@ -326,6 +326,16 @@ fun SlashMenuOverlayScreen(
 ) {
     val colors = LocalAntigravityColors.current
     val lang = LocalAppLanguage.current
+    val settingsState by coordinator.settingsStore.state.collectAsState()
+    val chatState by coordinator.chatState.collectAsState()
+    val syncState by coordinator.syncState.collectAsState()
+    val isRemoteSession = if (showHomeBackdrop) {
+        coordinator.connectionState.collectAsState().value.selectedHostScope is dev.antigravity.shared.model.AgentsHostFilterScope.AntigravityCloud
+    } else {
+        val activeSummary = syncState.summaries.firstOrNull { it.cascadeId == chatState.activeCascadeId }
+        coordinator.isSummaryCloudRuntime(chatState.activeCascadeId, activeSummary)
+    }
+    val liveCommands = if (isRemoteSession || coordinator.isVerificationMode) null else settingsState.liveSlashCommands
 
     // Feature-flag gated preview entry for UE08B visual parity while keeping `/btw` deferred in live mode.
     val actionItems = if (coordinator.isVerificationMode) {
@@ -340,9 +350,10 @@ fun SlashMenuOverlayScreen(
         }
     } else {
         SlashCommandItem.commands(
-            isRemoteAgent = false,
+            isRemoteAgent = isRemoteSession,
             customSkills = coordinator.effectiveCustomSkillsForSlashMenu(),
             isNewConversation = showHomeBackdrop,
+            liveCommands = liveCommands,
         ).filterNot { it.isSkillSection }.map { it.command to localizedSlashSummary(it, lang) }
     }
     val skillItems = if (coordinator.isVerificationMode) {
@@ -352,9 +363,10 @@ fun SlashMenuOverlayScreen(
         )
     } else {
         SlashCommandItem.commands(
-            isRemoteAgent = false,
+            isRemoteAgent = isRemoteSession,
             customSkills = coordinator.effectiveCustomSkillsForSlashMenu(),
             isNewConversation = showHomeBackdrop,
+            liveCommands = liveCommands,
         ).filter { it.isSkillSection }.map { it.command to localizedSlashSummary(it, lang) }
     }
 

@@ -533,6 +533,7 @@ fun SideQuestionSheet(
 
     var draft by remember { mutableStateOf("") }
     val thread = orchState.sideQuestionThread
+    val isLiveDesktopUnsupported = !coordinator.isVerificationMode
 
     Surface(
         modifier = modifier
@@ -694,14 +695,19 @@ fun SideQuestionSheet(
                     Box(modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp)) {
                         if (draft.isEmpty()) {
                             Text(
-                                text = tr("Ask a side question...", "输入旁路问题..."),
+                                text = if (isLiveDesktopUnsupported) {
+                                    tr("/btw side questions are not supported by Antigravity Desktop yet.", "Antigravity 桌面端暂不支持 /btw 旁路提问。")
+                                } else {
+                                    tr("Ask a side question...", "输入旁路问题...")
+                                },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.inkMuted,
                             )
                         }
                         BasicTextField(
                             value = draft,
-                            onValueChange = { draft = it },
+                            onValueChange = { if (!isLiveDesktopUnsupported) draft = it },
+                            enabled = !isLiveDesktopUnsupported,
                             textStyle = MaterialTheme.typography.bodyMedium.copy(
                                 fontSize = 14.sp,
                                 color = colors.inkReading,
@@ -715,6 +721,7 @@ fun SideQuestionSheet(
                 }
                 Surface(
                     onClick = {
+                        if (isLiveDesktopUnsupported) return@Surface
                         val text = draft.trim()
                         if (text.isNotEmpty()) {
                             draft = ""
@@ -728,17 +735,18 @@ fun SideQuestionSheet(
                             }
                         }
                     },
+                    enabled = !isLiveDesktopUnsupported && draft.isNotBlank(),
                     modifier = Modifier
                         .size(44.dp)
                         .testTag("btn-send-side-question"),
                     shape = CircleShape,
-                    color = if (draft.isNotBlank()) colors.accentPeriwinkle else colors.surfaceElevated,
+                    color = if (!isLiveDesktopUnsupported && draft.isNotBlank()) colors.accentPeriwinkle else colors.surfaceElevated,
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = Icons.Rounded.ArrowUpward,
                             contentDescription = tr("Send side question", "发送旁路问题"),
-                            tint = if (draft.isNotBlank()) colors.inkOnPrimaryCta else colors.inkMuted,
+                            tint = if (!isLiveDesktopUnsupported && draft.isNotBlank()) colors.inkOnPrimaryCta else colors.inkMuted,
                             modifier = Modifier.size(20.dp),
                         )
                     }
