@@ -185,6 +185,7 @@ public final class AntigravitySessionStore {
     public var pendingSubagentWaitingStepsByCascadeId: [String: [CascadeStep]] = [:]
     public var expandedThinkingStepIds: Set<String> = []
     public var expandedEvidenceGroupIds: Set<String> = []
+    public var expandedStepPlanGroupIds: Set<String> = []
     public var expandedTerminalStepIds: Set<String> = []
     public var isAutoScrollPinnedToBottom: Bool = true
     public var userScrollToBottomNonce: Int = 0

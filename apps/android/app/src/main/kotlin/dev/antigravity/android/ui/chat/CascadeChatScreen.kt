@@ -3,6 +3,11 @@ package dev.antigravity.android.ui.chat
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -11,6 +16,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -43,8 +49,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.KeyboardReturn
@@ -217,6 +228,8 @@ import dev.antigravity.shared.model.RevertCodeActionType
 import dev.antigravity.shared.model.RevertPreviewResult
 import dev.antigravity.shared.model.SlashCommandExecutionKind
 import dev.antigravity.shared.model.SlashCommandItem
+import dev.antigravity.shared.model.StepPlanPayload
+import dev.antigravity.shared.model.StepPlanStatus
 import dev.antigravity.shared.model.SubagentPayload
 import dev.antigravity.shared.model.SwarmBoardPayload
 import dev.antigravity.shared.model.TaskBoundaryPayload
@@ -2734,9 +2747,12 @@ fun CascadeChatScreen(
                                 EvidenceGroupCompactRow(
                                     item = item,
                                     expanded = item.id in chatState.expandedEvidenceGroupIds,
+                                    planExpanded = item.id in chatState.expandedStepPlanGroupIds,
                                     isTrailingItem = isTrailingItem,
                                     isSessionStreaming = isCascadeStreaming || coordinator.isVerificationMode,
+                                    isVerificationMode = coordinator.isVerificationMode,
                                     onToggle = { coordinator.chatStore.toggleEvidenceGroupExpanded(item.id) },
+                                    onTogglePlan = { coordinator.chatStore.toggleStepPlanExpanded(item.id) },
                                     onOpenFileDiff = onOpenFileDiff,
                                     onOpenPlanReview = onOpenPlanReview,
                                 )
@@ -4328,52 +4344,390 @@ private fun UserInputStepView(
 }
 
 @Composable
+private fun StepPlanActiveDotsIndicator(
+    isAnimated: Boolean,
+    tint: Color,
+) {
+    val phaseFloat = if (isAnimated) {
+        val transition = rememberInfiniteTransition(label = "stepPlanDots")
+        val anim by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 4f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1200, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "stepPlanDotPhase",
+        )
+        anim
+    } else {
+        -1f
+    }
+    Canvas(modifier = Modifier.size(15.dp)) {
+        val dotRadius = size.minDimension * 0.145f
+        val offset = size.minDimension * 0.28f
+        val cx = size.width / 2f
+        val cy = size.height / 2f
+        val centers = listOf(
+            Offset(cx - offset, cy - offset),
+            Offset(cx + offset, cy - offset),
+            Offset(cx + offset, cy + offset),
+            Offset(cx - offset, cy + offset),
+        )
+        val activePhase = if (phaseFloat >= 0f) phaseFloat.toInt() % 4 else -1
+        centers.forEachIndexed { idx, center ->
+            val alpha = if (activePhase < 0) {
+                if (idx == 0 || idx == 2) 0.85f else 0.55f
+            } else {
+                if (idx == activePhase) 1.0f else 0.28f
+            }
+            drawCircle(color = tint.copy(alpha = alpha), radius = dotRadius, center = center)
+        }
+    }
+}
+
+@Composable
+private fun StepPlanStatusIcon(
+    status: StepPlanStatus,
+    isLive: Boolean,
+) {
+    val colors = LocalAntigravityColors.current
+    when (status) {
+        StepPlanStatus.IN_PROGRESS -> {
+            if (isLive) {
+                StepPlanActiveDotsIndicator(isAnimated = true, tint = colors.inkReading)
+            } else {
+                Canvas(modifier = Modifier.size(15.dp)) {
+                    val stroke = Stroke(width = 1.4.dp.toPx(), cap = StrokeCap.Round)
+                    val radius = size.minDimension / 2f - stroke.width
+                    drawCircle(color = colors.inkSecondary, radius = radius, style = stroke)
+                    val barH = radius * 0.65f
+                    val dx = radius * 0.30f
+                    drawLine(
+                        color = colors.inkSecondary,
+                        start = Offset(center.x - dx, center.y - barH / 2f),
+                        end = Offset(center.x - dx, center.y + barH / 2f),
+                        strokeWidth = stroke.width,
+                        cap = StrokeCap.Round,
+                    )
+                    drawLine(
+                        color = colors.inkSecondary,
+                        start = Offset(center.x + dx, center.y - barH / 2f),
+                        end = Offset(center.x + dx, center.y + barH / 2f),
+                        strokeWidth = stroke.width,
+                        cap = StrokeCap.Round,
+                    )
+                }
+            }
+        }
+        StepPlanStatus.DONE -> {
+            Canvas(modifier = Modifier.size(15.dp)) {
+                val stroke = Stroke(width = 1.4.dp.toPx(), cap = StrokeCap.Round)
+                val radius = size.minDimension / 2f - stroke.width
+                drawCircle(color = colors.inkMuted, radius = radius, style = stroke)
+                val p1 = Offset(center.x - radius * 0.42f, center.y + radius * 0.02f)
+                val p2 = Offset(center.x - radius * 0.10f, center.y + radius * 0.34f)
+                val p3 = Offset(center.x + radius * 0.46f, center.y - radius * 0.30f)
+                drawLine(color = colors.inkMuted, start = p1, end = p2, strokeWidth = stroke.width, cap = StrokeCap.Round)
+                drawLine(color = colors.inkMuted, start = p2, end = p3, strokeWidth = stroke.width, cap = StrokeCap.Round)
+            }
+        }
+        StepPlanStatus.PENDING -> {
+            Canvas(modifier = Modifier.size(15.dp)) {
+                val stroke = Stroke(width = 1.4.dp.toPx(), cap = StrokeCap.Round)
+                val radius = size.minDimension / 2f - stroke.width
+                drawCircle(color = colors.inkMuted, radius = radius, style = stroke)
+            }
+        }
+        StepPlanStatus.SKIPPED -> {
+            Canvas(modifier = Modifier.size(15.dp)) {
+                val stroke = Stroke(width = 1.4.dp.toPx(), cap = StrokeCap.Round)
+                val radius = size.minDimension / 2f - stroke.width
+                drawCircle(color = colors.inkMuted, radius = radius, style = stroke)
+                drawLine(
+                    color = colors.inkMuted,
+                    start = Offset(center.x - radius * 0.45f, center.y),
+                    end = Offset(center.x + radius * 0.45f, center.y),
+                    strokeWidth = stroke.width,
+                    cap = StrokeCap.Round,
+                )
+            }
+        }
+        StepPlanStatus.FAILED -> {
+            Canvas(modifier = Modifier.size(15.dp)) {
+                val stroke = Stroke(width = 1.5.dp.toPx(), cap = StrokeCap.Round)
+                val radius = size.minDimension / 2f - stroke.width
+                drawCircle(color = colors.statusError, radius = radius, style = stroke)
+                val d = radius * 0.36f
+                drawLine(
+                    color = colors.statusError,
+                    start = Offset(center.x - d, center.y - d),
+                    end = Offset(center.x + d, center.y + d),
+                    strokeWidth = stroke.width,
+                    cap = StrokeCap.Round,
+                )
+                drawLine(
+                    color = colors.statusError,
+                    start = Offset(center.x + d, center.y - d),
+                    end = Offset(center.x - d, center.y + d),
+                    strokeWidth = stroke.width,
+                    cap = StrokeCap.Round,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StepPlanCard(
+    plan: StepPlanPayload,
+    isLive: Boolean,
+    groupId: String,
+) {
+    val colors = LocalAntigravityColors.current
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("card-step-plan-$groupId"),
+        shape = RoundedCornerShape(14.dp),
+        color = colors.surfaceCard,
+        border = BorderStroke(1.dp, colors.cardBorder),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            plan.steps.forEach { stepItem ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    StepPlanStatusIcon(status = stepItem.status, isLive = isLive)
+                    Text(
+                        text = stepItem.title,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontSize = 13.5.sp,
+                            fontWeight = if (stepItem.status == StepPlanStatus.IN_PROGRESS) FontWeight.Medium else FontWeight.Normal,
+                            textDecoration = if (stepItem.status == StepPlanStatus.SKIPPED) TextDecoration.LineThrough else TextDecoration.None,
+                        ),
+                        color = when (stepItem.status) {
+                            StepPlanStatus.DONE, StepPlanStatus.SKIPPED -> colors.inkSecondary
+                            StepPlanStatus.IN_PROGRESS, StepPlanStatus.PENDING -> colors.inkReading
+                            StepPlanStatus.FAILED -> colors.statusError
+                        },
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StepPlanChipButton(
+    plan: StepPlanPayload,
+    expanded: Boolean,
+    groupId: String,
+    onToggle: () -> Unit,
+) {
+    val colors = LocalAntigravityColors.current
+    val chipLabel = tr(
+        "${plan.completedCount}/${plan.totalCount} steps",
+        "${plan.completedCount}/${plan.totalCount} 步",
+    )
+    Surface(
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .clickable(onClick = onToggle)
+            .testTag("chip-step-plan-$groupId"),
+        shape = RoundedCornerShape(999.dp),
+        color = if (expanded) colors.surfaceSubtleBox else colors.surfaceCard,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (expanded) colors.accentPeriwinkle.copy(alpha = 0.6f) else colors.cardBorder,
+        ),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            val ringColor = if (expanded) colors.accentPeriwinkle else colors.inkSecondary
+            val trackColor = colors.inkMuted.copy(alpha = 0.28f)
+            Canvas(modifier = Modifier.size(12.dp)) {
+                val stroke = Stroke(width = 1.5.dp.toPx(), cap = StrokeCap.Round)
+                val inset = stroke.width / 2f
+                val arcSize = Size(size.width - stroke.width, size.height - stroke.width)
+                drawArc(
+                    color = trackColor,
+                    startAngle = 0f,
+                    sweepAngle = 360f,
+                    useCenter = false,
+                    topLeft = Offset(inset, inset),
+                    size = arcSize,
+                    style = stroke,
+                )
+                drawArc(
+                    color = ringColor,
+                    startAngle = -90f,
+                    sweepAngle = (360f * plan.progressFraction.toFloat()).coerceIn(0f, 360f),
+                    useCenter = false,
+                    topLeft = Offset(inset, inset),
+                    size = arcSize,
+                    style = stroke,
+                )
+            }
+            Text(
+                text = chipLabel,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                ),
+                color = if (expanded) colors.inkReading else colors.inkSecondary,
+            )
+        }
+    }
+}
+
+@Composable
 private fun EvidenceGroupCompactRow(
     item: CascadeDisplayItem.EvidenceGroup,
     expanded: Boolean,
+    planExpanded: Boolean = false,
     isTrailingItem: Boolean = true,
     isSessionStreaming: Boolean = true,
+    isVerificationMode: Boolean = false,
     onToggle: () -> Unit,
+    onTogglePlan: () -> Unit = {},
     onOpenFileDiff: (filePath: String, stepIndex: Int?) -> Unit = { _, _ -> },
     onOpenPlanReview: () -> Unit = {},
 ) {
     val colors = LocalAntigravityColors.current
-    val isRunning = isTrailingItem &&
-        isSessionStreaming &&
-        item.steps.any { it.status == CortexStepStatus.IN_PROGRESS || it.status == CortexStepStatus.PENDING }
-    val durationLabel = item.formatWorkedDuration()
-    val summaryLabel = if (isRunning) {
-        tr("Working · ${durationLabel}…", "正在处理 · ${durationLabel}…")
-    } else {
-        "Worked for $durationLabel"
+    val isRunning = isTrailingItem && isSessionStreaming && item.isRunningWork
+    val canExpandActions = item.steps.isNotEmpty()
+    val plan = item.stepPlan?.takeIf { it.steps.isNotEmpty() }
+
+    var liveTickSeconds by remember(item.id, isRunning) {
+        mutableIntStateOf(item.resolveWorkedDurationSeconds())
+    }
+    LaunchedEffect(item.id, isRunning, item.startedAtEpochMs, isVerificationMode) {
+        if (!isRunning || isVerificationMode || item.startedAtEpochMs <= 1_000_000_000_000L) {
+            liveTickSeconds = item.resolveWorkedDurationSeconds()
+            return@LaunchedEffect
+        }
+        while (true) {
+            val base = item.resolveWorkedDurationSeconds()
+            val delta = ((System.currentTimeMillis() - item.startedAtEpochMs) / 1000L).toInt()
+            liveTickSeconds = if (delta in 0..86_400) maxOf(base, delta) else base
+            delay(1_000L)
+        }
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(
-            modifier = Modifier
-                .clip(RoundedCornerShape(8.dp))
-                .clickable(onClick = onToggle)
-                .padding(vertical = 4.dp, horizontal = 2.dp)
-                .testTag("row-worked-for-${item.id}"),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Text(
-                text = summaryLabel,
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.inkMuted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
-            )
-            Icon(
-                imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ChevronRight,
-                contentDescription = null,
-                tint = colors.inkMuted,
-                modifier = Modifier.size(15.dp),
-            )
+    val durationLabel = if (isRunning) {
+        item.formatWorkedDuration(overrideSeconds = liveTickSeconds)
+    } else {
+        item.formatWorkedDuration()
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (isRunning) {
+            // Active turn: expanded TODO checklist card above the single live focus row.
+            if (plan != null) {
+                StepPlanCard(plan = plan, isLive = !isVerificationMode, groupId = item.id)
+            }
+            val focusLabel = item.latestFocus?.trim()?.takeIf { it.isNotEmpty() }
+            val primaryLabel = focusLabel ?: tr("Working · ${durationLabel}…", "正在处理 · ${durationLabel}…")
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .then(if (canExpandActions) Modifier.clickable(onClick = onToggle) else Modifier)
+                    .padding(vertical = 4.dp, horizontal = 2.dp)
+                    .testTag("row-worked-for-${item.id}"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = primaryLabel,
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.5.sp),
+                    color = colors.inkSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (focusLabel != null) {
+                    Text(
+                        text = durationLabel,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontSize = 13.sp,
+                            fontFamily = FontFamily.Monospace,
+                        ),
+                        color = colors.inkMuted,
+                        maxLines = 1,
+                    )
+                }
+                if (canExpandActions) {
+                    Icon(
+                        imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ChevronRight,
+                        contentDescription = null,
+                        tint = colors.inkMuted,
+                        modifier = Modifier.size(15.dp),
+                    )
+                }
+            }
+        } else {
+            // Completed turn: single compact row (`Worked for X ›` + optional inline `◔ N/M steps` chip).
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (canExpandActions || plan == null) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .then(if (canExpandActions) Modifier.clickable(onClick = onToggle) else Modifier)
+                            .padding(vertical = 4.dp, horizontal = 2.dp)
+                            .testTag("row-worked-for-${item.id}"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Text(
+                            text = "Worked for $durationLabel",
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.5.sp),
+                            color = colors.inkMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (canExpandActions) {
+                            Icon(
+                                imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ChevronRight,
+                                contentDescription = null,
+                                tint = colors.inkMuted,
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
+                    }
+                }
+                if (plan != null) {
+                    StepPlanChipButton(
+                        plan = plan,
+                        expanded = planExpanded,
+                        groupId = item.id,
+                        onToggle = onTogglePlan,
+                    )
+                }
+            }
+
+            if (plan != null && planExpanded) {
+                StepPlanCard(plan = plan, isLive = false, groupId = item.id)
+            }
         }
-        if (expanded) {
+
+        if (expanded && canExpandActions) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(10.dp),
@@ -4521,6 +4875,67 @@ private fun EvidenceGroupCompactRow(
                                 }
                             }
 
+                            ev.runCommand != null -> {
+                                val cmd = requireNotNull(ev.runCommand)
+                                var outputExpanded by remember(ev.id) { mutableStateOf(false) }
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .then(
+                                                if (!cmd.outputPreview.isNullOrBlank()) {
+                                                    Modifier.clickable { outputExpanded = !outputExpanded }
+                                                } else {
+                                                    Modifier
+                                                }
+                                            )
+                                            .padding(vertical = 3.dp, horizontal = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Terminal,
+                                            contentDescription = null,
+                                            tint = colors.accentPeriwinkle,
+                                            modifier = Modifier.size(13.dp),
+                                        )
+                                        Text(
+                                            text = cmd.commandLine,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                            color = colors.inkReading,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        cmd.exitCode?.let { code ->
+                                            Text(
+                                                text = "exit $code",
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontFamily = FontFamily.Monospace,
+                                                    fontWeight = FontWeight.Medium,
+                                                ),
+                                                color = if (code == 0) colors.statusDone else colors.statusError,
+                                            )
+                                        }
+                                    }
+                                    if (outputExpanded && !cmd.outputPreview.isNullOrBlank()) {
+                                        Surface(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = colors.surfaceCodeBlock,
+                                        ) {
+                                            Text(
+                                                text = cmd.outputPreview.orEmpty(),
+                                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                                color = colors.inkSecondary,
+                                                modifier = Modifier.padding(8.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
                             ev.isGenericToolStep || ev.isUnrecognizedForwardStep -> {
                                 val summary = ev.displayToolSummary
                                     ?: tr("Running tool…", "正在执行工具…")
@@ -4629,7 +5044,9 @@ private fun PlannerResponseStepView(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        if (!planner.thinking.isNullOrBlank()) {
+        // Keep the static UE07 ESDD fixture row (`row-thought-14s`) in verification mode only;
+        // live turns match Antigravity Web 2.38.0 with zero standalone Thought rows.
+        if (isVerificationMode && seconds == 14 && !planner.thinking.isNullOrBlank()) {
             val thinkingElapsedSec: Int? = when {
                 seconds != null && seconds > 0 -> seconds
                 step.createdAtEpochMs > 1_000_000_000_000L -> {

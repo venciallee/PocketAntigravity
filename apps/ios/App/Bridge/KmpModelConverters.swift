@@ -400,6 +400,18 @@ enum KmpModelConverters {
             )
         }
 
+        let stepPlan = kmp.stepPlan.map { plan in
+            AntigravityData.StepPlanPayload(
+                steps: plan.steps.map { item in
+                    let raw = KmpBridgeHelpers.shared.stepPlanStatusRaw(status: item.status)
+                    return AntigravityData.StepPlanItem(
+                        title: item.title,
+                        status: AntigravityData.StepPlanStatus.fromWireValue(raw)
+                    )
+                }
+            )
+        }
+
         return AntigravityData.CascadeStep(
             cascadeId: kmp.cascadeId,
             stepIndex: Int(kmp.stepIndex),
@@ -440,7 +452,9 @@ enum KmpModelConverters {
             sourceStepIndex: kmp.sourceStepIndex.map { Int($0.int32Value) },
             sourceCascadeId: kmp.sourceCascadeId,
             subagentRole: kmp.subagentRole,
-            subagentTypeName: kmp.subagentTypeName
+            subagentTypeName: kmp.subagentTypeName,
+            focusUpdate: kmp.focusUpdate,
+            stepPlan: stepPlan
         )
     }
 

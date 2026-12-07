@@ -28,6 +28,9 @@ import dev.antigravity.shared.model.RunCommandInteractionSpec
 import dev.antigravity.shared.model.RunCommandPayload
 import dev.antigravity.shared.model.SearchPayload
 import dev.antigravity.shared.model.StepMediaAttachment
+import dev.antigravity.shared.model.StepPlanItem
+import dev.antigravity.shared.model.StepPlanPayload
+import dev.antigravity.shared.model.StepPlanStatus
 import dev.antigravity.shared.model.SubagentPayload
 import dev.antigravity.shared.model.SwarmBoardPayload
 import dev.antigravity.shared.model.SwarmMemberItem
@@ -980,6 +983,8 @@ public object ProtobufStepCodec {
         var sourceTrajectoryId: String? = null
         var sourceStepIndex: Int? = null
         var sourceCascadeId: String? = null
+        var focusUpdateText: String? = null
+        var stepPlanPayload: StepPlanPayload? = null
 
         while (cursor.offset < data.size) {
             val tag = readVarint(data, cursor) ?: break
@@ -1204,6 +1209,12 @@ public object ProtobufStepCodec {
                                 is DecodedGenericTool.Housekeeping -> {
                                     stepType = CortexStepType.EPHEMERAL_MESSAGE
                                     fallbackSummary = null
+                                    if (focusUpdateText == null && decodedTool.focus != null) {
+                                        focusUpdateText = decodedTool.focus
+                                    }
+                                    if (stepPlanPayload == null && decodedTool.stepPlan != null) {
+                                        stepPlanPayload = decodedTool.stepPlan
+                                    }
                                 }
                                 is DecodedGenericTool.RunCommand -> {
                                     if (runCommandPayload == null) runCommandPayload = decodedTool.payload
@@ -1278,6 +1289,12 @@ public object ProtobufStepCodec {
                                 is DecodedGenericTool.Housekeeping -> {
                                     stepType = CortexStepType.EPHEMERAL_MESSAGE
                                     fallbackSummary = null
+                                    if (focusUpdateText == null && decodedTool.focus != null) {
+                                        focusUpdateText = decodedTool.focus
+                                    }
+                                    if (stepPlanPayload == null && decodedTool.stepPlan != null) {
+                                        stepPlanPayload = decodedTool.stepPlan
+                                    }
                                 }
                                 is DecodedGenericTool.RunCommand -> {
                                     if (runCommandPayload == null) runCommandPayload = decodedTool.payload
@@ -1404,6 +1421,8 @@ public object ProtobufStepCodec {
             sourceTrajectoryId = sourceTrajectoryId,
             sourceStepIndex = sourceStepIndex,
             sourceCascadeId = sourceCascadeId,
+            focusUpdate = focusUpdateText,
+            stepPlan = stepPlanPayload,
         )
     }
 
@@ -2247,7 +2266,10 @@ public object ProtobufStepCodec {
     }
 
     private sealed interface DecodedGenericTool {
-        data object Housekeeping : DecodedGenericTool
+        data class Housekeeping(
+            val focus: String? = null,
+            val stepPlan: StepPlanPayload? = null,
+        ) : DecodedGenericTool
         data class RunCommand(val payload: RunCommandPayload) : DecodedGenericTool
         data class Search(val payload: SearchPayload) : DecodedGenericTool
         data class Generic(val summary: String?) : DecodedGenericTool
@@ -2283,15 +2305,22 @@ public object ProtobufStepCodec {
             (lower.contains("completed at:") || lower.endsWith("ok"))
     }
 
+    private data class ParsedProtoMapEntry(
+        val key: String,
+        val value: String,
+        val rawValueBytes: ByteArray?,
+    )
+
     /**
      * Parses a Protobuf map entry (`map<string, string>` or `map<string, google.protobuf.Value>`):
      * strictly contains field 1 (identifier key) and optional field 2 (string / Value / varint / double).
      */
-    private fun tryParseProtobufMapEntry(bytes: ByteArray): Pair<String, String>? {
+    private fun tryParseProtobufMapEntry(bytes: ByteArray): ParsedProtoMapEntry? {
         if (bytes.size < 3 || bytes.size > 65_536) return null
         val cursor = Cursor()
         var key: String? = null
         var value = ""
+        var rawValBytes: ByteArray? = null
         var sawField2 = false
         while (cursor.offset < bytes.size) {
             val tag = readVarint(bytes, cursor) ?: return null
@@ -2307,6 +2336,7 @@ public object ProtobufStepCodec {
                 fieldNumber == 2 && wireType == 2 -> {
                     sawField2 = true
                     val valBytes = readLengthDelimited(bytes, cursor) ?: return null
+                    rawValBytes = valBytes
                     val direct = decodeValidatedUtf8String(valBytes, allowNewlines = true)?.trim()
                     value = when {
                         direct != null -> direct
@@ -2334,12 +2364,42 @@ public object ProtobufStepCodec {
         }
         val finalKey = key ?: return null
         if (!sawField2) return null
-        return finalKey to value
+        return ParsedProtoMapEntry(finalKey, value, rawValBytes)
+    }
+
+    private fun decodeStepPlanFromProtobufValue(rawValueBytes: ByteArray?): StepPlanPayload? {
+        if (rawValueBytes == null || rawValueBytes.isEmpty()) return null
+        // Support `google.protobuf.Value` -> field 6 (`list_value`) -> repeated field 1 (`Value`)
+        // -> field 5 (`struct_value`) -> repeated map entries (`title`, `status`), or direct repeated struct items.
+        val listBytes = extractMessageField(rawValueBytes, 6) ?: rawValueBytes
+        val items = mutableListOf<StepPlanItem>()
+        val cursor = Cursor()
+        while (cursor.offset < listBytes.size) {
+            val tag = readVarint(listBytes, cursor) ?: break
+            val fieldNumber = (tag shr 3).toInt()
+            val wireType = (tag and 0x07UL).toInt()
+            if (wireType == 2 && (fieldNumber == 1 || fieldNumber == 5)) {
+                val elemBytes = readLengthDelimited(listBytes, cursor) ?: break
+                val structBytes = extractMessageField(elemBytes, 5) ?: elemBytes
+                val itemKv = linkedMapOf<String, String>()
+                val itemStandalone = mutableListOf<String>()
+                collectGenericToolWireData(structBytes, itemKv, linkedMapOf(), itemStandalone, maxDepth = 2)
+                val title = nonEmpty(itemKv["title"]) ?: nonEmpty(itemKv["text"]) ?: nonEmpty(itemKv["label"])
+                if (title != null) {
+                    val status = StepPlanStatus.fromWireValue(itemKv["status"])
+                    items.add(StepPlanItem(title = title, status = status))
+                }
+            } else {
+                skipField(wireType, listBytes, cursor)
+            }
+        }
+        return if (items.isEmpty()) null else StepPlanPayload(steps = items)
     }
 
     private fun collectGenericToolWireData(
         data: ByteArray,
         kvLower: MutableMap<String, String>,
+        rawMapValues: MutableMap<String, ByteArray>,
         standalone: MutableList<String>,
         maxDepth: Int = 4,
     ) {
@@ -2361,9 +2421,12 @@ public object ProtobufStepCodec {
                     if (bytes.isEmpty()) continue
                     val entry = tryParseProtobufMapEntry(bytes)
                     if (entry != null) {
-                        val lk = entry.first.lowercase()
+                        val lk = entry.key.lowercase()
                         if (lk !in kvLower || kvLower[lk].isNullOrEmpty()) {
-                            kvLower[lk] = entry.second
+                            kvLower[lk] = entry.value
+                        }
+                        if (lk == "steps" && entry.rawValueBytes != null && lk !in rawMapValues) {
+                            rawMapValues[lk] = entry.rawValueBytes
                         }
                         continue
                     }
@@ -2373,7 +2436,7 @@ public object ProtobufStepCodec {
                             standalone.add(direct)
                         }
                     } else if (maxDepth > 0) {
-                        collectGenericToolWireData(bytes, kvLower, standalone, maxDepth - 1)
+                        collectGenericToolWireData(bytes, kvLower, rawMapValues, standalone, maxDepth - 1)
                     }
                 }
                 5 -> {
@@ -2391,8 +2454,9 @@ public object ProtobufStepCodec {
         strictForKnownToolKeys: Boolean,
     ): DecodedGenericTool? {
         val kvLower = linkedMapOf<String, String>()
+        val rawMapValues = linkedMapOf<String, ByteArray>()
         val standalone = mutableListOf<String>()
-        collectGenericToolWireData(nested, kvLower, standalone, maxDepth = 4)
+        collectGenericToolWireData(nested, kvLower, rawMapValues, standalone, maxDepth = 4)
         val hasKnownToolKey = kvLower.keys.any { it in KNOWN_GENERIC_TOOL_ARG_KEYS }
         val normalizedStandalone = standalone.map { it.removePrefix("default_api:").trim() }.filter { it.isNotEmpty() }
         val explicitToolName = normalizedStandalone.firstOrNull { token ->
@@ -2416,18 +2480,34 @@ public object ProtobufStepCodec {
             ?: nonEmpty(kvLower["targetfile"])
         val queryVal = nonEmpty(kvLower["query"]) ?: nonEmpty(kvLower["pattern"])
 
-        // 1. UI-control tools (`update_steps`, `update_focus`) — hidden from chat timeline (matches Antigravity Web)
+        // 1. UI-control tools (`update_steps`, `update_focus`) — parsed as structured turn metadata
+        // while keeping `EPHEMERAL_MESSAGE` so raw payloads never render as standalone tool cards.
         val stepsVal = kvLower["steps"]?.trim().orEmpty()
+        val parsedStepPlan = if (cmdLine == null && pathVal == null && queryVal == null && kvLower.containsKey("steps")) {
+            JsonStepAndSummaryDecoder.decodeStepPlanFromJsonString(stepsVal)
+                ?: decodeStepPlanFromProtobufValue(rawMapValues["steps"])
+        } else {
+            null
+        }
+        val parsedFocus = if (cmdLine == null && pathVal == null && queryVal == null) {
+            nonEmpty(kvLower["focus"])
+        } else {
+            null
+        }
         val looksLikeStepsChecklist = kvLower.containsKey("steps") && (
-            (stepsVal.startsWith("[") && (stepsVal.contains("\"status\"") || stepsVal.contains("\"title\""))) ||
+            parsedStepPlan != null ||
+                (stepsVal.startsWith("[") && (stepsVal.contains("\"status\"") || stepsVal.contains("\"title\""))) ||
                 (stepsVal.contains("in_progress") || stepsVal.contains("pending") || stepsVal.contains("done"))
             )
         val isUiControlTool = explicitToolName == "update_steps" ||
             explicitToolName == "update_focus" ||
-            (kvLower.containsKey("focus") && cmdLine == null && pathVal == null && queryVal == null) ||
+            parsedFocus != null ||
             (looksLikeStepsChecklist && cmdLine == null && pathVal == null && queryVal == null)
         if (isUiControlTool) {
-            return DecodedGenericTool.Housekeeping
+            return DecodedGenericTool.Housekeeping(
+                focus = parsedFocus,
+                stepPlan = parsedStepPlan,
+            )
         }
 
         // 2. Terminal command (`run_command`)

@@ -162,6 +162,52 @@ public object TaskChecklistStatusSerializer : ResilientEnumSerializer<TaskCheckl
 )
 
 /**
+ * Status of an individual checklist item emitted by Antigravity `update_steps`.
+ */
+@Serializable(with = StepPlanStatusSerializer::class)
+public enum class StepPlanStatus(public val wireValue: String) {
+    DONE("done"),
+    IN_PROGRESS("in_progress"),
+    PENDING("pending"),
+    SKIPPED("skipped"),
+    FAILED("failed");
+
+    public companion object {
+        public fun fromWireValue(raw: String?): StepPlanStatus =
+            when (raw?.trim()?.lowercase()?.replace('-', '_')) {
+                "done", "completed", "complete" -> DONE
+                "in_progress", "inprogress", "running", "active" -> IN_PROGRESS
+                "skipped", "skip", "cancelled", "canceled" -> SKIPPED
+                "failed", "fail", "error" -> FAILED
+                else -> PENDING
+            }
+    }
+}
+
+public object StepPlanStatusSerializer : ResilientEnumSerializer<StepPlanStatus>(
+    serialName = "dev.antigravity.shared.model.StepPlanStatus",
+    entriesProvider = { StepPlanStatus.entries },
+    fallbackProvider = { StepPlanStatus.PENDING },
+    extraMatcher = { raw -> StepPlanStatus.fromWireValue(raw) },
+)
+
+@Serializable
+public data class StepPlanItem(
+    public val title: String,
+    public val status: StepPlanStatus = StepPlanStatus.PENDING,
+)
+
+@Serializable
+public data class StepPlanPayload(
+    public val steps: List<StepPlanItem> = emptyList(),
+) {
+    public val totalCount: Int get() = steps.size
+    public val completedCount: Int get() = steps.count { it.status == StepPlanStatus.DONE }
+    public val progressFraction: Double
+        get() = if (totalCount <= 0) 0.0 else (completedCount.toDouble() / totalCount.toDouble()).coerceIn(0.0, 1.0)
+}
+
+/**
  * Thumbs up / thumbs down sentiment rating for an assistant response step,
  * matching Antigravity Browser's `FeedbackKind` (`"positive"` / `"negative"`).
  */
@@ -680,6 +726,8 @@ public data class CascadeStep(
     public val sourceCascadeId: String? = null,
     public val subagentRole: String? = null,
     public val subagentTypeName: String? = null,
+    public val focusUpdate: String? = null,
+    public val stepPlan: StepPlanPayload? = null,
 ) {
     public val id: String get() = "$cascadeId-$stepIndex"
 
@@ -1702,16 +1750,14 @@ public sealed interface CascadeDisplayItem {
 
     /**
      * Returns `true` when this display item is the trailing item in the chat timeline and is
-     * already rendering an active inline progress indicator (`Working · Xs…` or `Thinking · Xs…`),
+     * already rendering an active inline progress indicator (`<focus> · Xs` or `Working · Xs…`),
      * so the chat screen can suppress a redundant bottom `Working` footer underneath it.
      */
     public fun isActivelyShowingInlineProgress(
         isTrailingItem: Boolean,
         isSessionStreaming: Boolean,
     ): Boolean = when (this) {
-        is EvidenceGroup -> isTrailingItem && isSessionStreaming && steps.any {
-            it.status == CortexStepStatus.IN_PROGRESS || it.status == CortexStepStatus.PENDING
-        }
+        is EvidenceGroup -> isTrailingItem && isSessionStreaming && isRunningWork
         is Single -> isTrailingItem && isSessionStreaming &&
             (step.type == CortexStepType.PLANNER_RESPONSE || step.type == CortexStepType.NOTIFY_USER) &&
             (step.status == CortexStepStatus.IN_PROGRESS || step.status == CortexStepStatus.PENDING) &&
@@ -1726,46 +1772,174 @@ public sealed interface CascadeDisplayItem {
     public data class EvidenceGroup(
         override val id: String,
         public val steps: List<CascadeStep>,
+        public val absorbedThinkingSeconds: Int = 0,
+        public val startedAtEpochMs: Long = 0L,
+        public val endedAtEpochMs: Long = 0L,
+        public val latestFocus: String? = null,
+        public val stepPlan: StepPlanPayload? = null,
+        public val hasActiveWork: Boolean = false,
     ) : CascadeDisplayItem {
+        public val isRunningWork: Boolean
+            get() = hasActiveWork || steps.any {
+                it.status == CortexStepStatus.IN_PROGRESS || it.status == CortexStepStatus.PENDING
+            }
+
         public fun resolveWorkedDurationSeconds(): Int {
             val totalMs = steps.sumOf { it.runCommand?.durationMs?.toLong() ?: 0L }
-            val thinkSec = steps.sumOf { (it.plannerResponse?.thinkingDurationSeconds ?: 0.0).toLong() }
-            val sumSec = ((totalMs / 1000L) + thinkSec).toInt()
-            val firstMs = steps.firstOrNull()?.createdAtEpochMs ?: 0L
-            val lastMs = steps.lastOrNull()?.createdAtEpochMs ?: 0L
-            val timeDiffSec = if (steps.size >= 2 && firstMs > 0L && lastMs > 0L) {
-                ((lastMs - firstMs) / 1000L).toInt().coerceAtLeast(0)
+            val stepThinkSec = steps.sumOf { (it.plannerResponse?.thinkingDurationSeconds ?: 0.0).toLong() }
+            val sumSec = ((totalMs / 1000L) + stepThinkSec + absorbedThinkingSeconds.toLong()).toInt()
+            val spanStart = when {
+                startedAtEpochMs > 1_000_000_000_000L -> startedAtEpochMs
+                else -> steps.firstOrNull { it.createdAtEpochMs > 1_000_000_000_000L }?.createdAtEpochMs ?: 0L
+            }
+            val spanEnd = when {
+                endedAtEpochMs > 1_000_000_000_000L -> endedAtEpochMs
+                else -> steps.lastOrNull { it.createdAtEpochMs > 1_000_000_000_000L }?.createdAtEpochMs ?: 0L
+            }
+            val timeDiffSec = if (spanStart > 0L && spanEnd > spanStart) {
+                ((spanEnd - spanStart) / 1000L).toInt().coerceAtLeast(0)
             } else 0
             return maxOf(1, maxOf(sumSec, timeDiffSec))
         }
 
-        public fun formatWorkedDuration(): String {
-            val s = resolveWorkedDurationSeconds()
+        public fun formatWorkedDuration(overrideSeconds: Int? = null): String {
+            val s = maxOf(1, overrideSeconds ?: resolveWorkedDurationSeconds())
             if (s < 60) return "${s}s"
-            val mins = s / 60
-            val rem = s % 60
-            return if (rem == 0) "${mins}m" else "${mins}m ${rem}s"
+            if (s < 3600) {
+                val mins = s / 60
+                val rem = s % 60
+                return if (rem == 0) "${mins}m" else "${mins}m ${rem}s"
+            }
+            val hours = s / 3600
+            val mins = (s % 3600) / 60
+            return if (mins == 0) "${hours}h" else "${hours}h ${mins}m"
         }
     }
 
     public companion object {
+        private fun isThinkingOnlyPlannerStep(step: CascadeStep): Boolean {
+            if (step.type != CortexStepType.PLANNER_RESPONSE && step.type != CortexStepType.NOTIFY_USER) {
+                return false
+            }
+            if (step.isWaitingForUser || step.requestedInteraction != null || step.status == CortexStepStatus.ERROR) {
+                return false
+            }
+            if (step.voiceSummary != null) return false
+            val prose = step.plannerResponse?.response?.trim().orEmpty()
+            return prose.isEmpty()
+        }
+
         public fun buildDisplayItems(steps: List<CascadeStep>): List<CascadeDisplayItem> {
             val result = mutableListOf<CascadeDisplayItem>()
-            val buffer = mutableListOf<CascadeStep>()
+            val bufferSteps = mutableListOf<CascadeStep>()
+            var bufferFirstIdx: Int? = null
+            var bufferLastIdx: Int? = null
+            var bufferCascadeId: String? = null
+            var bufferAbsorbedThinkingSec = 0
+            var bufferStartMs = 0L
+            var bufferEndMs = 0L
+            var bufferFocus: String? = null
+            var bufferStepPlan: StepPlanPayload? = null
+            var bufferHasActiveWork = false
+            var latestPlanGroupResultIdxInTurn: Int? = null
+
+            fun recordMeta(step: CascadeStep, markActiveWork: Boolean = true) {
+                if (bufferFirstIdx == null) bufferFirstIdx = step.stepIndex
+                bufferLastIdx = step.stepIndex
+                if (bufferCascadeId == null) bufferCascadeId = step.cascadeId
+                val ts = step.createdAtEpochMs
+                if (ts > 1_000_000_000_000L) {
+                    if (bufferStartMs == 0L || ts < bufferStartMs) bufferStartMs = ts
+                    if (ts > bufferEndMs) bufferEndMs = ts
+                }
+                if (markActiveWork && (step.status == CortexStepStatus.IN_PROGRESS || step.status == CortexStepStatus.PENDING)) {
+                    bufferHasActiveWork = true
+                }
+            }
+
+            fun resetBuffer() {
+                bufferSteps.clear()
+                bufferFirstIdx = null
+                bufferLastIdx = null
+                bufferCascadeId = null
+                bufferAbsorbedThinkingSec = 0
+                bufferStartMs = 0L
+                bufferEndMs = 0L
+                bufferFocus = null
+                bufferStepPlan = null
+                bufferHasActiveWork = false
+            }
 
             fun flushBuffer() {
-                if (buffer.isEmpty()) return
-                val firstIdx = buffer.first().stepIndex
-                val lastIdx = buffer.last().stepIndex
-                val cid = buffer.first().cascadeId
-                result.add(EvidenceGroup(id = "$cid-group-$firstIdx-$lastIdx", steps = buffer.toList()))
-                buffer.clear()
+                val shouldEmit = bufferSteps.isNotEmpty() ||
+                    (bufferStepPlan != null && bufferStepPlan!!.steps.isNotEmpty()) ||
+                    bufferHasActiveWork
+                if (!shouldEmit) {
+                    resetBuffer()
+                    return
+                }
+                val firstIdx = bufferSteps.firstOrNull()?.stepIndex ?: bufferFirstIdx ?: 0
+                val lastIdx = bufferSteps.lastOrNull()?.stepIndex ?: bufferLastIdx ?: firstIdx
+                val cid = bufferSteps.firstOrNull()?.cascadeId ?: bufferCascadeId ?: "cas"
+                val plan = bufferStepPlan?.takeIf { it.steps.isNotEmpty() }
+                if (plan != null) {
+                    latestPlanGroupResultIdxInTurn?.let { prevIdx ->
+                        val prev = result.getOrNull(prevIdx) as? EvidenceGroup
+                        if (prev != null && prev.stepPlan != null) {
+                            result[prevIdx] = prev.copy(stepPlan = null)
+                        }
+                    }
+                    latestPlanGroupResultIdxInTurn = result.size
+                }
+                result.add(
+                    EvidenceGroup(
+                        id = "$cid-group-$firstIdx-$lastIdx",
+                        steps = bufferSteps.toList(),
+                        absorbedThinkingSeconds = bufferAbsorbedThinkingSec,
+                        startedAtEpochMs = bufferStartMs,
+                        endedAtEpochMs = bufferEndMs,
+                        latestFocus = bufferFocus,
+                        stepPlan = plan,
+                        hasActiveWork = bufferHasActiveWork,
+                    )
+                )
+                resetBuffer()
             }
 
             for (rawStep in steps) {
                 val step = rawStep.sanitizingLegacyCorruptedMcpStep()
+
+                // Harvest Antigravity UI-control payloads (`update_focus`, `update_steps`) even though
+                // their step type is `EPHEMERAL_MESSAGE` (`hasRenderableChatContent == false`).
+                val focusText = step.focusUpdate?.trim()?.takeIf { it.isNotEmpty() }
+                val planPayload = step.stepPlan?.takeIf { it.steps.isNotEmpty() }
+                if (focusText != null || planPayload != null) {
+                    recordMeta(step)
+                    if (focusText != null) bufferFocus = focusText
+                    if (planPayload != null) bufferStepPlan = planPayload
+                    continue
+                }
+
                 if (!step.hasRenderableChatContent) continue
-                if (step.type == CortexStepType.TASK_BOUNDARY) {
+
+                if (step.type == CortexStepType.USER_INPUT) {
+                    flushBuffer()
+                    latestPlanGroupResultIdxInTurn = null
+                    result.add(Single(step))
+                } else if (isThinkingOnlyPlannerStep(step)) {
+                    // Absorb intermediate thinking-only planner turns into the single WorkGroup:
+                    // keeps total duration accurate while eliminating noisy `Thought for Xs` rows.
+                    // Empty placeholder streaming steps (`thinking == null && response == ""`) do NOT
+                    // synthesize an empty WorkGroup on their own so the clean `Working…` footer shows
+                    // until thinking, focus, TODOs, or tool calls actually arrive.
+                    val hasThinkingContent = !step.plannerResponse?.thinking.isNullOrBlank()
+                    val thinkSec = step.plannerResponse?.thinkingDurationSeconds?.toInt() ?: 0
+                    val hasActiveStream = step.status == CortexStepStatus.IN_PROGRESS || step.status == CortexStepStatus.PENDING
+                    if (hasThinkingContent || thinkSec > 0 || bufferSteps.isNotEmpty() || bufferStepPlan != null || bufferFocus != null) {
+                        recordMeta(step, markActiveWork = hasThinkingContent || bufferSteps.isNotEmpty() || bufferStepPlan != null || bufferFocus != null || !hasActiveStream)
+                        if (thinkSec > 0) bufferAbsorbedThinkingSec += thinkSec
+                    }
+                } else if (step.type == CortexStepType.TASK_BOUNDARY) {
                     flushBuffer()
                     result.add(Single(step))
                 } else if ((step.type.isGroupableEvidenceStep ||
@@ -1774,8 +1948,19 @@ public sealed interface CascadeDisplayItem {
                     !step.isWaitingForUser &&
                     step.requestedInteraction == null
                 ) {
-                    buffer.add(step)
+                    recordMeta(step)
+                    bufferSteps.add(step)
                 } else {
+                    // For a prose reply (`PLANNER_RESPONSE` / `NOTIFY_USER` with response text),
+                    // roll its thinking duration into the preceding WorkGroup before flushing
+                    // (do not overwrite `bufferEndMs` with the prose reply's timestamp, since a
+                    // reply can arrive minutes after a single command with its own `durationMs`).
+                    if ((step.type == CortexStepType.PLANNER_RESPONSE || step.type == CortexStepType.NOTIFY_USER) &&
+                        (bufferSteps.isNotEmpty() || bufferStepPlan != null || bufferHasActiveWork)
+                    ) {
+                        val thinkSec = step.plannerResponse?.thinkingDurationSeconds?.toInt() ?: 0
+                        if (thinkSec > 0) bufferAbsorbedThinkingSec += thinkSec
+                    }
                     flushBuffer()
                     result.add(Single(step))
                 }

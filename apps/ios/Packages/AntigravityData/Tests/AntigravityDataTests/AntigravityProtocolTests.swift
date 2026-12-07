@@ -272,7 +272,7 @@ final class AntigravityProtocolTests: XCTestCase {
         XCTAssertEqual(store.activeTaskBoundary?.checklist.count, 3)
 
         let hasEvidenceGroup = store.displayItems.contains { item in
-            if case .evidenceGroup(_, let grouped) = item {
+            if case .evidenceGroup(_, let grouped, _) = item {
                 return grouped.count == 2
             }
             return false
@@ -2914,9 +2914,9 @@ final class AntigravityProtocolTests: XCTestCase {
         let completedCmd2 = CascadeStep(cascadeId: "cid-demo", stepIndex: 82, type: .runCommand, status: .done, runCommand: RunCommandPayload(commandId: "c2", commandLine: "gh run watch", cwd: "~", exitCode: 0, durationMs: 20000))
         let groupedCmdItems = CascadeDisplayItem.buildDisplayItems(from: [completedCmd1, completedCmd2])
         XCTAssertEqual(groupedCmdItems.count, 1)
-        if case .evidenceGroup(_, let steps) = groupedCmdItems[0] {
+        if case .evidenceGroup(_, let steps, let meta) = groupedCmdItems[0] {
             XCTAssertEqual(steps.count, 2)
-            XCTAssertEqual(steps.formatWorkedDuration(), "1m 1s")
+            XCTAssertEqual(steps.formatWorkedDuration(metadata: meta), "1m 1s")
         } else {
             XCTFail("Completed runCommands must be grouped into evidenceGroup")
         }
