@@ -122,24 +122,7 @@ object AndroidNotificationDispatcher {
         context: Context,
         event: ConversationNotificationEvent,
         requestCode: Int,
-    ): PendingIntent {
-        val intent = Intent(context, BiometricApprovalTrampolineActivity::class.java).apply {
-            action = AndroidLiveUpdateBuilder.ACTION_APPROVE_BIOMETRIC
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
-            putExtra(AndroidLiveUpdateBuilder.EXTRA_CASCADE_ID, event.cascadeId)
-            putExtra(AndroidLiveUpdateBuilder.EXTRA_STEP_INDEX, event.stepIndex)
-            putExtra(
-                AgentProgressForegroundService.EXTRA_COMMAND_PREVIEW,
-                event.pendingActionPreview ?: event.title,
-            )
-        }
-        return PendingIntent.getActivity(
-            context,
-            requestCode,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-    }
+    ): PendingIntent = buildOpenCascadeIntent(context, event.cascadeId, requestCode)
 
     private fun buildDenyIntent(
         context: Context,

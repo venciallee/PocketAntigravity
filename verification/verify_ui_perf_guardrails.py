@@ -31,6 +31,12 @@ Catches high-frequency jank regressions before PR merge:
 9. ios-drawer-heavy-shadow:
    Applying a large-radius `.shadow(..., radius: >= 16)` on a sidebar drawer container or
    backdrop, causing an offscreen CoreAnimation Gaussian blur pass on Frame 0.
+10. android-raw-collect-as-state:
+    Using raw `.collectAsState(...)` instead of lifecycle-aware `.collectAsStateWithLifecycle(...)`
+    in Android app UI screens, causing hidden/backgrounded screens to stay subscribed and recompose.
+11. kmp-build-display-items-in-state-update:
+    Calling `buildDisplayItems(...)` inside `_state.update { ... }` in `shared/core-domain`,
+    which repeats O(N) timeline projection on every CAS retry.
 
 Escape hatch: add `// ui-perf-allow: <rule-id>` on the flagged line or the
 immediately preceding line when an exception is genuinely required.
@@ -55,6 +61,9 @@ ANDROID_CHAT_SCOPE_RE = re.compile(r"(?:/ui/(?:chat|review)/|(?:Chat|Conversatio
 ANDROID_BROAD_CHATSTATE_RE = re.compile(
     r"\bcoordinator\.chatState\.collectAsState(?:WithLifecycle)?\s*\("
 )
+ANDROID_RAW_COLLECT_AS_STATE_RE = re.compile(r"\.collectAsState\s*\(")
+KMP_STATE_UPDATE_RE = re.compile(r"\b_state\.update\s*\{")
+KMP_BUILD_DISPLAY_ITEMS_RE = re.compile(r"\bbuildDisplayItems\s*\(")
 ANDROID_LAUNCHED_EFFECT_RE = re.compile(r"\bLaunchedEffect\s*\(")
 ANDROID_PRELOAD_RE = re.compile(r"\bprioritizeConversationPreload\s*\(")
 IOS_ON_APPEAR_RE = re.compile(r"\.onAppear\s*\{")
@@ -190,6 +199,21 @@ def check_android_source(rel_path: str, text: str) -> list[Violation]:
                         message=(
                             "Avoid subscribing to full `coordinator.chatState` outside chat screens; "
                             "narrow with `.map { ... }.distinctUntilChanged()`."
+                        ),
+                    )
+                )
+
+        if "/app/src/main/kotlin/" in rel_path and ANDROID_RAW_COLLECT_AS_STATE_RE.search(_strip_line_comment(line)):
+            rule_id = "android-raw-collect-as-state"
+            if not _is_allowed(lines, idx, rule_id):
+                violations.append(
+                    Violation(
+                        rule_id=rule_id,
+                        file=rel_path,
+                        line=idx + 1,
+                        message=(
+                            "Use `.collectAsStateWithLifecycle(...)` instead of raw `.collectAsState(...)` "
+                            "so backgrounded/hidden screens do not keep recomposing."
                         ),
                     )
                 )
@@ -429,6 +453,31 @@ def check_ios_source(rel_path: str, text: str) -> list[Violation]:
     return violations
 
 
+def check_kmp_domain_source(rel_path: str, text: str) -> list[Violation]:
+    violations: list[Violation] = []
+    lines = text.splitlines()
+    for idx, line in enumerate(lines):
+        code = _strip_line_comment(line)
+        if KMP_STATE_UPDATE_RE.search(code):
+            end_idx = _find_brace_block_end(lines, idx, max_lines=80)
+            for scan_idx in range(idx, end_idx + 1):
+                if KMP_BUILD_DISPLAY_ITEMS_RE.search(_strip_line_comment(lines[scan_idx])):
+                    rule_id = "kmp-build-display-items-in-state-update"
+                    if not _is_allowed(lines, scan_idx, rule_id):
+                        violations.append(
+                            Violation(
+                                rule_id=rule_id,
+                                file=rel_path,
+                                line=scan_idx + 1,
+                                message=(
+                                    "Compute `buildDisplayItems(...)` outside `_state.update { ... }` "
+                                    "so CAS retries never re-run O(N) timeline projection."
+                                ),
+                            )
+                        )
+    return violations
+
+
 def scan_repo(repo_root: Path = REPO_ROOT) -> list[Violation]:
     violations: list[Violation] = []
     android_root = repo_root / "apps" / "android"
@@ -444,6 +493,12 @@ def scan_repo(repo_root: Path = REPO_ROOT) -> list[Violation]:
         for path in sorted(ios_root.rglob("*.swift")):
             rel = path.relative_to(repo_root).as_posix()
             violations.extend(check_ios_source(rel, path.read_text(encoding="utf-8")))
+
+    kmp_domain_root = repo_root / "shared" / "core-domain" / "src" / "commonMain"
+    if kmp_domain_root.exists():
+        for path in sorted(kmp_domain_root.rglob("*.kt")):
+            rel = path.relative_to(repo_root).as_posix()
+            violations.extend(check_kmp_domain_source(rel, path.read_text(encoding="utf-8")))
 
     return violations
 
@@ -584,7 +639,33 @@ def run_self_test() -> int:
     )
     assert len(v9_ok) == 0, v9_ok
 
-    print("[PASS] verify_ui_perf_guardrails.py self-test (20 assertions)")
+    # 10. Android raw collectAsState vs collectAsStateWithLifecycle.
+    v10 = check_android_source(
+        "apps/android/app/src/main/kotlin/dev/antigravity/android/ui/chat/SomeSheet.kt",
+        "val state by coordinator.settingsStore.state.collectAsState()\n",
+    )
+    assert len(v10) == 1 and v10[0].rule_id == "android-raw-collect-as-state", v10
+
+    v10_ok = check_android_source(
+        "apps/android/app/src/main/kotlin/dev/antigravity/android/ui/chat/SomeSheet.kt",
+        "val state by coordinator.settingsStore.state.collectAsStateWithLifecycle()\n",
+    )
+    assert len(v10_ok) == 0, v10_ok
+
+    # 11. KMP buildDisplayItems inside _state.update vs outside.
+    v11 = check_kmp_domain_source(
+        "shared/core-domain/src/commonMain/kotlin/Store.kt",
+        "_state.update { s ->\n    val items = buildDisplayItems(steps)\n    s.copy(activeDisplayItems = items)\n}\n",
+    )
+    assert len(v11) == 1 and v11[0].rule_id == "kmp-build-display-items-in-state-update", v11
+
+    v11_ok = check_kmp_domain_source(
+        "shared/core-domain/src/commonMain/kotlin/Store.kt",
+        "val items = buildDisplayItems(steps)\n_state.update { s -> s.copy(activeDisplayItems = items) }\n",
+    )
+    assert len(v11_ok) == 0, v11_ok
+
+    print("[PASS] verify_ui_perf_guardrails.py self-test (24 assertions)")
     return 0
 
 

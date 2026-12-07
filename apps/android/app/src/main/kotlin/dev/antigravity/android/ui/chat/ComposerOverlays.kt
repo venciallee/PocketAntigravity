@@ -47,7 +47,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -102,8 +102,8 @@ fun PermissionsPresetOverlayScreen(
     val lang = LocalAppLanguage.current
     val fallbackScope = rememberCoroutineScope()
     val effectiveScope = actionScope ?: fallbackScope
-    val settingsState by coordinator.settingsStore.state.collectAsState()
-    val syncState by coordinator.syncState.collectAsState()
+    val settingsState by coordinator.settingsStore.state.collectAsStateWithLifecycle()
+    val syncState by coordinator.syncState.collectAsStateWithLifecycle()
     val targetCascadeId = if (showHomeBackdrop) null else cascadeId?.takeIf { it.isNotBlank() }
     val activeSummary = remember(syncState.summaries, targetCascadeId) {
         if (targetCascadeId == null) null
@@ -326,10 +326,10 @@ fun SlashMenuOverlayScreen(
 ) {
     val colors = LocalAntigravityColors.current
     val lang = LocalAppLanguage.current
-    val settingsState by coordinator.settingsStore.state.collectAsState()
-    val chatState by coordinator.chatState.collectAsState()
-    val syncState by coordinator.syncState.collectAsState()
-    val connectionState by coordinator.connectionState.collectAsState()
+    val settingsState by coordinator.settingsStore.state.collectAsStateWithLifecycle()
+    val chatState by coordinator.chatState.collectAsStateWithLifecycle()
+    val syncState by coordinator.syncState.collectAsStateWithLifecycle()
+    val connectionState by coordinator.connectionState.collectAsStateWithLifecycle()
     val isRemoteSession = if (showHomeBackdrop) {
         connectionState.selectedHostScope is dev.antigravity.shared.model.AgentsHostFilterScope.AntigravityCloud
     } else {

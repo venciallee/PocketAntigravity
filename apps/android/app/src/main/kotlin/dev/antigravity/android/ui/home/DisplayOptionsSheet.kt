@@ -241,26 +241,6 @@ fun DisplayOptionsSheetContent(
                 modifier = Modifier.testTag("option-filter"),
             )
 
-            // Display
-            DisplayOptionFlatRow(
-                label = tr("Display", "密度"),
-                value = if (options.densityLabel.contains("Compact", ignoreCase = true)) {
-                    tr("Compact", "紧凑")
-                } else {
-                    tr("Comfortable", "舒适")
-                },
-                trailingIcon = Icons.Rounded.ChevronRight,
-                onClick = {
-                    val next = if (options.densityLabel.contains("Compact", ignoreCase = true)) {
-                        "Comfortable · Previews"
-                    } else {
-                        "Compact · Titles only"
-                    }
-                    coordinator.workspaceStore.updateDisplayOptions { it.copy(densityLabel = next) }
-                },
-                modifier = Modifier.testTag("option-display"),
-            )
-
             HorizontalDivider(
                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
                 color = colors.subtleDivider,

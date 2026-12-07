@@ -70,7 +70,6 @@ targets:
         NSCameraUsageDescription: "Scan the Remote Control QR code from your paired desktop host."
         NSMicrophoneUsageDescription: "Dictate prompts in Pocket AGY using real-time voice transcription."
         NSSpeechRecognitionUsageDescription: "Transcribe spoken voice prompts and live dictation directly into Pocket AGY."
-        NSFaceIDUsageDescription: "Authorize agent terminal commands and external permissions with Face ID."
         NSLocalNetworkUsageDescription: "Connect directly to your paired desktop host or Companion Bridge over LAN and Tailscale."
         NSSupportsLiveActivities: true
         NSAppTransportSecurity:

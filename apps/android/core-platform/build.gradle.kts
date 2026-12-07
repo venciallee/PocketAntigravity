@@ -29,7 +29,6 @@ dependencies {
     api(project(":shared:core-domain"))
 
     api(libs.androidx.core.ktx)
-    api(libs.androidx.biometric)
     api(libs.androidx.datastore.preferences)
     api(libs.tink.android)
     api(libs.kotlinx.coroutines.core)

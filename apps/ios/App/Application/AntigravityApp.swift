@@ -153,6 +153,10 @@ public struct AntigravityApp: App {
         let activeStore = store
         let appearanceOverride = launchAppearanceOverride
         let isForegroundAtLaunch = (scenePhase == .active)
+        // Set foreground state synchronously BEFORE disk hydration / network handshake fires
+        // `.onChange` bursts, preventing 20+ redundant ActivityKit updates on cold launch.
+        activeStore.isAppInForeground = isForegroundAtLaunch
+        LiveActivityCoordinator.shared.setAppForeground(isForegroundAtLaunch, store: activeStore)
         Task(priority: .utility) {
             await activeStore.loadPersistedV233Preferences()
             if let appearanceOverride {
@@ -160,8 +164,6 @@ public struct AntigravityApp: App {
             }
             try? await Task.sleep(for: .milliseconds(400))
             await activeStore.consumePendingLiveActivityActions()
-            activeStore.isAppInForeground = isForegroundAtLaunch
-            LiveActivityCoordinator.shared.setAppForeground(isForegroundAtLaunch, store: activeStore)
             NotificationCoordinator.shared.attach(store: activeStore)
             WatchConnectivityBridge.shared.attach(store: activeStore)
         }
