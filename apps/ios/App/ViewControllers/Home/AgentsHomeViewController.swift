@@ -1687,17 +1687,25 @@ public struct AgentsSidebarDrawerView: View {
                 .frame(width: drawerWidth)
                 .frame(maxHeight: .infinity)
                 .background {
+                    let shadowOpacity = designProfile.drawerShadowOpacity(for: colorScheme)
+                    let isRTL = (layoutDirection == .rightToLeft)
                     Rectangle()
                         .fill(AntigravityTheme.surfaceSheet)
                         .ignoresSafeArea(edges: [.vertical, .leading])
-                        .shadow(
-                            color: Color.black.opacity(
-                                designProfile.drawerShadowOpacity(for: colorScheme)
-                            ),
-                            radius: 24,
-                            x: layoutDirection == .rightToLeft ? -6 : 6,
-                            y: 0
-                        )
+                        .overlay(alignment: .trailing) {
+                            LinearGradient(
+                                colors: [
+                                    Color.black.opacity(shadowOpacity),
+                                    Color.black.opacity(shadowOpacity * 0.35),
+                                    Color.clear
+                                ],
+                                startPoint: isRTL ? .trailing : .leading,
+                                endPoint: isRTL ? .leading : .trailing
+                            )
+                            .frame(width: 24)
+                            .offset(x: isRTL ? -24 : 24)
+                            .ignoresSafeArea(edges: .vertical)
+                        }
                         .opacity(clampedProgress)
                         .allowsHitTesting(false)
                 }
