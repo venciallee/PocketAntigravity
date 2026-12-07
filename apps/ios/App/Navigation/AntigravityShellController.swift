@@ -342,13 +342,12 @@ public struct AntigravityRootContainerView: View {
         NavigationStack(path: $navigationPath) {
             withInteractivePopGesture(
                 tabRootContentView
-                    .toolbar(.hidden, for: .navigationBar)
+                    .antigravityDuoNavigationBarVisibility()
             )
             .navigationDestination(for: ShellPushDestination.self) { destination in
                 withInteractivePopGesture(
                     pushedDestinationView(for: destination)
-                        .toolbar(.hidden, for: .navigationBar)
-                        .navigationBarBackButtonHidden(true)
+                        .antigravityDuoNavigationBarVisibility(hidesBackButtonWhenHorizontal: true)
                 )
             }
         }

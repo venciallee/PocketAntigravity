@@ -10,6 +10,7 @@ public struct AutomationDetailView: View {
     public var onBack: (() -> Void)?
     public var onEdit: ((String) -> Void)?
 
+    @Environment(\.antigravityDuoLayoutProfile) private var duoLayout
     @State private var isPresentingEditSheet: Bool = false
     @State private var isShowingDeleteConfirm: Bool = false
 
@@ -160,6 +161,55 @@ public struct AutomationDetailView: View {
         .safeAreaInset(edge: .top, spacing: 0) {
             topNavBar
         }
+        .toolbar {
+            if duoLayout.usesVerticalSystemBar {
+                ToolbarItemGroup(placement: .primaryAction) {
+                    Button {
+                        if let onEdit {
+                            onEdit(item.id)
+                        } else {
+                            isPresentingEditSheet = true
+                        }
+                    } label: {
+                        Label(lang.t("Edit", "编辑"), systemImage: "pencil")
+                    }
+                    .antigravityDuoToolbarVisibilityPriority(1.0)
+                    .accessibilityIdentifier("toolbar-edit-automation")
+
+                    Button {
+                        store.triggerAutomationNow(item.id)
+                    } label: {
+                        Label(lang.t("Run Now", "立即运行"), systemImage: "play.fill")
+                    }
+                    .antigravityDuoToolbarVisibilityPriority(0.8)
+                    .accessibilityIdentifier("toolbar-run-automation")
+                }
+
+                #if ANTIGRAVITY_IOS27_SDK && os(iOS)
+                if #available(iOS 27.0, *) {
+                    ToolbarOverflowMenu {
+                        automationOverflowMenuActions
+                    }
+                } else {
+                    ToolbarItem(placement: .primaryAction) {
+                        Menu {
+                            automationOverflowMenuActions
+                        } label: {
+                            Label(lang.t("Actions", "更多操作"), systemImage: "ellipsis")
+                        }
+                    }
+                }
+                #else
+                ToolbarItem(placement: .primaryAction) {
+                    Menu {
+                        automationOverflowMenuActions
+                    } label: {
+                        Label(lang.t("Actions", "更多操作"), systemImage: "ellipsis")
+                    }
+                }
+                #endif
+            }
+        }
         .background(AntigravityTheme.canvasObsidian.ignoresSafeArea())
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("automation-detail-screen")
@@ -204,6 +254,30 @@ public struct AutomationDetailView: View {
                 )
             )
         }
+    }
+
+    @ViewBuilder
+    private var automationOverflowMenuActions: some View {
+        Button {
+            if isPaused {
+                store.resumeAutomation(item.id)
+            } else {
+                store.pauseAutomation(item.id)
+            }
+        } label: {
+            Label(
+                isPaused ? lang.t("Resume", "恢复") : lang.t("Pause", "暂停"),
+                systemImage: isPaused ? "play.circle" : "pause.circle"
+            )
+        }
+        .accessibilityIdentifier("toolbar-pause-automation")
+
+        Button(role: .destructive) {
+            isShowingDeleteConfirm = true
+        } label: {
+            Label(lang.t("Delete", "删除"), systemImage: "trash")
+        }
+        .accessibilityIdentifier("toolbar-delete-automation")
     }
 
     private var topNavBar: some View {

@@ -103,6 +103,7 @@ public struct CascadeChatViewController: View {
         #endif
     }
 
+    @Environment(\.antigravityDuoLayoutProfile) private var duoLayout
     @State private var isTurnStopped: Bool = false
     @State private var anchoredTopItemId: String? = nil
     @State private var anchoredHiddenPrefixCount: Int = 0
@@ -1759,6 +1760,61 @@ public struct CascadeChatViewController: View {
                 }
             #endif
         }
+        .toolbar {
+            if duoLayout.usesVerticalSystemBar {
+                ToolbarItemGroup(placement: .primaryAction) {
+                    if activePendingDraft == nil && (!(store.hasPairedBackend || store.isLiveBackendConnected) || store.totalDiffAdditions > 0 || store.totalDiffDeletions > 0) {
+                        Button {
+                            store.currentRoute = .turnDiffReview
+                        } label: {
+                            Label(
+                                "+\(store.totalDiffAdditions) -\(store.totalDiffDeletions)",
+                                systemImage: "plus.forwardslash.minus"
+                            )
+                        }
+                        .antigravityDuoToolbarVisibilityPriority(1.0)
+                        .accessibilityIdentifier("toolbar-chat-diff")
+                    }
+
+                    Button {
+                        store.presentedSheet = .conversationOverview
+                    } label: {
+                        Label(
+                            lang.t("Conversation Overview", "对话概览"),
+                            systemImage: "sidebar.right"
+                        )
+                    }
+                    .antigravityDuoToolbarVisibilityPriority(0.8)
+                    .accessibilityIdentifier("toolbar-chat-overview")
+                }
+
+                if activePendingDraft == nil && !store.activeCascadeId.isEmpty {
+                    #if ANTIGRAVITY_IOS27_SDK && os(iOS)
+                    if #available(iOS 27.0, *) {
+                        ToolbarOverflowMenu {
+                            chatOverflowMenuActions
+                        }
+                    } else {
+                        ToolbarItem(placement: .primaryAction) {
+                            Menu {
+                                chatOverflowMenuActions
+                            } label: {
+                                Label(lang.t("More options", "更多操作"), systemImage: "ellipsis")
+                            }
+                        }
+                    }
+                    #else
+                    ToolbarItem(placement: .primaryAction) {
+                        Menu {
+                            chatOverflowMenuActions
+                        } label: {
+                            Label(lang.t("More options", "更多操作"), systemImage: "ellipsis")
+                        }
+                    }
+                    #endif
+                }
+            }
+        }
         .alert(lang.t("Rename Conversation", "重命名会话"), isPresented: $isRenameAlertPresented) {
             TextField(lang.t("Conversation name", "会话名称"), text: $renameDraftTitle)
             Button(lang.t("Cancel", "取消"), role: .cancel) {}
@@ -2527,19 +2583,21 @@ public struct CascadeChatViewController: View {
         let envBadgeAccessibilityValue = isActiveSessionCloud ? "cloud" : "local"
 
         return HStack(spacing: 8) {
-            AntigravityBackButton(
-                diameter: 38,
-                iconSize: 15.5,
-                accessibilityLabel: lang.t("Back", "返回"),
-                accessibilityIdentifier: "btn-back-sessions"
-            ) {
-                dismissChatKeyboard()
-                store.discardPendingDraftConversation()
-                store.discardUnsentEmptyLocalDrafts()
-                if let onBack {
-                    onBack()
-                } else {
-                    store.activeRoute = .tabRoot
+            if !duoLayout.usesVerticalSystemBar {
+                AntigravityBackButton(
+                    diameter: 38,
+                    iconSize: 15.5,
+                    accessibilityLabel: lang.t("Back", "返回"),
+                    accessibilityIdentifier: "btn-back-sessions"
+                ) {
+                    dismissChatKeyboard()
+                    store.discardPendingDraftConversation()
+                    store.discardUnsentEmptyLocalDrafts()
+                    if let onBack {
+                        onBack()
+                    } else {
+                        store.activeRoute = .tabRoot
+                    }
                 }
             }
 
@@ -2598,96 +2656,110 @@ public struct CascadeChatViewController: View {
 
             Spacer(minLength: 4)
 
-            if showDiffPill {
-                Button {
-                    store.currentRoute = .turnDiffReview
-                } label: {
-                    HStack(spacing: 5) {
-                        Text("+\(store.totalDiffAdditions)")
-                            .foregroundStyle(AntigravityTheme.statusDone)
-                        Text("-\(store.totalDiffDeletions)")
-                            .foregroundStyle(AntigravityTheme.statusError)
-                    }
-                    .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
-                    .padding(.horizontal, 11)
-                    .frame(minWidth: AntigravityTheme.minTouchTargetPt, minHeight: 34)
-                    .background(AntigravityTheme.surfacePill)
-                    .overlay(
-                        Capsule()
-                            .stroke(AntigravityTheme.cardBorder, lineWidth: 1)
-                    )
-                    .clipShape(Capsule())
-                    .frame(minHeight: AntigravityTheme.minTouchTargetPt)
-                }
-                .buttonStyle(.plain)
-                .fixedSize()
-                .accessibilityIdentifier("chat-diff-pill")
-            }
-
-            // `•••` Overflow Menu (aligned with Antigravity Browser titlebar-more-actions + Overview)
-            Menu {
-                Button {
-                    store.presentedSheet = .conversationOverview
-                } label: {
-                    Label(lang.t("Conversation Overview", "对话概览"), systemImage: "sidebar.right")
-                }
-                .accessibilityIdentifier("chat-menu-overview")
-
-                if hasPersistedConversation {
-                    Divider()
-
+            if !duoLayout.usesVerticalSystemBar {
+                if showDiffPill {
                     Button {
-                        renameDraftTitle = navTitle
-                        isRenameAlertPresented = true
+                        store.currentRoute = .turnDiffReview
                     } label: {
-                        Label(lang.t("Rename", "重命名"), systemImage: "pencil")
-                    }
-                    .accessibilityIdentifier("chat-menu-rename")
-
-                    Button {
-                        AntigravityHaptics.selection()
-                        store.togglePinCascade(targetCascadeId)
-                    } label: {
-                        Label(
-                            isPinned ? lang.t("Unpin", "取消置顶") : lang.t("Pin", "置顶"),
-                            systemImage: isPinned ? "pin.slash" : "pin"
+                        HStack(spacing: 5) {
+                            Text("+\(store.totalDiffAdditions)")
+                                .foregroundStyle(AntigravityTheme.statusDone)
+                            Text("-\(store.totalDiffDeletions)")
+                                .foregroundStyle(AntigravityTheme.statusError)
+                        }
+                        .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
+                        .padding(.horizontal, 11)
+                        .frame(minWidth: AntigravityTheme.minTouchTargetPt, minHeight: 34)
+                        .background(AntigravityTheme.surfacePill)
+                        .overlay(
+                            Capsule()
+                                .stroke(AntigravityTheme.cardBorder, lineWidth: 1)
                         )
+                        .clipShape(Capsule())
+                        .frame(minHeight: AntigravityTheme.minTouchTargetPt)
                     }
-                    .accessibilityIdentifier("chat-menu-pin")
-
-                    Button {
-                        AntigravityHaptics.selection()
-                        store.setCascadeArchived(targetCascadeId, isArchived: !isArchived)
-                    } label: {
-                        Label(
-                            isArchived ? lang.t("Unarchive", "取消归档") : lang.t("Archive", "归档"),
-                            systemImage: isArchived ? "tray.and.arrow.up" : "archivebox"
-                        )
-                    }
-                    .accessibilityIdentifier("chat-menu-archive")
-
-                    Button {
-                        #if canImport(UIKit)
-                        UIPasteboard.general.string = targetCascadeId
-                        #endif
-                        AntigravityHaptics.selection()
-                    } label: {
-                        Label(lang.t("Copy Conversation ID", "复制会话 ID"), systemImage: "doc.on.doc")
-                    }
-                    .accessibilityIdentifier("chat-menu-copy-id")
+                    .buttonStyle(.plain)
+                    .fixedSize()
+                    .accessibilityIdentifier("chat-diff-pill")
                 }
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(AntigravityTheme.inkReading)
-                    .frame(width: AntigravityTheme.minTouchTargetPt, height: AntigravityTheme.minTouchTargetPt)
+
+                // `•••` Overflow Menu (aligned with Antigravity Browser titlebar-more-actions + Overview)
+                Menu {
+                    Button {
+                        store.presentedSheet = .conversationOverview
+                    } label: {
+                        Label(lang.t("Conversation Overview", "对话概览"), systemImage: "sidebar.right")
+                    }
+                    .accessibilityIdentifier("chat-menu-overview")
+
+                    if hasPersistedConversation {
+                        Divider()
+                        chatOverflowMenuActions
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(AntigravityTheme.inkReading)
+                        .frame(width: AntigravityTheme.minTouchTargetPt, height: AntigravityTheme.minTouchTargetPt)
+                }
+                .accessibilityLabel(lang.t("More options", "更多操作"))
+                .accessibilityIdentifier("btn-chat-more")
             }
-            .accessibilityLabel(lang.t("More options", "更多操作"))
-            .accessibilityIdentifier("btn-chat-more")
         }
         .padding(.leading, 12)
         .padding(.trailing, 8)
         .padding(.vertical, 4)
+    }
+
+    @ViewBuilder
+    private var chatOverflowMenuActions: some View {
+        let isLiveOrPaired = store.hasPairedBackend || store.isLiveBackendConnected
+        let navTitle = activePendingDraft?.title
+            ?? store.activeSummary.map { store.displayTitle(for: $0) }
+            ?? (isLiveOrPaired ? lang.t("Conversation", "对话") : "Add rate limiter to /transfers")
+        let targetCascadeId = activePendingDraft == nil ? store.activeCascadeId : ""
+        let isPinned = store.activeSummary?.isPinned ?? false
+        let isArchived = store.activeSummary?.isArchived ?? false
+
+        Button {
+            renameDraftTitle = navTitle
+            isRenameAlertPresented = true
+        } label: {
+            Label(lang.t("Rename", "重命名"), systemImage: "pencil")
+        }
+        .accessibilityIdentifier("chat-menu-rename")
+
+        Button {
+            AntigravityHaptics.selection()
+            store.togglePinCascade(targetCascadeId)
+        } label: {
+            Label(
+                isPinned ? lang.t("Unpin", "取消置顶") : lang.t("Pin", "置顶"),
+                systemImage: isPinned ? "pin.slash" : "pin"
+            )
+        }
+        .accessibilityIdentifier("chat-menu-pin")
+
+        Button {
+            AntigravityHaptics.selection()
+            store.setCascadeArchived(targetCascadeId, isArchived: !isArchived)
+        } label: {
+            Label(
+                isArchived ? lang.t("Unarchive", "取消归档") : lang.t("Archive", "归档"),
+                systemImage: isArchived ? "tray.and.arrow.up" : "archivebox"
+            )
+        }
+        .accessibilityIdentifier("chat-menu-archive")
+
+        Button {
+            #if canImport(UIKit)
+            UIPasteboard.general.string = targetCascadeId
+            #endif
+            AntigravityHaptics.selection()
+        } label: {
+            Label(lang.t("Copy Conversation ID", "复制会话 ID"), systemImage: "doc.on.doc")
+        }
+        .accessibilityIdentifier("chat-menu-copy-id")
     }
 
     // MARK: - Above-Composer Status Strip

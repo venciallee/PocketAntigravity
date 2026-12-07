@@ -236,4 +236,55 @@ public extension View {
         self
         #endif
     }
+
+    /// Keeps the system `NavigationBar` hidden on standard iPhones (iOS 18–26) and unfolded
+    /// portrait Duo screens, while releasing it (`.visible`) when iOS 27's vertical control bar
+    /// takes over navigation and toolbar items along the side edge.
+    func antigravityDuoNavigationBarVisibility(
+        hidesBackButtonWhenHorizontal: Bool = false
+    ) -> some View {
+        modifier(
+            AntigravityDuoNavigationBarVisibilityModifier(
+                hidesBackButtonWhenHorizontal: hidesBackButtonWhenHorizontal
+            )
+        )
+    }
+
+    /// Assigns an iOS 27 vertical toolbar compression priority (`visibilityPriority`) when built
+    /// with the iOS 27 SDK, while remaining a clean no-op on Xcode 16/26 and iOS 18–26.
+    @ViewBuilder
+    func antigravityDuoToolbarVisibilityPriority(_ priority: Double) -> some View {
+        #if ANTIGRAVITY_IOS27_SDK && os(iOS)
+        if #available(iOS 27.0, *) {
+            self.visibilityPriority(priority)
+        } else {
+            self
+        }
+        #else
+        self
+        #endif
+    }
+}
+
+/// Conditionally reveals the system `NavigationBar` (and system Back button on pushed routes)
+/// only when iOS 27's vertical control bar is active on iPhone Duo.
+public struct AntigravityDuoNavigationBarVisibilityModifier: ViewModifier {
+    @Environment(\.antigravityDuoLayoutProfile) private var duoLayout
+    public var hidesBackButtonWhenHorizontal: Bool
+
+    public init(hidesBackButtonWhenHorizontal: Bool = false) {
+        self.hidesBackButtonWhenHorizontal = hidesBackButtonWhenHorizontal
+    }
+
+    public func body(content: Content) -> some View {
+        let showSystemBar = duoLayout.usesVerticalSystemBar
+        if hidesBackButtonWhenHorizontal {
+            content
+                .toolbar(showSystemBar ? .visible : .hidden, for: .navigationBar)
+                .navigationBarBackButtonHidden(!showSystemBar)
+        } else {
+            content
+                .toolbar(showSystemBar ? .visible : .hidden, for: .navigationBar)
+        }
+    }
 }
