@@ -490,11 +490,29 @@ class CoreModelParityTest {
         )
         assertTrue(CascadeStep.hasTrailingActiveStep(parallelToolTail))
 
-        // Display item inline progress suppression: only trailing active EvidenceGroup or thinking-only reply suppresses footer
+        // Display item inline progress suppression: any trailing EvidenceGroup during streaming (including inter-step gaps)
+        // or thinking-only reply suppresses the redundant bottom footer; historical groups never suppress.
         val historicalGroup = CascadeDisplayItem.EvidenceGroup("g-old", listOf(bgCmdRunning))
         assertFalse(historicalGroup.isActivelyShowingInlineProgress(isTrailingItem = false, isSessionStreaming = true))
         assertFalse(historicalGroup.isActivelyShowingInlineProgress(isTrailingItem = true, isSessionStreaming = false))
         assertTrue(historicalGroup.isActivelyShowingInlineProgress(isTrailingItem = true, isSessionStreaming = true))
+
+        val completedToolGapGroup = CascadeDisplayItem.EvidenceGroup(
+            "g-gap",
+            listOf(
+                CascadeStep(
+                    cid,
+                    5,
+                    CortexStepType.VIEW_FILE,
+                    CortexStepStatus.DONE,
+                    viewFile = ViewFilePayload("file:///a.kt"),
+                ),
+            ),
+            hasActiveWork = false,
+        )
+        assertTrue(completedToolGapGroup.isActivelyShowingInlineProgress(isTrailingItem = true, isSessionStreaming = true))
+        assertFalse(completedToolGapGroup.isActivelyShowingInlineProgress(isTrailingItem = true, isSessionStreaming = false))
+        assertFalse(completedToolGapGroup.isActivelyShowingInlineProgress(isTrailingItem = false, isSessionStreaming = true))
 
         val streamingThoughtOnly = CascadeDisplayItem.Single(
             CascadeStep(

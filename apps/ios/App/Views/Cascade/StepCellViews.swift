@@ -1542,7 +1542,7 @@ public struct CascadeEvidenceGroupHeaderView: View, Equatable {
     }
 
     private var isActivelyRunning: Bool {
-        isTrailingItem && isCascadeStreaming && shouldAnimateLive && hasActiveStep
+        isTrailingItem && isCascadeStreaming
     }
 
     private var canExpandActions: Bool {
@@ -1605,20 +1605,19 @@ public struct CascadeEvidenceGroupHeaderView: View, Equatable {
 
     @ViewBuilder
     private var liveFocusHeaderRow: some View {
-        let focusText = metadata.latestFocus?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let focusText = hasActiveStep
+            ? metadata.latestFocus?.trimmingCharacters(in: .whitespacesAndNewlines)
+            : nil
         let primaryLabel = (focusText?.isEmpty == false)
             ? focusText!
-            : lang.t("Working…", "正在处理…")
+            : lang.t("Working…", "处理中…")
         let rowContent = HStack(spacing: 6) {
-            if focusText?.isEmpty != false {
-                AntigravityRunningArcIndicatorView(isAnimated: !reduceMotion)
-                    .scaleEffect(0.85)
-            }
-            Text(primaryLabel)
-                .font(.system(size: 13.5, weight: .regular))
-                .foregroundStyle(AntigravityTheme.inkSecondary)
-                .lineLimit(1)
-                .truncationMode(.tail)
+            AntigravityWorkingIndicatorView(
+                title: primaryLabel,
+                isAnimated: shouldAnimateLive,
+                showsLeadingIndicator: true,
+                fontSize: 13.5
+            )
             LiveWorkedDurationText(
                 baseDurationSeconds: baseDurationSeconds,
                 startedAt: metadata.startedAt,

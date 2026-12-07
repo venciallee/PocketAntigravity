@@ -2237,17 +2237,20 @@ public enum CascadeDisplayItem: Identifiable, Sendable, Equatable {
     }
 
     /// Returns `true` when this display item is the trailing item in the chat timeline and is
-    /// already rendering an active inline progress indicator (`<focus> · Xs` or `Working · Xs…`),
-    /// so the chat screen can suppress a redundant bottom `Working` footer underneath it.
+    /// already rendering an active inline progress indicator (`<focus> Xs` or `Working… Xs`),
+    /// so the chat screen can suppress a redundant bottom `Working…` footer underneath it.
+    ///
+    /// A trailing `.evidenceGroup` while the session is still streaming stays merged in its live
+    /// running state across inter-step gaps (after a tool completes and before the next step or
+    /// prose reply arrives), preventing a jarring `Worked for Xs ›` + separate `Working…` split.
     public func isActivelyShowingInlineProgress(
         isTrailingItem: Bool,
         isSessionStreaming: Bool
     ) -> Bool {
         guard isTrailingItem && isSessionStreaming else { return false }
         switch self {
-        case .evidenceGroup(_, let steps, let metadata):
-            return metadata.hasActiveWork
-                || steps.contains(where: { $0.status == .inProgress || $0.status == .pending })
+        case .evidenceGroup:
+            return true
         case .single(let step):
             guard step.type == .plannerResponse || step.type == .notifyUser,
                   step.status == .inProgress || step.status == .pending else {

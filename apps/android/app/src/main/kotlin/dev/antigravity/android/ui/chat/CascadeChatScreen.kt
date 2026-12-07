@@ -2462,7 +2462,8 @@ fun CascadeChatScreen(
                                 text = tr("Working…", "处理中…"),
                                 animated = !coordinator.isVerificationMode,
                                 modifier = Modifier
-                                    .padding(horizontal = 4.dp, vertical = 6.dp)
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 2.dp, vertical = 4.dp)
                                     .testTag("chat-inline-working-indicator"),
                             )
                         }
@@ -3353,8 +3354,9 @@ fun CascadeChatScreen(
                                 text = tr("Working…", "处理中…"),
                                 animated = !coordinator.isVerificationMode,
                                 modifier = Modifier
+                                    .fillMaxWidth()
                                     .padding(top = if (renderedRows.isEmpty()) 0.dp else 8.dp)
-                                    .padding(horizontal = 4.dp, vertical = 6.dp)
+                                    .padding(horizontal = 2.dp, vertical = 4.dp)
                                     .testTag("chat-inline-working-indicator"),
                             )
                         }
@@ -5044,7 +5046,7 @@ private fun EvidenceGroupHeaderRow(
     onTogglePlan: () -> Unit = {},
 ) {
     val colors = LocalAntigravityColors.current
-    val isRunning = isTrailingItem && isSessionStreaming && item.isRunningWork
+    val isRunning = isTrailingItem && isSessionStreaming
     val canExpandActions = item.steps.isNotEmpty()
     val plan = item.stepPlan?.takeIf { it.steps.isNotEmpty() }
     val baseDurationSeconds = remember(item.id, item.cachedWorkedDurationSeconds, item.steps.size) {
@@ -5057,7 +5059,12 @@ private fun EvidenceGroupHeaderRow(
             if (plan != null) {
                 StepPlanCard(plan = plan, isLive = !isVerificationMode, groupId = item.id)
             }
-            val focusLabel = item.latestFocus?.trim()?.takeIf { it.isNotEmpty() }
+            val focusLabel = if (item.isRunningWork) {
+                item.latestFocus?.trim()?.takeIf { it.isNotEmpty() }
+            } else {
+                null
+            }
+            val primaryLabel = focusLabel ?: tr("Working…", "处理中…")
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -5068,39 +5075,24 @@ private fun EvidenceGroupHeaderRow(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                if (focusLabel != null) {
-                    Text(
-                        text = focusLabel,
-                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.5.sp),
-                        color = colors.inkSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    LiveWorkedDurationText(
-                        groupId = item.id,
-                        baseDurationSeconds = baseDurationSeconds,
-                        startedAtEpochMs = item.startedAtEpochMs,
-                        isAnimated = !isVerificationMode,
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            fontSize = 13.sp,
-                            fontFamily = FontFamily.Monospace,
-                        ),
-                        color = colors.inkMuted,
-                    )
-                } else {
-                    LiveWorkedDurationText(
-                        groupId = item.id,
-                        baseDurationSeconds = baseDurationSeconds,
-                        startedAtEpochMs = item.startedAtEpochMs,
-                        isAnimated = !isVerificationMode,
-                        formatPrefix = tr("Working · ", "正在处理 · "),
-                        formatSuffix = "…",
-                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.5.sp),
-                        color = colors.inkSecondary,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                }
+                AntigravityWorkingIndicator(
+                    text = primaryLabel,
+                    animated = !isVerificationMode,
+                    showsLeadingIndicator = true,
+                    fontSize = 13.5.sp,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                LiveWorkedDurationText(
+                    groupId = item.id,
+                    baseDurationSeconds = baseDurationSeconds,
+                    startedAtEpochMs = item.startedAtEpochMs,
+                    isAnimated = !isVerificationMode,
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontSize = 13.sp,
+                        fontFamily = FontFamily.Monospace,
+                    ),
+                    color = colors.inkMuted,
+                )
                 if (canExpandActions) {
                     Icon(
                         imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ChevronRight,

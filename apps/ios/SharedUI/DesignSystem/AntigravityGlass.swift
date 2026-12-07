@@ -140,14 +140,17 @@ public struct AntigravityFourDotLoadingView: View {
 
 /// Leading periwinkle running-arc indicator with live rotation when connected to Antigravity Desktop.
 public struct AntigravityRunningArcIndicatorView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     public var isAnimated: Bool
+    public var size: CGFloat
 
-    public init(isAnimated: Bool = false) {
+    public init(isAnimated: Bool = false, size: CGFloat = 15) {
         self.isAnimated = isAnimated
+        self.size = size
     }
 
     public var body: some View {
-        if isAnimated {
+        if isAnimated && !reduceMotion {
             TimelineView(.periodic(from: .now, by: 0.033)) { context in
                 let angle = (context.date.timeIntervalSinceReferenceDate * 270.0)
                     .truncatingRemainder(dividingBy: 360.0)
@@ -159,17 +162,19 @@ public struct AntigravityRunningArcIndicatorView: View {
     }
 
     private func arcRing(angleDegrees: Double) -> some View {
-        ZStack {
+        let trackWidth = max(1.6, size * (2.0 / 15.0))
+        let arcWidth = max(1.8, size * (2.2 / 15.0))
+        return ZStack {
             Circle()
-                .stroke(AntigravityTheme.ringTrack, lineWidth: 2)
-                .frame(width: 15, height: 15)
+                .stroke(AntigravityTheme.ringTrack, lineWidth: trackWidth)
+                .frame(width: size, height: size)
             Circle()
                 .trim(from: 0.0, to: 0.32)
                 .stroke(
                     AntigravityTheme.statusRunning,
-                    style: StrokeStyle(lineWidth: 2.2, lineCap: .round)
+                    style: StrokeStyle(lineWidth: arcWidth, lineCap: .round)
                 )
-                .frame(width: 15, height: 15)
+                .frame(width: size, height: size)
                 .rotationEffect(.degrees(angleDegrees))
         }
     }
@@ -271,18 +276,26 @@ public struct AntigravityFloatingLoadingPill: View {
     }
 }
 
-/// Minimal borderless shimmering `Working…` indicator aligned with Antigravity Remote Control.
+/// Minimal leading-aligned shimmering `Working…` indicator paired with the periwinkle running arc,
+/// shared by standalone chat progress rows and live evidence group headers.
 public struct AntigravityWorkingIndicatorView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     public var title: String
     public var isAnimated: Bool
+    public var showsLeadingIndicator: Bool
+    public var fontSize: CGFloat
 
     public init(
         title: String = "Working…",
-        isAnimated: Bool = true
+        isAnimated: Bool = true,
+        showsLeadingIndicator: Bool = true,
+        fontSize: CGFloat = 13.5
     ) {
         self.title = title
         self.isAnimated = isAnimated
+        self.showsLeadingIndicator = showsLeadingIndicator
+        self.fontSize = fontSize
     }
 
     public var body: some View {
@@ -292,44 +305,52 @@ public struct AntigravityWorkingIndicatorView: View {
         let highlightColor = colorScheme == .dark
             ? Color(red: 0.95, green: 0.96, blue: 0.98)
             : Color(red: 0.08, green: 0.09, blue: 0.14)
+        let effectiveAnimated = isAnimated && !reduceMotion
 
-        if isAnimated {
-            TimelineView(.periodic(from: .now, by: 0.033)) { context in
-                let cycle = (context.date.timeIntervalSinceReferenceDate / 1.5)
-                    .truncatingRemainder(dividingBy: 1.0)
-                let center = -0.35 + cycle * 1.70
-                let leading = max(0.0, min(1.0, center - 0.28))
-                let middle = max(0.0, min(1.0, center))
-                let trailing = max(0.0, min(1.0, center + 0.28))
-
-                Text(title)
-                    .font(.system(size: 15, weight: .regular))
-                    .foregroundStyle(baseColor)
-                    .overlay {
-                        LinearGradient(
-                            stops: [
-                                .init(color: baseColor, location: leading),
-                                .init(color: highlightColor, location: middle),
-                                .init(color: baseColor, location: trailing)
-                            ],
-                            startPoint: .leading,
-                            endPoint: .trailing
-                        )
-                        .mask(
-                            Text(title)
-                                .font(.system(size: 15, weight: .regular))
-                        )
-                    }
-                    .lineLimit(1)
+        HStack(spacing: 6) {
+            if showsLeadingIndicator {
+                AntigravityRunningArcIndicatorView(isAnimated: effectiveAnimated, size: 14)
             }
-            .accessibilityLabel(title)
-        } else {
-            Text(title)
-                .font(.system(size: 15, weight: .regular))
-                .foregroundStyle(baseColor)
-                .lineLimit(1)
-                .accessibilityLabel(title)
+            if effectiveAnimated {
+                TimelineView(.periodic(from: .now, by: 0.033)) { context in
+                    let cycle = (context.date.timeIntervalSinceReferenceDate / 1.5)
+                        .truncatingRemainder(dividingBy: 1.0)
+                    let center = -0.35 + cycle * 1.70
+                    let leading = max(0.0, min(1.0, center - 0.28))
+                    let middle = max(0.0, min(1.0, center))
+                    let trailing = max(0.0, min(1.0, center + 0.28))
+
+                    Text(title)
+                        .font(.system(size: fontSize, weight: .regular))
+                        .foregroundStyle(baseColor)
+                        .overlay {
+                            LinearGradient(
+                                stops: [
+                                    .init(color: baseColor, location: leading),
+                                    .init(color: highlightColor, location: middle),
+                                    .init(color: baseColor, location: trailing)
+                                ],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                            .mask(
+                                Text(title)
+                                    .font(.system(size: fontSize, weight: .regular))
+                            )
+                        }
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+            } else {
+                Text(title)
+                    .font(.system(size: fontSize, weight: .regular))
+                    .foregroundStyle(baseColor)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
         }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(title)
     }
 }
 
