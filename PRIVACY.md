@@ -36,7 +36,6 @@ Every sensitive device permission is requested **just in time** and is optional 
 
 - **Camera (`CAMERA` / `NSCameraUsageDescription`)**: Used solely to scan Remote Control pairing QR codes on-device (using on-device barcode decoding). Camera frames are processed locally and are never saved, uploaded, or shared.
 - **Microphone & Speech Recognition (`RECORD_AUDIO` / `NSMicrophoneUsageDescription` / `NSSpeechRecognitionUsageDescription`)**: Used solely when you actively tap the voice dictation control to transcribe spoken prompts into the composer. Pocket AGY never records audio in the background.
-- **Biometrics (`USE_BIOMETRIC` / `NSFaceIDUsageDescription`)**: Used solely to confirm sensitive agent approval gates (such as terminal command execution or file permissions) using your device's native BiometricPrompt / Face ID hardware. Biometric templates never leave the system hardware enclave and are never accessible to Pocket AGY.
 - **Notifications & Foreground Service (`POST_NOTIFICATIONS`, `POST_PROMOTED_NOTIFICATIONS`, `FOREGROUND_SERVICE_DATA_SYNC`)**: Used solely while a user-initiated agent run is active to display live progress updates and interactive approval prompts on the lock screen or notification shade (Android 16 Live Updates / iOS Live Activities).
 - **Local Network (`NSLocalNetworkUsageDescription`)**: Used on iOS when connecting directly to your self-hosted Antigravity Desktop or Companion Bridge on your LAN or Tailscale network.
 
@@ -98,7 +97,6 @@ Material updates to this Privacy Policy will be committed directly to this docum
 ### 3. 权限用途说明
 - **相机**：仅在用户主动扫码配对时于本机识别远程控制二维码，不保存或上传任何图像。
 - **麦克风与语音识别**：仅在用户主动点击语音输入时用于将口述内容转写为提示词，绝不后台录音。
-- **生物识别（指纹 / 面容）**：仅用于在本地确认高风险代理操作（如终端命令执行、文件权限审批），应用无法读取生物特征数据。
 - **通知与前台服务（`FOREGROUND_SERVICE_DATA_SYNC` / 实时进度通知）**：仅在用户主动触发代理任务运行时，用于实时展示运行进度与审批门控提醒。
 
 ### 4. 离线演示模式

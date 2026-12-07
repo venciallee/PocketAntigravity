@@ -36,11 +36,10 @@
 }
 
 # ------------------------------------------------------------------------------
-# Android Manifest Components, Glance Widgets, Foreground Service & Biometric Trampoline
+# Android Manifest Components, Glance Widgets & Foreground Service
 # ------------------------------------------------------------------------------
 -keep class dev.antigravity.android.AntigravityApplication { *; }
 -keep class dev.antigravity.android.MainActivity { *; }
--keep class dev.antigravity.android.ui.liveprogress.BiometricApprovalTrampolineActivity { *; }
 -keep class dev.antigravity.android.ui.liveprogress.AgentProgressForegroundService { *; }
 -keep class dev.antigravity.android.ui.liveprogress.LiveProgressActionReceiver { *; }
 -keep class dev.antigravity.android.ui.liveprogress.AntigravityAgentsGlanceReceiver { *; }
@@ -78,8 +77,7 @@
 -dontwarn androidx.camera.**
 
 # ------------------------------------------------------------------------------
-# AndroidX Biometric & Jetpack Glance
+# Jetpack Glance
 # ------------------------------------------------------------------------------
--keep class androidx.biometric.** { *; }
 -keep class androidx.glance.** { *; }
 -dontwarn androidx.glance.**

@@ -7,17 +7,14 @@ import ActivityKit
 #if canImport(WidgetKit)
 import WidgetKit
 #endif
-#if canImport(LocalAuthentication)
-import LocalAuthentication
-#endif
 
-// MARK: - Live Activity AppIntents (Face ID Biometric Approval, Deny & Stop)
+// MARK: - Live Activity AppIntents (Approve, Deny & Stop)
 
-/// AppIntent enabling Face ID-gated command approval directly from the Expanded Dynamic Island (`UE13`).
+/// AppIntent enabling command approval directly from the Expanded Dynamic Island (`UE13`).
 public struct ApproveWaitingStepIntent: AppIntent {
     public static let title: LocalizedStringResource = "Approve Waiting Step"
     public static let description = IntentDescription(
-        "Authenticates with Face ID (LAContext) and approves the waiting Antigravity command over Connect-RPC."
+        "Approves the waiting Antigravity command over Connect-RPC."
     )
 
     @Parameter(title: "Cascade ID")
@@ -37,17 +34,11 @@ public struct ApproveWaitingStepIntent: AppIntent {
     }
 
     public func perform() async throws -> some IntentResult {
-        let outcome = await LiveActivityBiometricGate.evaluate(
-            reason: "Approve terminal command execution on paired host"
-        )
-        guard outcome == .verified || outcome == .unavailable else {
-            return .result()
-        }
         await LiveActivityIntentDispatcher.dispatchApproval(
             cascadeId: cascadeId,
             stepIndex: stepIndex,
             approved: true,
-            faceIdVerified: outcome == .verified
+            faceIdVerified: false
         )
         return .result()
     }
@@ -186,34 +177,6 @@ private enum LiveActivityIntentDispatcher {
     }
 }
 
-private enum LiveActivityBiometricGate {
-    enum Outcome: Sendable {
-        case verified
-        case unavailable
-        case failedOrCancelled
-    }
-
-    static func evaluate(reason: String) async -> Outcome {
-        #if canImport(LocalAuthentication)
-        return await withCheckedContinuation { (continuation: CheckedContinuation<Outcome, Never>) in
-            let context = LAContext()
-            var authError: NSError?
-            guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &authError) else {
-                continuation.resume(returning: .unavailable)
-                return
-            }
-            context.evaluatePolicy(
-                .deviceOwnerAuthenticationWithBiometrics,
-                localizedReason: reason
-            ) { success, _ in
-                continuation.resume(returning: success ? .verified : .failedOrCancelled)
-            }
-        }
-        #else
-        return .unavailable
-        #endif
-    }
-}
 
 /// AppIntent rejecting a waiting step directly from the Expanded Dynamic Island (`UE13`).
 public struct DenyWaitingStepIntent: AppIntent {
@@ -492,8 +455,8 @@ public struct AntigravityLiveActivityWidget: Widget {
                                         stepIndex: context.state.currentStepIndex
                                     )) {
                                         HStack(spacing: 5) {
-                                            Image(systemName: "faceid")
-                                                .font(.system(size: 13, weight: .semibold))
+                                            Image(systemName: "checkmark")
+                                                .font(.system(size: 13, weight: .bold))
                                             Text(LiveActivityLocale.t("Allow", "确认", isChinese: isZh))
                                                 .font(.system(size: 13, weight: .bold))
                                         }
@@ -923,30 +886,14 @@ public struct AntigravityLiveActivityView: View {
                 Spacer()
 
                 if state.phase == .waitingApproval && !effectiveStale {
-                    if state.pendingApprovalCommand != nil {
-                        Button(intent: ApproveWaitingStepIntent(
-                            cascadeId: focusCascadeId,
-                            stepIndex: state.currentStepIndex
-                        )) {
-                            Text(LiveActivityLocale.t("Allow", "确认", isChinese: isZh))
-                                .font(.system(size: 12, weight: .bold))
-                                .foregroundStyle(AntigravityTheme.inkOnAmberCTA)
-                                .padding(.horizontal, 14)
-                                .frame(minHeight: 44)
-                                .background(AntigravityTheme.statusWaiting)
-                                .clipShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
-                    } else {
-                        Link(destination: URL(string: "pocketagy://cascade/\(focusCascadeId)")!) {
-                            Text(LiveActivityLocale.t("Review", "确认", isChinese: isZh))
-                                .font(.system(size: 12, weight: .bold))
-                                .foregroundStyle(AntigravityTheme.inkOnAmberCTA)
-                                .padding(.horizontal, 14)
-                                .frame(minHeight: 44)
-                                .background(AntigravityTheme.statusWaiting)
-                                .clipShape(Capsule())
-                        }
+                    Link(destination: URL(string: "pocketagy://cascade/\(focusCascadeId)")!) {
+                        Text(LiveActivityLocale.t("Review", "确认", isChinese: isZh))
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(AntigravityTheme.inkOnAmberCTA)
+                            .padding(.horizontal, 14)
+                            .frame(minHeight: 44)
+                            .background(AntigravityTheme.statusWaiting)
+                            .clipShape(Capsule())
                     }
                 }
             }
@@ -1465,11 +1412,11 @@ public struct AntigravityLiveActivitySpecShowcaseView: View {
                         .buttonStyle(.plain)
 
                         Button {
-                            authenticateShowcaseFaceID()
+                            isWaitingApproved = true
                         } label: {
                             HStack(spacing: 4) {
-                                Image(systemName: "faceid")
-                                    .font(.system(size: 11.5, weight: .semibold))
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 11.5, weight: .bold))
                                 Text(isWaitingApproved ? "Allowed" : "Allow")
                                     .font(.system(size: 11.5, weight: .bold))
                             }
@@ -1533,7 +1480,7 @@ public struct AntigravityLiveActivitySpecShowcaseView: View {
                         }
                         Spacer(minLength: 4)
                         Button {
-                            authenticateShowcaseFaceID()
+                            isWaitingApproved = true
                         } label: {
                             Text("Review")
                                 .font(.system(size: 11, weight: .bold))
@@ -1581,16 +1528,5 @@ public struct AntigravityLiveActivitySpecShowcaseView: View {
                 .lineLimit(compactMode ? 1 : 2)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func authenticateShowcaseFaceID() {
-        Task {
-            let outcome = await LiveActivityBiometricGate.evaluate(
-                reason: "Approve terminal command execution"
-            )
-            if outcome == .verified || outcome == .unavailable {
-                isWaitingApproved = true
-            }
-        }
     }
 }

@@ -178,15 +178,27 @@ public final class AntigravitySessionStore {
     }
     public var stepsByCascadeId: [String: [CascadeStep]] = [:] {
         didSet {
+            guard !isApplyingPrecomputedSteps else { return }
             guard !displayItemsCacheByCascadeId.isEmpty else { return }
             let cachedKeys = Array(displayItemsCacheByCascadeId.keys)
             for cid in cachedKeys {
-                if stepsByCascadeId[cid] != oldValue[cid] {
+                let newSteps = stepsByCascadeId[cid]
+                let oldSteps = oldValue[cid]
+                // Fast O(1) structural check before any deep comparison; avoids O(N) main-thread diffs on large histories.
+                let definitelyChanged = (newSteps?.count != oldSteps?.count)
+                    || (newSteps?.last?.stepIndex != oldSteps?.last?.stepIndex)
+                    || (newSteps?.last?.status != oldSteps?.last?.status)
+                    || (newSteps?.last?.plannerResponse?.response.count != oldSteps?.last?.plannerResponse?.response.count)
+                    || (newSteps?.first?.stepIndex != oldSteps?.first?.stepIndex)
+                if definitelyChanged || ((newSteps?.count ?? 0) <= 64 && newSteps != oldSteps) {
                     displayItemsCacheByCascadeId.removeValue(forKey: cid)
+                    displayItemsRevisionByCascadeId[cid] = (displayItemsRevisionByCascadeId[cid] ?? 0) &+ 1
                 }
             }
         }
     }
+    /// Monotonic revision per cascade bumped whenever precomputed `displayItems` are updated.
+    public internal(set) var displayItemsRevisionByCascadeId: [String: UInt64] = [:]
     public var pendingSubagentWaitingStepsByCascadeId: [String: [CascadeStep]] = [:]
     public var expandedThinkingStepIds: Set<String> = []
     public var expandedEvidenceGroupIds: Set<String> = []
@@ -871,7 +883,54 @@ public final class AntigravitySessionStore {
     internal var lastAutomationsSyncAt: Date? = nil
     internal var syncedConfigCascadeIds: Set<String> = []
     internal var stepSyncGeneration: UInt64 = 0
+    @ObservationIgnored internal let projectionEngine = SessionProjectionEngine()
     @ObservationIgnored internal var displayItemsCacheByCascadeId: [String: [CascadeDisplayItem]] = [:]
+    @ObservationIgnored internal var projectionEpochByCascadeId: [String: UInt64] = [:]
+    @ObservationIgnored internal var activeDisplayProjectionTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored internal var isApplyingPrecomputedSteps: Bool = false
+
+    /// Schedules off-main canonicalization, `buildDisplayItems`, and embed harvesting via `SessionProjectionEngine`,
+    /// publishing the immutable snapshot back on `@MainActor` only if no newer epoch has superseded it.
+    internal func scheduleOffMainChatProjection(
+        cascadeId: String,
+        steps: [CascadeStep],
+        includeEmbedHarvest: Bool = true,
+        applyStepsToStore: Bool = true
+    ) {
+        guard !cascadeId.isEmpty else { return }
+        let nextEpoch = (projectionEpochByCascadeId[cascadeId] ?? 0) &+ 1
+        projectionEpochByCascadeId[cascadeId] = nextEpoch
+        activeDisplayProjectionTasks[cascadeId]?.cancel()
+        let engine = projectionEngine
+        activeDisplayProjectionTasks[cascadeId] = Task(priority: .userInitiated) { [weak self] in
+            guard let projection = await engine.buildChatProjection(
+                cascadeId: cascadeId,
+                steps: steps,
+                epoch: nextEpoch,
+                includeEmbedHarvest: includeEmbedHarvest
+            ) else {
+                return
+            }
+            guard !Task.isCancelled else { return }
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                guard self.projectionEpochByCascadeId[cascadeId] == nextEpoch else { return }
+                self.displayItemsCacheByCascadeId[cascadeId] = projection.displayItems
+                if applyStepsToStore {
+                    self.isApplyingPrecomputedSteps = true
+                    self.stepsByCascadeId[cascadeId] = projection.canonicalSteps
+                    self.isApplyingPrecomputedSteps = false
+                }
+                for embed in projection.harvestedEmbeds {
+                    if self.resolvedEmbedCache[embed.normalizedPath]?.textContent != embed.textContent {
+                        self.storeResolvedEmbedInCache(embed)
+                    }
+                }
+                self.displayItemsRevisionByCascadeId[cascadeId] = projection.revision
+                self.activeDisplayProjectionTasks.removeValue(forKey: cascadeId)
+            }
+        }
+    }
     @ObservationIgnored internal var activeStepSyncCascadeId: String? = nil
     @ObservationIgnored internal var activeStepSyncPollsUntilIdle: Bool = false
     @ObservationIgnored internal var activeForegroundStepSyncCount: Int = 0

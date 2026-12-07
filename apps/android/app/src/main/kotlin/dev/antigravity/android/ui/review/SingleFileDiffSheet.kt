@@ -37,7 +37,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -92,8 +92,8 @@ fun SingleFileDiffSheet(
     val colors = LocalAntigravityColors.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val chatState by coordinator.chatState.collectAsState()
-    val reviewState by coordinator.reviewStore.state.collectAsState()
+    val chatState by coordinator.chatState.collectAsStateWithLifecycle()
+    val reviewState by coordinator.reviewStore.state.collectAsStateWithLifecycle()
 
     val matchedStep = remember(chatState.activeSteps, filePath, stepIndex) {
         if (stepIndex != null) {

@@ -2553,6 +2553,11 @@ public struct AgentsSidebarDrawerPanelView: View {
                 recentsDisplayName: recentsDisplayName
             )
 
+            // Reset scroll offset and sticky header state whenever filter/grouping changes so
+            // shrinking the list (e.g., enabling Archived Only while scrolled down) never leaves
+            // the LazyVStack viewport stranded on a blank offset.
+            let drawerScrollResetKey = "\(store.displayOptions.archivedOnly)|\(store.displayOptions.filterScopeLabel)|\(store.displayOptions.groupBy.rawValue)"
+
             // Single flat LazyVStack (zero nested LazyVStacks) to avoid SwiftUI iOS 18+/26 lazy virtualization
             // collapse / blank-viewport bugs while scrolling long lists. Sticky headers track per-row frames.
             ScrollView(.vertical, showsIndicators: false) {
@@ -2661,6 +2666,40 @@ public struct AgentsSidebarDrawerPanelView: View {
                         .padding(.vertical, 36)
                         .accessibilityElement(children: .combine)
                         .accessibilityIdentifier("sidebar-loading-state")
+                    } else if !hasAnyVisibleDrawerContent && searchQuery.isEmpty && (store.displayOptions.archivedOnly || store.displayOptions.filterScopeLabel != "All conversations") {
+                        VStack(spacing: 10) {
+                            Image(systemName: store.displayOptions.archivedOnly ? "archivebox" : "line.3.horizontal.decrease.circle")
+                                .font(.system(size: 22, weight: .regular))
+                                .foregroundStyle(AntigravityTheme.textMuted)
+                            Text(
+                                store.displayOptions.archivedOnly
+                                    ? lang.t("No archived conversations", "暂无已归档对话")
+                                    : lang.t("No matching conversations", "暂无符合条件的对话")
+                            )
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(AntigravityTheme.textSecondary)
+                            Button {
+                                store.updateDisplayOptions {
+                                    $0.archivedOnly = false
+                                    $0.filterScopeLabel = "All conversations"
+                                }
+                            } label: {
+                                Text(lang.t("Show all conversations", "显示全部对话"))
+                                    .font(.system(size: 13.5, weight: .medium))
+                                    .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 7)
+                                    .background(
+                                        Capsule()
+                                            .fill(AntigravityTheme.accentPeriwinkle.opacity(0.14))
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("btn-sidebar-clear-filter")
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 36)
+                        .accessibilityIdentifier("sidebar-empty-filter-state")
                     }
                 }
                 .padding(.bottom, 16)
@@ -2674,6 +2713,7 @@ public struct AgentsSidebarDrawerPanelView: View {
                     }
                 }
             }
+            .id(drawerScrollResetKey)
             .onScrollGeometryChange(for: Double.self) { geometry in
                 Double(geometry.contentOffset.y + geometry.contentInsets.top)
             } action: { _, offsetY in
@@ -2685,6 +2725,9 @@ public struct AgentsSidebarDrawerPanelView: View {
                         store.requestPreloadForVisibleConversation(id)
                     }
                 }
+            }
+            .onChange(of: drawerScrollResetKey) { _, _ in
+                stickyTracker.reset()
             }
             .onChange(of: flatLayout.stickyIndexMap, initial: true) { _, indexMap in
                 stickyTracker.updateIndexMap(indexMap)
@@ -3960,6 +4003,9 @@ private struct GlobalConversationSearchSheet: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var isSearchFieldFocused: Bool
     @State private var query: String = ""
+    @State private var debouncedMatches: [CascadeSummary] = []
+    @State private var hasComputedInitialMatches: Bool = false
+    @State private var searchTask: Task<Void, Never>? = nil
     @State private var preloadCoalescer = DrawerScrollPreloadCoalescer()
 
     private var lang: AppLanguage {
@@ -3970,26 +4016,68 @@ private struct GlobalConversationSearchSheet: View {
         query.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private var matchingConversations: [CascadeSummary] {
-        let q = trimmedQuery.lowercased()
+    private func baseSearchPool() -> (summaries: [CascadeSummary], titlesById: [String: String]) {
         let isLive = !store.isVerificationMode || store.hasPairedBackend || store.isLiveBackendConnected
         var seenIds = Set<String>()
-        let base = store.summaries.filter {
-            !$0.isArchived
-                && !store.isUnsentLocalNewConversation($0.cascadeId)
-                && (!isLive || store.summaryMatchesHostScope($0))
-                && seenIds.insert($0.id).inserted
+        var pool: [CascadeSummary] = []
+        pool.reserveCapacity(store.summaries.count)
+        var titles: [String: String] = [:]
+        titles.reserveCapacity(store.summaries.count)
+        for s in store.summaries {
+            guard !s.isArchived,
+                  !store.isUnsentLocalNewConversation(s.cascadeId),
+                  (!isLive || store.summaryMatchesHostScope(s)),
+                  seenIds.insert(s.id).inserted else {
+                continue
+            }
+            pool.append(s)
+            titles[s.cascadeId] = store.displayTitle(for: s)
         }
-        guard !q.isEmpty else { return Array(base.prefix(12)) }
-        return base.filter {
-            store.displayTitle(for: $0).lowercased().contains(q)
-                || $0.projectSlug.lowercased().contains(q)
-                || $0.statusSubtitle.lowercased().contains(q)
+        return (pool, titles)
+    }
+
+    private func scheduleOffMainSearch(immediate: Bool) {
+        searchTask?.cancel()
+        let currentQuery = trimmedQuery
+        let (pool, titlesById) = baseSearchPool()
+        if currentQuery.isEmpty {
+            debouncedMatches = Array(pool.prefix(12))
+            hasComputedInitialMatches = true
+            return
+        }
+        if immediate || store.isVerificationMode {
+            let q = currentQuery.lowercased()
+            debouncedMatches = pool.filter { s in
+                let title = titlesById[s.cascadeId] ?? s.title
+                return title.lowercased().contains(q)
+                    || s.projectSlug.lowercased().contains(q)
+                    || s.statusSubtitle.lowercased().contains(q)
+            }
+            hasComputedInitialMatches = true
+            return
+        }
+        searchTask = Task {
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled else { return }
+            let matches = await Task.detached(priority: .userInitiated) {
+                let q = currentQuery.lowercased()
+                return pool.filter { s in
+                    let title = titlesById[s.cascadeId] ?? s.title
+                    return title.lowercased().contains(q)
+                        || s.projectSlug.lowercased().contains(q)
+                        || s.statusSubtitle.lowercased().contains(q)
+                }
+            }.value
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                debouncedMatches = matches
+                hasComputedInitialMatches = true
+            }
         }
     }
 
     var body: some View {
-        let results = matchingConversations
+        let results = hasComputedInitialMatches ? debouncedMatches : Array(baseSearchPool().summaries.prefix(12))
         VStack(spacing: 0) {
             AntigravityLiquidGlassSearchField(
                 text: $query,
@@ -4003,6 +4091,19 @@ private struct GlobalConversationSearchSheet: View {
             .padding(.horizontal, 16)
             .padding(.top, 20)
             .padding(.bottom, 12)
+            .onAppear {
+                scheduleOffMainSearch(immediate: true)
+            }
+            .onChange(of: query) { _, _ in
+                scheduleOffMainSearch(immediate: false)
+            }
+            .onChange(of: store.summaries.count) { _, _ in
+                scheduleOffMainSearch(immediate: trimmedQuery.isEmpty)
+            }
+            .onDisappear {
+                searchTask?.cancel()
+                searchTask = nil
+            }
 
             if results.isEmpty {
                 VStack(spacing: 10) {
