@@ -329,8 +329,9 @@ fun SlashMenuOverlayScreen(
     val settingsState by coordinator.settingsStore.state.collectAsState()
     val chatState by coordinator.chatState.collectAsState()
     val syncState by coordinator.syncState.collectAsState()
+    val connectionState by coordinator.connectionState.collectAsState()
     val isRemoteSession = if (showHomeBackdrop) {
-        coordinator.connectionState.collectAsState().value.selectedHostScope is dev.antigravity.shared.model.AgentsHostFilterScope.AntigravityCloud
+        connectionState.selectedHostScope is dev.antigravity.shared.model.AgentsHostFilterScope.AntigravityCloud
     } else {
         val activeSummary = syncState.summaries.firstOrNull { it.cascadeId == chatState.activeCascadeId }
         coordinator.isSummaryCloudRuntime(chatState.activeCascadeId, activeSummary)

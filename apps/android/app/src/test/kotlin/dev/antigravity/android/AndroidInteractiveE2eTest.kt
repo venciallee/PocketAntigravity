@@ -6895,6 +6895,10 @@ class AndroidInteractiveE2eTest {
                                       ]
                                     }
                                 """.trimIndent()
+                                path.endsWith("/SearchFiles") -> {
+                                    statusLine = "HTTP/1.1 404 Not Found"
+                                    """{"code":"unimplemented","message":"SearchFiles not implemented"}"""
+                                }
                                 path.endsWith("/SearchWorkspaceFiles") -> {
                                     searchHits.incrementAndGet()
                                     if (returnSearchServerError.get()) {
@@ -8654,7 +8658,7 @@ class AndroidInteractiveE2eTest {
                                     }
                                 """.trimIndent()
                                 path.endsWith("/GetCascadeTrajectorySteps") -> """{"steps":[]}"""
-                                path.endsWith("/SearchWorkspaceFiles") -> {
+                                path.endsWith("/SearchFiles") || path.endsWith("/SearchWorkspaceFiles") -> {
                                     searchCalls.incrementAndGet()
                                     """
                                     {
