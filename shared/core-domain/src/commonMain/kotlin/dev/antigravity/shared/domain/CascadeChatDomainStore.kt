@@ -13,6 +13,8 @@ import dev.antigravity.shared.model.ComposerAttachmentChip
 import dev.antigravity.shared.model.ConversationTurnSummary
 import dev.antigravity.shared.model.CortexStepStatus
 import dev.antigravity.shared.model.CortexStepType
+import dev.antigravity.shared.model.ForkConversationResult
+import dev.antigravity.shared.model.ForkConversationTarget
 import dev.antigravity.shared.model.InteractionDecision
 import dev.antigravity.shared.model.MessageDeliveryStrategy
 import dev.antigravity.shared.model.MessageFeedbackKind
@@ -120,6 +122,9 @@ public data class CascadeChatState(
     public val inFlightForegroundSyncCascadeIds: Set<String> = emptySet(),
     public val stepFeedbackByStepId: Map<String, MessageFeedbackKind> = emptyMap(),
     public val pendingOptimisticStepIndicesByCascadeId: Map<String, Set<Int>> = emptyMap(),
+    public val isForkingConversation: Boolean = false,
+    public val forkProgressTarget: ForkConversationTarget? = null,
+    public val forkWarningText: String? = null,
     public val pendingSubagentWaitingStepsByCascadeId: Map<String, List<CascadeStep>> = emptyMap(),
 ) {
     public fun isPendingOptimisticStep(cascadeId: String, stepIndex: Int): Boolean =
@@ -997,6 +1002,99 @@ public class CascadeChatDomainStore(
             )
         }
         return !rolledBack
+    }
+
+    public fun dismissForkWarning() {
+        _state.update { it.copy(forkWarningText = null) }
+    }
+
+    /**
+     * Forks [cascadeId] at [forkAtStepIndex] into a new conversation (`LanguageServerService/ForkConversation`
+     * on Desktop/Relay or `JetskiRemoteAgentProxyService/ForkConversation` on Cloud Direct), matching
+     * Antigravity Browser 2.38.0 (`Yhd`).
+     *
+     * Pre-seeds the forked conversation's steps up to `result.forkedAtStepIndex` locally so opening
+     * the new conversation renders immediately without a blank flash while authoritative sync catches up.
+     */
+    @Throws(Throwable::class)
+    public suspend fun forkConversation(
+        client: AntigravityKmpRpcClient?,
+        cascadeId: String,
+        forkAtStepIndex: Int,
+        target: ForkConversationTarget = ForkConversationTarget.CURRENT_WORKSPACE,
+        sourceWorkspaceUris: List<String> = emptyList(),
+        isCloud: Boolean = false,
+        instanceUuidOverride: String? = null,
+    ): ForkConversationResult? {
+        val targetCascadeId = cascadeId.ifBlank { _state.value.activeCascadeId }.trim()
+        if (targetCascadeId.isEmpty()) return null
+        if (_state.value.isForkingConversation) return null
+
+        _state.update {
+            it.copy(
+                isForkingConversation = true,
+                forkProgressTarget = target,
+                forkWarningText = null,
+                stepLoadErrorText = null,
+            )
+        }
+        return try {
+            val result: ForkConversationResult? = if (isVerificationMode || client == null) {
+                val effectiveIdx = forkAtStepIndex.coerceAtLeast(0)
+                ForkConversationResult(
+                    newCascadeId = "cas-fork-${currentTimeMillis()}",
+                    newWorkspaceUri = sourceWorkspaceUris.firstOrNull().orEmpty(),
+                    forkedAtStepIndex = effectiveIdx,
+                )
+            } else {
+                performLiveCapabilityWrite(
+                    client = client,
+                    capability = HostCapability.FORK_CONVERSATION,
+                    onUnsupported = { msg ->
+                        _state.update { it.copy(stepLoadErrorText = msg) }
+                        onCapabilityError(msg)
+                    },
+                    rollback = {},
+                ) { rpc ->
+                    rpc.forkConversation(
+                        sourceCascadeId = targetCascadeId,
+                        forkAtStepIndex = forkAtStepIndex,
+                        target = target,
+                        sourceWorkspaceUris = sourceWorkspaceUris,
+                        isCloud = isCloud,
+                        instanceUuidOverride = instanceUuidOverride,
+                    )
+                }
+            }
+            if (result != null && result.newCascadeId.isNotBlank()) {
+                val effectiveStepIndex = if (result.forkedAtStepIndex >= 0) result.forkedAtStepIndex else forkAtStepIndex
+                val sourceSteps = _state.value.stepsByCascadeId[targetCascadeId].orEmpty()
+                if (sourceSteps.isNotEmpty()) {
+                    val seededSteps = sourceSteps
+                        .asSequence()
+                        .filter { effectiveStepIndex < 0 || it.stepIndex <= effectiveStepIndex }
+                        .filter { !it.isQueuedInOutbox }
+                        .map { step ->
+                            step.copy(cascadeId = result.newCascadeId)
+                        }
+                        .toList()
+                    if (seededSteps.isNotEmpty()) {
+                        putSteps(result.newCascadeId, seededSteps)
+                    }
+                }
+                if (result.warnings.isNotEmpty()) {
+                    _state.update { it.copy(forkWarningText = result.warnings.joinToString("\n")) }
+                }
+            }
+            result
+        } finally {
+            _state.update {
+                it.copy(
+                    isForkingConversation = false,
+                    forkProgressTarget = null,
+                )
+            }
+        }
     }
 
     /**

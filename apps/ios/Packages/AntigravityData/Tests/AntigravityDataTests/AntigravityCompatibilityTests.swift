@@ -7417,6 +7417,145 @@ final class AntigravityCompatibilityTests: XCTestCase {
             "Sparse PROD_UI live update must not duplicate the user bubble"
         )
     }
+
+    @MainActor
+    func testForkConversationDesktopCloudDirectProtoAndStoreNavigationParity() async throws {
+        // 1. Capability registration & resilient enum decoding
+        XCTAssertEqual(HostCapability.capability(forMethod: "ForkConversation"), .forkConversation)
+        XCTAssertTrue(HostCapability.allRegisteredMethods.contains("ForkConversation"))
+        let decodedUnknown = try JSONDecoder().decode(
+            ForkConversationTarget.self,
+            from: Data("\"FORK_TARGET_FUTURE_V99\"".utf8)
+        )
+        XCTAssertEqual(decodedUnknown, .unspecified)
+        XCTAssertEqual(ForkConversationTarget.fromRawOrWire("2"), .newWorktree)
+
+        // 2. Step eligibility & targets (matching Antigravity Browser 2.38.0)
+        let doneAssistant = CascadeStep(
+            cascadeId: "cas-swift-src",
+            stepIndex: 1,
+            type: .plannerResponse,
+            status: .done,
+            plannerResponse: PlannerResponsePayload(response: "Forkable response")
+        )
+        XCTAssertTrue(ForkConversationResult.canForkAssistantStep(doneAssistant, isCloudConversation: false))
+        XCTAssertFalse(ForkConversationResult.canForkAssistantStep(doneAssistant, isCloudConversation: true))
+        XCTAssertFalse(ForkConversationResult.canForkAssistantStep(doneAssistant, isCloudConversation: false, isStepActivelyStreaming: true))
+        XCTAssertEqual(ForkConversationResult.availableTargets(hasWorkspace: true), [.currentWorkspace, .newWorktree])
+        XCTAssertEqual(ForkConversationResult.availableTargets(hasWorkspace: false), [.currentWorkspace])
+
+        // 3. Direct Cloud protobuf encoding/decoding round-trip
+        let protoReq = DirectOnePlatformCodec.encodeForkConversationRequest(
+            sourceConversationId: "cas-cloud-swift",
+            target: .currentWorkspace,
+            forkStepIndex: 3
+        )
+        XCTAssertFalse(protoReq.isEmpty)
+        var respWriter = DirectOnePlatformCodec.ProtoWriter()
+        respWriter.writeStringField(1, "cas-cloud-forked")
+        respWriter.writeStringField(2, "cloud://project/sample")
+        respWriter.writeStringField(3, "sample-project")
+        respWriter.writeInt32Field(4, 3, writeIfZero: true)
+        respWriter.writeStringField(5, "proj-9")
+        respWriter.writeStringField(6, "env-3")
+        respWriter.writeStringField(7, "Using latest workspace state.")
+        let decodedProto = DirectOnePlatformCodec.decodeForkConversationResponse(respWriter.data)
+        XCTAssertEqual(decodedProto.newCascadeId, "cas-cloud-forked")
+        XCTAssertEqual(decodedProto.newWorkspaceUri, "cloud://project/sample")
+        XCTAssertEqual(decodedProto.newWorkspaceName, "sample-project")
+        XCTAssertEqual(decodedProto.forkedAtStepIndex, 3)
+        XCTAssertEqual(decodedProto.newProjectId, "proj-9")
+        XCTAssertEqual(decodedProto.newEnvironmentId, "env-3")
+        XCTAssertEqual(decodedProto.warnings, ["Using latest workspace state."])
+
+        // 4. Desktop Connect-RPC + Store end-to-end: pre-seeds steps, inserts summary stub, selects new cascade, surfaces warnings
+        let recordedBodies = LockedArray<(String, Int, String)>()
+        let session = makeMockSession { req in
+            let path = req.url?.path ?? ""
+            let bodyData: Data = {
+                if let b = req.httpBody { return b }
+                guard let stream = req.httpBodyStream else { return Data() }
+                stream.open()
+                defer { stream.close() }
+                var out = Data()
+                var buf = [UInt8](repeating: 0, count: 4096)
+                while stream.hasBytesAvailable {
+                    let n = stream.read(&buf, maxLength: buf.count)
+                    if n <= 0 { break }
+                    out.append(buf, count: n)
+                }
+                return out
+            }()
+            let resp = HTTPURLResponse(
+                url: req.url ?? URL(string: "http://127.0.0.1")!,
+                statusCode: 200,
+                httpVersion: nil,
+                headerFields: ["Content-Type": "application/json"]
+            )!
+            if path.hasSuffix("/ForkConversation") {
+                if let obj = try? JSONSerialization.jsonObject(with: bodyData) as? [String: Any] {
+                    recordedBodies.append((
+                        obj["sourceCascadeId"] as? String ?? "",
+                        obj["forkAtStepIndex"] as? Int ?? -1,
+                        obj["targetForkWorkspace"] as? String ?? ""
+                    ))
+                }
+                let payload = #"{"newCascadeId":"cas-swift-forked-1","newWorkspaceUri":"file:///Users/dev/sample-wt","newWorkspaceName":"sample-wt","forkedAtStepIndex":1,"warnings":["Created clean git worktree."]}"#
+                return (resp, Data(payload.utf8))
+            }
+            return (resp, Data("{}".utf8))
+        }
+
+        let host = RemoteHostInstance(
+            instanceId: "swift-fork-host",
+            hostname: "demo-mac",
+            version: "2.38.0",
+            channel: .directHost,
+            endpointURL: URL(string: "http://127.0.0.1:42112")!,
+            isOnline: true
+        )
+        let client = AntigravityRPCClient(host: host, csrfToken: "csrf-swift-fork", urlSession: session)
+        let store = AntigravitySessionStore(activeHost: host)
+        store.isVerificationMode = false
+        store.hasPairedBackend = true
+        store.isLiveBackendConnected = true
+        store.rpcClient = client
+        store.summaries = [
+            CascadeSummary(
+                cascadeId: "cas-swift-src",
+                title: "Refactor Router",
+                projectSlug: "sample-svc",
+                workspaceUri: "file:///Users/dev/sample-svc",
+                branchName: "main",
+                status: .done,
+                stepCount: 3
+            )
+        ]
+        store.activeCascadeId = "cas-swift-src"
+        store.stepsByCascadeId["cas-swift-src"] = [
+            CascadeStep(cascadeId: "cas-swift-src", stepIndex: 0, type: .userInput, status: .done, userInput: "Inspect router"),
+            doneAssistant,
+            CascadeStep(cascadeId: "cas-swift-src", stepIndex: 2, type: .userInput, status: .done, userInput: "Later turn")
+        ]
+
+        store.forkConversation(fromStep: doneAssistant, target: .newWorktree)
+
+        let deadline = Date().addingTimeInterval(3.0)
+        while store.activeCascadeId != "cas-swift-forked-1" && Date() < deadline {
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        XCTAssertEqual(store.activeCascadeId, "cas-swift-forked-1")
+        XCTAssertFalse(store.isForkingConversation)
+        XCTAssertEqual(store.forkWarningBannerText, "Created clean git worktree.")
+        let seededSteps: [CascadeStep] = store.stepsByCascadeId["cas-swift-forked-1"] ?? []
+        let seededIndices = seededSteps.map(\.stepIndex)
+        XCTAssertEqual(seededIndices, [0, 1])
+        XCTAssertTrue(store.summaries.contains(where: { $0.cascadeId == "cas-swift-forked-1" && $0.projectSlug == "sample-wt" }))
+        let firstCall = recordedBodies.snapshot().first
+        XCTAssertEqual(firstCall?.0, "cas-swift-src")
+        XCTAssertEqual(firstCall?.1, 1)
+        XCTAssertEqual(firstCall?.2, "FORK_TARGET_NEW_WORKTREE")
+    }
 }
 
 private final class LockedArray<Element>: @unchecked Sendable {

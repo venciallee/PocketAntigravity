@@ -734,6 +734,39 @@ public struct CascadeChatViewController: View {
                                                                         systemImage: currentFeedback == .negative ? "hand.thumbsdown.fill" : "hand.thumbsdown"
                                                                     )
                                                                 }
+                                                                if store.canForkStep(
+                                                                    step,
+                                                                    isCloudConversation: isActiveSessionCloud,
+                                                                    isStepActivelyStreaming: false
+                                                                ) {
+                                                                    let activeSummary = store.summaries.first(where: {
+                                                                        $0.cascadeId == store.activeCascadeId
+                                                                            || AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, store.activeCascadeId)
+                                                                    })
+                                                                    let hasWorkspace = !(activeSummary?.workspaceUri
+                                                                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                                                                        .isEmpty ?? true)
+                                                                    Menu {
+                                                                        ForEach(ForkConversationResult.availableTargets(hasWorkspace: hasWorkspace), id: \.self) { target in
+                                                                            Button {
+                                                                                store.forkConversation(fromStep: step, target: target)
+                                                                            } label: {
+                                                                                Label(
+                                                                                    target == .newWorktree
+                                                                                        ? lang.t("Fork in New Git Worktree", "在新的 Git Worktree 中分叉")
+                                                                                        : lang.t("Fork in Current Folder", "在当前文件夹中分叉"),
+                                                                                    systemImage: target == .newWorktree ? "arrow.triangle.branch" : "folder"
+                                                                                )
+                                                                            }
+                                                                            .disabled(store.isForkingConversation)
+                                                                        }
+                                                                    } label: {
+                                                                        Label(
+                                                                            lang.t("Fork Conversation", "分叉对话"),
+                                                                            systemImage: "arrow.triangle.branch"
+                                                                        )
+                                                                    }
+                                                                }
                                                             }
                                                             if store.isStepRevertible(
                                                                 step,
@@ -1102,6 +1135,81 @@ public struct CascadeChatViewController: View {
                         )
                     }
                 }()
+                if store.isForkingConversation {
+                    let progressText: String = {
+                        switch store.forkProgressTarget {
+                        case .newWorktree:
+                            return lang.t(
+                                "Creating git worktree for the forked conversation...",
+                                "正在为分叉对话创建 Git Worktree…"
+                            )
+                        case .newWorkspace:
+                            return lang.t(
+                                "Creating workspace for the forked conversation...",
+                                "正在为分叉对话创建工作区…"
+                            )
+                        default:
+                            return lang.t(
+                                "Creating the forked conversation...",
+                                "正在创建分叉对话…"
+                            )
+                        }
+                    }()
+                    HStack(alignment: .center, spacing: 8) {
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(AntigravityTheme.accentPeriwinkle)
+                        Text(progressText)
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(AntigravityTheme.inkReading)
+                            .lineLimit(2)
+                        Spacer(minLength: 4)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(AntigravityTheme.surfaceCard)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(AntigravityTheme.glassHairline, lineWidth: 1)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 6)
+                    .accessibilityIdentifier("chat-fork-progress-banner")
+                }
+
+                if let forkWarning = store.forkWarningBannerText, !forkWarning.isEmpty {
+                    HStack(alignment: .center, spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(AntigravityTheme.statusWaiting)
+                        Text(forkWarning)
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(AntigravityTheme.inkReading)
+                            .lineLimit(4)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 4)
+                        Button(lang.t("Dismiss", "关闭")) {
+                            store.dismissForkWarning()
+                        }
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(AntigravityTheme.textSecondary)
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("chat-fork-warning-dismiss")
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(AntigravityTheme.surfaceCard)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(AntigravityTheme.statusWaiting.opacity(0.4), lineWidth: 1)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 6)
+                    .accessibilityIdentifier("chat-fork-warning-banner")
+                }
+
                 if !allDisplayItems.isEmpty, !hasInlineFailedBubble, let errText = store.stepLoadErrorText {
                     HStack(alignment: .center, spacing: 8) {
                         Circle()

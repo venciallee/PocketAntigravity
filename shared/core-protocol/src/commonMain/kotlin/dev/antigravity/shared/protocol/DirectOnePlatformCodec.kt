@@ -11,6 +11,8 @@ import dev.antigravity.shared.model.CloudTriggerOption
 import dev.antigravity.shared.model.CloudTriggerRenewCredentialsResult
 import dev.antigravity.shared.model.ComposerAttachmentChip
 import dev.antigravity.shared.model.CortexStepStatus
+import dev.antigravity.shared.model.ForkConversationResult
+import dev.antigravity.shared.model.ForkConversationTarget
 import dev.antigravity.shared.model.GitHubRepoItem
 import dev.antigravity.shared.model.ProjectRuntimeTarget
 import dev.antigravity.shared.model.ProjectWorkspace
@@ -1644,6 +1646,69 @@ public object DirectOnePlatformCodec {
         writeBoolField(3, conversationOnly)
         writeStringField(4, requestId)
     }.toByteArray()
+
+    /**
+     * Encodes `google.gca.aicode.v1alpha.ForkConversationRequest`:
+     * - field 1 (`string`): `source_conversation_id`
+     * - field 2 (`enum .exa.language_server_pb.ForkTarget`): `target`
+     * - field 3 (`optional int32`): `fork_step_index`
+     */
+    public fun encodeForkConversationRequest(
+        sourceConversationId: String,
+        target: ForkConversationTarget = ForkConversationTarget.CURRENT_WORKSPACE,
+        forkStepIndex: Int? = null,
+    ): ByteArray = ProtoWriter().apply {
+        writeStringField(1, sourceConversationId)
+        if (target.protoValue != 0) {
+            writeInt32Field(2, target.protoValue)
+        }
+        if (forkStepIndex != null && forkStepIndex >= 0) {
+            writeInt32Field(3, forkStepIndex, writeIfZero = true)
+        }
+    }.toByteArray()
+
+    /**
+     * Decodes `google.gca.aicode.v1alpha.ForkConversationResponse`:
+     * - field 1 (`string`): `new_conversation_id`
+     * - field 2 (`string`): `new_workspace_uri`
+     * - field 3 (`string`): `new_workspace_display_name`
+     * - field 4 (`int32`): `forked_step_index`
+     * - field 5 (`string`): `new_project_id`
+     * - field 6 (`string`): `new_environment_id`
+     * - field 7 (`repeated string`): `warnings`
+     */
+    public fun decodeForkConversationResponse(data: ByteArray): ForkConversationResult {
+        val r = Reader(data)
+        var newConversationId = ""
+        var newWorkspaceUri = ""
+        var newWorkspaceDisplayName = ""
+        var forkedStepIndex = -1
+        var newProjectId = ""
+        var newEnvironmentId = ""
+        val warnings = mutableListOf<String>()
+        while (r.hasRemaining) {
+            val (field, wire) = r.readTag() ?: break
+            when {
+                field == 1 && wire == 2 -> newConversationId = r.readString().orEmpty()
+                field == 2 && wire == 2 -> newWorkspaceUri = r.readString().orEmpty()
+                field == 3 && wire == 2 -> newWorkspaceDisplayName = r.readString().orEmpty()
+                field == 4 && wire == 0 -> forkedStepIndex = (r.readVarint() ?: 0UL).toInt()
+                field == 5 && wire == 2 -> newProjectId = r.readString().orEmpty()
+                field == 6 && wire == 2 -> newEnvironmentId = r.readString().orEmpty()
+                field == 7 && wire == 2 -> r.readString()?.trim()?.takeIf { it.isNotEmpty() }?.let { warnings.add(it) }
+                else -> r.skipField(wire)
+            }
+        }
+        return ForkConversationResult(
+            newCascadeId = newConversationId,
+            newWorkspaceUri = newWorkspaceUri,
+            newWorkspaceName = newWorkspaceDisplayName,
+            forkedAtStepIndex = forkedStepIndex,
+            newProjectId = newProjectId,
+            newEnvironmentId = newEnvironmentId,
+            warnings = warnings,
+        )
+    }
 
     /**
      * Encodes `ReadFileRequest` (`LanguageServerService` & `JetskiRemoteAgentProxyService`):

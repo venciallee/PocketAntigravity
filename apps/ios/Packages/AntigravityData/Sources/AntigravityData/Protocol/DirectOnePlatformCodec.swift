@@ -1649,6 +1649,71 @@ public enum DirectOnePlatformCodec: Sendable {
         return w.data
     }
 
+    /// Encodes `google.gca.aicode.v1alpha.ForkConversationRequest`:
+    /// - field 1 (`string`): `source_conversation_id`
+    /// - field 2 (`enum .exa.language_server_pb.ForkTarget`): `target`
+    /// - field 3 (`optional int32`): `fork_step_index`
+    public static func encodeForkConversationRequest(
+        sourceConversationId: String,
+        target: ForkConversationTarget = .currentWorkspace,
+        forkStepIndex: Int? = nil
+    ) -> Data {
+        var w = ProtoWriter()
+        w.writeStringField(1, sourceConversationId)
+        if target.protoValue != 0 {
+            w.writeInt32Field(2, target.protoValue)
+        }
+        if let forkStepIndex, forkStepIndex >= 0 {
+            w.writeInt32Field(3, forkStepIndex, writeIfZero: true)
+        }
+        return w.data
+    }
+
+    /// Decodes `google.gca.aicode.v1alpha.ForkConversationResponse`:
+    /// - field 1 (`string`): `new_conversation_id`
+    /// - field 2 (`string`): `new_workspace_uri`
+    /// - field 3 (`string`): `new_workspace_display_name`
+    /// - field 4 (`int32`): `forked_step_index`
+    /// - field 5 (`string`): `new_project_id`
+    /// - field 6 (`string`): `new_environment_id`
+    /// - field 7 (`repeated string`): `warnings`
+    public static func decodeForkConversationResponse(_ data: Data) -> ForkConversationResult {
+        var r = Reader(data: data)
+        var newConversationId = ""
+        var newWorkspaceUri = ""
+        var newWorkspaceDisplayName = ""
+        var forkedStepIndex = -1
+        var newProjectId = ""
+        var newEnvironmentId = ""
+        var warnings: [String] = []
+        while r.hasRemaining {
+            guard let (field, wire) = r.readTag() else { break }
+            switch (field, wire) {
+            case (1, 2): newConversationId = r.readString() ?? ""
+            case (2, 2): newWorkspaceUri = r.readString() ?? ""
+            case (3, 2): newWorkspaceDisplayName = r.readString() ?? ""
+            case (4, 0): forkedStepIndex = Int(Int32(bitPattern: UInt32(truncatingIfNeeded: r.readVarint() ?? 0)))
+            case (5, 2): newProjectId = r.readString() ?? ""
+            case (6, 2): newEnvironmentId = r.readString() ?? ""
+            case (7, 2):
+                if let w = r.readString()?.trimmingCharacters(in: .whitespacesAndNewlines), !w.isEmpty {
+                    warnings.append(w)
+                }
+            default:
+                r.skipField(wireType: wire)
+            }
+        }
+        return ForkConversationResult(
+            newCascadeId: newConversationId,
+            newWorkspaceUri: newWorkspaceUri,
+            newWorkspaceName: newWorkspaceDisplayName,
+            forkedAtStepIndex: forkedStepIndex,
+            newProjectId: newProjectId,
+            newEnvironmentId: newEnvironmentId,
+            warnings: warnings
+        )
+    }
+
     /// Encodes `ReadFileRequest` (`LanguageServerService` & `JetskiRemoteAgentProxyService`):
     /// - field 1 (`string`): `uri`
     /// - field 2 (`string`): `conversation_id`

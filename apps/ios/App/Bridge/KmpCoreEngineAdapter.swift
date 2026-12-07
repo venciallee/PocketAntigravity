@@ -928,6 +928,42 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
         }
     }
 
+    public func forkConversation(
+        cascadeId: String,
+        forkAtStepIndex: Int,
+        target: AntigravityData.ForkConversationTarget,
+        isCloud: Bool,
+        instanceUuidOverride: String?
+    ) async throws -> AntigravityData.ForkConversationResult? {
+        do {
+            let kmpTarget = KmpBridgeHelpers.shared.forkConversationTargetFromWire(rawValue: target.rawValue)
+            guard let res = try await coordinator.forkConversation(
+                cascadeId: cascadeId,
+                forkAtStepIndex: Int32(forkAtStepIndex),
+                target: kmpTarget,
+                isCloudOverride: KotlinBoolean(bool: isCloud),
+                instanceUuidOverride: instanceUuidOverride
+            ) else {
+                if let errText = coordinator.chatState.value.stepLoadErrorText,
+                   !errText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    throw AntigravityRPCError.httpError(statusCode: 500, body: errText)
+                }
+                return nil
+            }
+            return AntigravityData.ForkConversationResult(
+                newCascadeId: res.newCascadeId,
+                newWorkspaceUri: res.newWorkspaceUri,
+                newWorkspaceName: res.newWorkspaceName,
+                forkedAtStepIndex: Int(res.forkedAtStepIndex),
+                newProjectId: res.newProjectId,
+                newEnvironmentId: res.newEnvironmentId,
+                warnings: res.warnings
+            )
+        } catch {
+            throw KmpModelConverters.mapKmpError(error)
+        }
+    }
+
     public var supportsNativePermissionSync: Bool { true }
 
     public func fetchSyncedPermissionSettings(

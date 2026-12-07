@@ -102,6 +102,7 @@ public enum HostCapability: String, Codable, Sendable, CaseIterable, Hashable {
     case analyticsFeedback
     case workspaceFileSearch
     case remoteDirectoryBrowser
+    case forkConversation
 
     public var displayTitle: String {
         switch self {
@@ -125,6 +126,7 @@ public enum HostCapability: String, Codable, Sendable, CaseIterable, Hashable {
         case .analyticsFeedback: return "Response Feedback Telemetry"
         case .workspaceFileSearch: return "Workspace File Search (@ Mentions)"
         case .remoteDirectoryBrowser: return "Remote Folder Browser"
+        case .forkConversation: return "Fork Conversation"
         }
     }
 
@@ -147,6 +149,8 @@ public enum HostCapability: String, Codable, Sendable, CaseIterable, Hashable {
             return AntigravitySemVer(major: 2, minor: 30, patch: 0)
         case .analyticsFeedback:
             return AntigravitySemVer(major: 2, minor: 10, patch: 0)
+        case .forkConversation:
+            return AntigravitySemVer(major: 2, minor: 38, patch: 0)
         }
     }
 
@@ -184,6 +188,7 @@ public enum HostCapability: String, Codable, Sendable, CaseIterable, Hashable {
         case .analyticsFeedback: return ["RecordAnalyticsEvent"]
         case .workspaceFileSearch: return ["SearchWorkspaceFiles"]
         case .remoteDirectoryBrowser: return ["GetLocalUserInfo", "ReadDir", "StatUri", "CreateDirectory"]
+        case .forkConversation: return ["ForkConversation"]
         case .thinkingEffortExtra, .orchestratorModels, .usageQuota, .streamChunking:
             return []
         }
@@ -228,6 +233,8 @@ public enum HostCapability: String, Codable, Sendable, CaseIterable, Hashable {
             return .workspaceFileSearch
         case "GetLocalUserInfo", "ReadDir", "StatUri", "CreateDirectory":
             return .remoteDirectoryBrowser
+        case "ForkConversation":
+            return .forkConversation
         default:
             return nil
         }

@@ -1066,3 +1066,96 @@ public fun canRevertUserStep(
     if (isCloudConversation && step.deliveryStrategy.isSteer) return false
     return true
 }
+
+/**
+ * Upstream `exa.language_server_pb.ForkTarget` enum shared by both
+ * `LanguageServerService/ForkConversation` and `JetskiRemoteAgentProxyService/ForkConversation`.
+ */
+@Serializable(with = ForkConversationTargetSerializer::class)
+public enum class ForkConversationTarget(
+    public val wireValue: String,
+    public val protoValue: Int,
+) {
+    UNSPECIFIED("FORK_TARGET_UNSPECIFIED", 0),
+    CURRENT_WORKSPACE("FORK_TARGET_CURRENT_WORKSPACE", 1),
+    NEW_WORKTREE("FORK_TARGET_NEW_WORKTREE", 2),
+    NEW_WORKSPACE("FORK_TARGET_NEW_WORKSPACE", 3);
+
+    public companion object {
+        public fun fromRawOrWire(raw: String?): ForkConversationTarget {
+            val cleaned = raw?.trim()?.uppercase().orEmpty()
+            if (cleaned.isEmpty()) return UNSPECIFIED
+            entries.firstOrNull { it.wireValue == cleaned || it.name == cleaned }?.let { return it }
+            return when {
+                cleaned == "1" || cleaned.contains("CURRENT_WORKSPACE") -> CURRENT_WORKSPACE
+                cleaned == "2" || cleaned.contains("WORKTREE") -> NEW_WORKTREE
+                cleaned == "3" || cleaned.contains("NEW_WORKSPACE") -> NEW_WORKSPACE
+                else -> UNSPECIFIED
+            }
+        }
+
+        public fun fromProtoValue(value: Int): ForkConversationTarget =
+            entries.firstOrNull { it.protoValue == value } ?: UNSPECIFIED
+    }
+}
+
+public object ForkConversationTargetSerializer : ResilientEnumSerializer<ForkConversationTarget>(
+    serialName = "dev.antigravity.shared.model.ForkConversationTarget",
+    entriesProvider = { ForkConversationTarget.entries },
+    fallbackProvider = { ForkConversationTarget.UNSPECIFIED },
+    extraMatcher = { raw -> ForkConversationTarget.fromRawOrWire(raw) },
+)
+
+/**
+ * Result returned by `LanguageServerService/ForkConversation` (Desktop/Relay) or
+ * `JetskiRemoteAgentProxyService/ForkConversation` (Cloud Direct).
+ */
+@Serializable
+public data class ForkConversationResult(
+    public val newCascadeId: String,
+    public val newWorkspaceUri: String = "",
+    public val newWorkspaceName: String = "",
+    public val forkedAtStepIndex: Int = -1,
+    public val newProjectId: String = "",
+    public val newEnvironmentId: String = "",
+    public val warnings: List<String> = emptyList(),
+)
+
+/**
+ * Returns `true` when a completed assistant response step is eligible for Fork Conversation,
+ * aligned with Antigravity Browser 2.38.0 (`Zhd` / `ZP`):
+ * - Must be a completed `PLANNER_RESPONSE` or `NOTIFY_USER` with non-blank prose and a valid `stepIndex >= 0`.
+ * - Hidden on Cloud (`remote`) conversations where Antigravity 2.38.0 `remoteConversationCapabilities.fork` is `false`.
+ */
+public fun canForkAssistantStep(
+    step: CascadeStep,
+    isCloudConversation: Boolean,
+    isStepActivelyStreaming: Boolean = false,
+): Boolean {
+    if (isCloudConversation) return false
+    if (isStepActivelyStreaming) return false
+    if (step.type != CortexStepType.PLANNER_RESPONSE && step.type != CortexStepType.NOTIFY_USER) return false
+    if (step.stepIndex < 0) return false
+    if (step.status == CortexStepStatus.ERROR ||
+        step.status == CortexStepStatus.PENDING ||
+        step.status == CortexStepStatus.IN_PROGRESS
+    ) {
+        return false
+    }
+    val responseText = step.plannerResponse?.response
+    if (responseText.isNullOrBlank()) return false
+    return true
+}
+
+/**
+ * Computes the available Fork Conversation targets for a Desktop/Relay conversation,
+ * matching Antigravity Browser 2.38.0 (`Uhd` + `productCopy`):
+ * - Always offers `CURRENT_WORKSPACE` ("Fork in Current Folder").
+ * - Offers `NEW_WORKTREE` ("Fork in New Git Worktree") when the conversation is attached to a workspace folder.
+ */
+public fun availableForkTargets(hasWorkspace: Boolean): List<ForkConversationTarget> =
+    if (hasWorkspace) {
+        listOf(ForkConversationTarget.CURRENT_WORKSPACE, ForkConversationTarget.NEW_WORKTREE)
+    } else {
+        listOf(ForkConversationTarget.CURRENT_WORKSPACE)
+    }

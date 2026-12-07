@@ -3028,6 +3028,173 @@ extension AntigravitySessionStore {
         }
     }
 
+    /// Forks the active conversation from `step` into a new independent conversation
+    /// (`LanguageServerService/ForkConversation` on Desktop/Relay or
+    /// `JetskiRemoteAgentProxyService/ForkConversation` on Cloud Direct), matching Antigravity
+    /// Browser 2.38.0 (`Yhd`).
+    ///
+    /// On success, pre-seeds the forked prefix steps and summary stub immediately, switches
+    /// the active conversation to `result.newCascadeId`, surfaces any non-empty `warnings`, and
+    /// triggers a background summary refresh.
+    public func forkConversation(
+        fromStep step: CascadeStep,
+        target: ForkConversationTarget = .currentWorkspace
+    ) {
+        let cid = step.cascadeId.isEmpty ? activeCascadeId : step.cascadeId
+        let trimmedCid = cid.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedCid.isEmpty, !isForkingConversation else { return }
+
+        let forkStepIndex = step.stepIndex
+        let summary = summaries.first(where: {
+            $0.cascadeId == trimmedCid || AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, trimmedCid)
+        })
+        let isCloud = resolveEffectiveCloudRuntime(for: trimmedCid, summary: summary)
+        let originUuid = summary?.originInstanceUuid
+        let sourceWorkspaceUris: [String] = {
+            guard let uri = summary?.workspaceUri.trimmingCharacters(in: .whitespacesAndNewlines), !uri.isEmpty else {
+                return []
+            }
+            return [uri]
+        }()
+
+        isForkingConversation = true
+        forkProgressTarget = target
+        forkWarningBannerText = nil
+        stepLoadErrorText = nil
+
+        let engineRef = kmpEngine
+        let clientRef = rpcClient
+        let storeRef = projectionStore
+        let isLive = !isVerificationMode && (hasPairedBackend || isLiveBackendConnected)
+        let sourceStepsSnapshot = stepsByCascadeId[trimmedCid] ?? []
+
+        Task { [weak self] in
+            defer {
+                if let self {
+                    self.isForkingConversation = false
+                    self.forkProgressTarget = nil
+                }
+            }
+            do {
+                let result: ForkConversationResult?
+                if !isLive {
+                    result = ForkConversationResult(
+                        newCascadeId: "cas-fork-\(Int(Date().timeIntervalSince1970 * 1000))",
+                        newWorkspaceUri: sourceWorkspaceUris.first ?? "",
+                        newWorkspaceName: summary?.projectSlug ?? "",
+                        forkedAtStepIndex: max(0, forkStepIndex)
+                    )
+                } else if let engineRef {
+                    result = try await engineRef.forkConversation(
+                        cascadeId: trimmedCid,
+                        forkAtStepIndex: forkStepIndex,
+                        target: target,
+                        isCloud: isCloud,
+                        instanceUuidOverride: originUuid
+                    )
+                } else if let clientRef {
+                    result = try await clientRef.forkConversation(
+                        sourceCascadeId: trimmedCid,
+                        forkAtStepIndex: forkStepIndex,
+                        target: target,
+                        sourceWorkspaceUris: sourceWorkspaceUris,
+                        isCloud: isCloud,
+                        instanceUuidOverride: originUuid
+                    )
+                } else {
+                    throw AntigravityRPCError.httpError(statusCode: 503, body: "No active backend connection.")
+                }
+
+                guard let self else { return }
+                await self.refreshHostCapabilitiesFromClient()
+                guard let forkResult = result else { return }
+                let newId = forkResult.newCascadeId.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !newId.isEmpty else {
+                    throw AntigravityRPCError.httpError(
+                        statusCode: 502,
+                        body: "The server returned no conversation to fork into."
+                    )
+                }
+
+                let effectiveStepIdx = forkResult.forkedAtStepIndex >= 0 ? forkResult.forkedAtStepIndex : forkStepIndex
+                let seededSteps: [CascadeStep] = sourceStepsSnapshot
+                    .filter { (effectiveStepIdx < 0 || $0.stepIndex <= effectiveStepIdx) && !$0.isQueuedInOutbox }
+                    .map { s in
+                        var copy = s
+                        copy.cascadeId = newId
+                        return copy
+                    }
+                if !seededSteps.isEmpty {
+                    self.stepsByCascadeId[newId] = seededSteps
+                    await storeRef.saveProjectedSteps(seededSteps, for: newId)
+                }
+
+                let resolvedWorkspaceUri = forkResult.newWorkspaceUri.isEmpty
+                    ? (summary?.workspaceUri ?? "")
+                    : forkResult.newWorkspaceUri
+                let resolvedProjectSlug: String = {
+                    if !forkResult.newWorkspaceName.isEmpty { return forkResult.newWorkspaceName }
+                    if let slug = summary?.projectSlug, !slug.isEmpty { return slug }
+                    let last = resolvedWorkspaceUri.split(separator: "/").last.map(String.init) ?? ""
+                    return last.isEmpty ? "Workspace" : last
+                }()
+                let baseTitle = (summary?.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+                    ? (summary?.title ?? "Forked Conversation")
+                    : "Forked Conversation"
+                let now = Date()
+                if !self.summaries.contains(where: {
+                    $0.cascadeId == newId || AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, newId)
+                }) {
+                    let stub = CascadeSummary(
+                        cascadeId: newId,
+                        title: baseTitle,
+                        projectSlug: resolvedProjectSlug,
+                        workspaceUri: resolvedWorkspaceUri,
+                        branchName: summary?.branchName ?? "main",
+                        status: .done,
+                        stepCount: max(1, (effectiveStepIdx >= 0 ? effectiveStepIdx + 1 : seededSteps.count)),
+                        updatedAt: now,
+                        relativeTimeLabel: "now",
+                        statusSubtitle: "Forked conversation",
+                        isUnread: false,
+                        modelLabel: summary?.modelLabel ?? self.selectedModelConfig.displayName,
+                        isCloud: isCloud,
+                        cloudProjectId: isCloud
+                            ? (forkResult.newProjectId.isEmpty ? summary?.cloudProjectId : forkResult.newProjectId)
+                            : summary?.cloudProjectId,
+                        localProjectId: !isCloud
+                            ? (forkResult.newProjectId.isEmpty ? summary?.localProjectId : forkResult.newProjectId)
+                            : summary?.localProjectId,
+                        originInstanceUuid: originUuid,
+                        originHostName: summary?.originHostName,
+                        lastUserViewTime: now,
+                        permissionPreset: summary?.permissionPreset
+                    )
+                    self.summaries.insert(stub, at: 0)
+                }
+
+                if !forkResult.warnings.isEmpty {
+                    self.forkWarningBannerText = forkResult.warnings.joined(separator: "\n")
+                }
+
+                self.selectCascade(newId, prioritizeLatestRefresh: true)
+
+                if isLive {
+                    Task { [weak self] in
+                        await self?.refreshWorkspacesAndSummaries(forceFullSync: false)
+                    }
+                }
+            } catch {
+                guard let self else { return }
+                await self.handleLiveCapabilityWriteError(
+                    error,
+                    capability: .forkConversation,
+                    fallbackActionLabel: "Forking conversation"
+                )
+            }
+        }
+    }
+
     /// Toggles thumbs-up / thumbs-down feedback on a completed assistant response step
     /// (`nil -> kind`, `kind -> nil`, or `other -> kind`), matching Antigravity Browser's
     /// `useTurnFeedback` hook. Dispatches best-effort `RecordAnalyticsEvent` on live Desktop hosts.

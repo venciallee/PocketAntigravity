@@ -223,6 +223,11 @@ public enum class HostCapability(
         displayTitle = "Remote Folder Browser",
         minimumRecommendedVersion = AntigravitySemVer(2, 33, 0),
         rpcMethods = listOf("GetLocalUserInfo", "ReadDir", "StatUri", "CreateDirectory"),
+    ),
+    FORK_CONVERSATION(
+        displayTitle = "Fork Conversation",
+        minimumRecommendedVersion = AntigravitySemVer(2, 38, 0),
+        rpcMethods = listOf("ForkConversation"),
     );
 
     public companion object {

@@ -73,6 +73,7 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.ForkLeft
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.History
@@ -202,6 +203,7 @@ import dev.antigravity.shared.model.ComposerAttachmentChip
 import dev.antigravity.shared.model.CortexStepStatus
 import dev.antigravity.shared.model.CortexStepType
 import dev.antigravity.shared.model.DynamicWorkflowPayload
+import dev.antigravity.shared.model.ForkConversationTarget
 import dev.antigravity.shared.model.GitHubPullRequestInfo
 import dev.antigravity.shared.model.InteractionDecision
 import dev.antigravity.shared.model.McpToolCallPayload
@@ -221,6 +223,8 @@ import dev.antigravity.shared.model.SubagentPayload
 import dev.antigravity.shared.model.SwarmBoardPayload
 import dev.antigravity.shared.model.TaskBoundaryPayload
 import dev.antigravity.shared.model.TaskChecklistStatus
+import dev.antigravity.shared.model.availableForkTargets
+import dev.antigravity.shared.model.canForkAssistantStep
 import dev.antigravity.shared.model.canRevertUserStep
 import dev.antigravity.shared.model.VoiceCallTranscriptSummary
 import kotlinx.coroutines.CancellationException
@@ -408,6 +412,7 @@ fun CascadeChatScreen(
     onOpenSwarmBoard: () -> Unit,
     onOpenVoiceMode: () -> Unit,
     onOpenCustomizations: () -> Unit = {},
+    onOpenConversation: (String) -> Unit = {},
     mentionTriggerNonce: Int = 0,
     slashTriggerNonce: Int = 0,
     forceSlashPopupNonce: Int = 0,
@@ -555,6 +560,17 @@ fun CascadeChatScreen(
     var userSendScrollNonce by remember(activeCascadeId) { mutableIntStateOf(0) }
     var pendingRevertStepIndex by remember(activeCascadeId) { mutableStateOf<Int?>(null) }
     var revertConversationOnlyPref by remember { mutableStateOf(false) }
+    var isForkUnsupported by remember(activeCascadeId, activeSummary?.originInstanceUuid) { mutableStateOf(false) }
+    LaunchedEffect(
+        activeCascadeId,
+        activeSummary?.originInstanceUuid,
+        connectionState.isConnected,
+        chatState.isForkingConversation,
+    ) {
+        val client = coordinator.connectionStore.activeClient()
+        isForkUnsupported = client?.capabilityProfile(activeSummary?.originInstanceUuid)
+            ?.isMethodKnownUnsupported("ForkConversation") == true
+    }
     var isHeaderMoreMenuExpanded by remember(activeCascadeId) { mutableStateOf(false) }
     var isRenameDialogVisible by remember(activeCascadeId) { mutableStateOf(false) }
     var renameDraftTitle by remember(activeCascadeId) { mutableStateOf("") }
@@ -1287,6 +1303,98 @@ fun CascadeChatScreen(
                             (activeFailedSend.message.trim().isNotEmpty() &&
                                 step.userInput?.trim() == activeFailedSend.message.trim())
                         )
+                }
+                if (chatState.isForkingConversation) {
+                    val progressText = when (chatState.forkProgressTarget) {
+                        ForkConversationTarget.NEW_WORKTREE -> tr(
+                            "Creating git worktree for the forked conversation...",
+                            "正在为分叉对话创建 Git Worktree…",
+                        )
+                        ForkConversationTarget.NEW_WORKSPACE -> tr(
+                            "Creating workspace for the forked conversation...",
+                            "正在为分叉对话创建工作区…",
+                        )
+                        else -> tr(
+                            "Creating the forked conversation...",
+                            "正在创建分叉对话…",
+                        )
+                    }
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 4.dp)
+                            .testTag("chat-fork-progress-banner"),
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.surfaceCard,
+                        border = BorderStroke(1.dp, colors.cardBorder),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            CircularProgressIndicator(
+                                strokeWidth = 1.8.dp,
+                                color = colors.accentPeriwinkle,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = progressText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.inkReading,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+                if (!chatState.forkWarningText.isNullOrBlank()) {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 4.dp)
+                            .testTag("chat-fork-warning-banner"),
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.surfaceCard,
+                        border = BorderStroke(1.dp, colors.statusWaiting.copy(alpha = 0.4f)),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Warning,
+                                contentDescription = null,
+                                tint = colors.statusWaiting,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Text(
+                                text = chatState.forkWarningText.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.inkReading,
+                                maxLines = 4,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(
+                                onClick = { coordinator.dismissForkWarning() },
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                modifier = Modifier.testTag("chat-fork-warning-dismiss"),
+                            ) {
+                                Text(
+                                    text = tr("Dismiss", "关闭"),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colors.inkSecondary,
+                                )
+                            }
+                        }
+                    }
                 }
                 if (displayItems.isNotEmpty() && !hasInlineFailedBubble && !chatState.stepLoadErrorText.isNullOrBlank()) {
                     val hasFailedSend = activeFailedSend != null
@@ -2882,6 +2990,51 @@ fun CascadeChatScreen(
                                             }
                                         }
                                     },
+                                    forkTargets = if (
+                                        !coordinator.isVerificationMode &&
+                                        !isForkUnsupported &&
+                                        canForkAssistantStep(
+                                            step = step,
+                                            isCloudConversation = resolvedIsCloud,
+                                            isStepActivelyStreaming = isTrailingItem &&
+                                                isCascadeStreaming &&
+                                                (step.status == CortexStepStatus.IN_PROGRESS || step.status == CortexStepStatus.PENDING),
+                                        )
+                                    ) {
+                                        availableForkTargets(
+                                            hasWorkspace = !activeSummary?.workspaceUri.isNullOrBlank(),
+                                        )
+                                    } else {
+                                        emptyList()
+                                    },
+                                    isHistoricalFork = chatState.activeSteps.any { other ->
+                                        other.stepIndex > step.stepIndex && (
+                                            other.type == CortexStepType.USER_INPUT ||
+                                                other.type == CortexStepType.PLANNER_RESPONSE ||
+                                                other.type == CortexStepType.NOTIFY_USER
+                                            )
+                                    },
+                                    isForkingConversation = chatState.isForkingConversation,
+                                    onForkConversation = { forkTarget ->
+                                        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                            try {
+                                                val result = coordinator.forkConversation(
+                                                    cascadeId = activeCascadeId,
+                                                    forkAtStepIndex = step.stepIndex,
+                                                    target = forkTarget,
+                                                    isCloudOverride = resolvedIsCloud,
+                                                    instanceUuidOverride = activeSummary?.originInstanceUuid,
+                                                )
+                                                if (result != null && result.newCascadeId.isNotBlank()) {
+                                                    onOpenConversation(result.newCascadeId)
+                                                }
+                                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                                throw e
+                                            } catch (_: Throwable) {
+                                                // Error state is already surfaced via chatStore.stepLoadErrorText
+                                            }
+                                        }
+                                    },
                                     isCloudConversation = resolvedIsCloud,
                                     isPendingOptimistic = chatState.isPendingOptimisticStep(activeCascadeId, step.stepIndex),
                                     onRevertToStep = { targetIndex ->
@@ -3587,6 +3740,10 @@ private fun CascadeStepItemView(
     showFooterActions: Boolean = false,
     selectedFeedback: MessageFeedbackKind? = null,
     onSelectFeedback: (MessageFeedbackKind) -> Unit = {},
+    forkTargets: List<ForkConversationTarget> = emptyList(),
+    isHistoricalFork: Boolean = false,
+    isForkingConversation: Boolean = false,
+    onForkConversation: (ForkConversationTarget) -> Unit = {},
     isCloudConversation: Boolean = false,
     isPendingOptimistic: Boolean = false,
     onRevertToStep: (Int) -> Unit = {},
@@ -3835,6 +3992,10 @@ private fun CascadeStepItemView(
                 showFooterActions = showFooterActions,
                 selectedFeedback = selectedFeedback,
                 onSelectFeedback = onSelectFeedback,
+                forkTargets = forkTargets,
+                isHistoricalFork = isHistoricalFork,
+                isForkingConversation = isForkingConversation,
+                onForkConversation = onForkConversation,
                 isVerificationMode = isVerificationMode,
                 isTrailingItem = isTrailingItem,
                 isSessionStreaming = isSessionStreaming,
@@ -4586,6 +4747,10 @@ private fun PlannerResponseStepView(
     showFooterActions: Boolean = false,
     selectedFeedback: MessageFeedbackKind? = null,
     onSelectFeedback: (MessageFeedbackKind) -> Unit = {},
+    forkTargets: List<ForkConversationTarget> = emptyList(),
+    isHistoricalFork: Boolean = false,
+    isForkingConversation: Boolean = false,
+    onForkConversation: (ForkConversationTarget) -> Unit = {},
     isVerificationMode: Boolean = false,
     isDockedLiveApproval: Boolean = false,
     isTrailingItem: Boolean = true,
@@ -4786,6 +4951,111 @@ private fun PlannerResponseStepView(
                                 tint = if (didCopyProse) colors.statusDone else colors.inkSecondary,
                                 modifier = Modifier.size(15.dp),
                             )
+                        }
+
+                        if (forkTargets.isNotEmpty()) {
+                            var forkMenuExpanded by remember(step.id) { mutableStateOf(false) }
+                            Box {
+                                Box(
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .clip(thumbShape)
+                                        .clickable(enabled = !isForkingConversation) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            forkMenuExpanded = true
+                                        }
+                                        .testTag("btn-assistant-fork-${step.stepIndex}"),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (isForkingConversation) {
+                                        CircularProgressIndicator(
+                                            strokeWidth = 1.6.dp,
+                                            color = colors.inkSecondary,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Rounded.ForkLeft,
+                                            contentDescription = tr("Fork Conversation", "分叉对话"),
+                                            tint = colors.inkSecondary,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                }
+                                DropdownMenu(
+                                    expanded = forkMenuExpanded && !isForkingConversation,
+                                    onDismissRequest = { forkMenuExpanded = false },
+                                    containerColor = colors.surfacePopover,
+                                    shape = RoundedCornerShape(16.dp),
+                                    border = BorderStroke(1.dp, colors.cardBorder),
+                                ) {
+                                    forkTargets.forEach { target ->
+                                        val isWorktree = target == ForkConversationTarget.NEW_WORKTREE
+                                        val title = if (isWorktree) {
+                                            tr("Fork in New Git Worktree", "在新的 Git Worktree 中分叉")
+                                        } else {
+                                            tr("Fork in Current Folder", "在当前文件夹中分叉")
+                                        }
+                                        val subtitle = if (isWorktree) {
+                                            tr(
+                                                "Creates a git worktree of this repository, with a working copy of its own.",
+                                                "为当前仓库创建新的 Git Worktree，拥有独立工作副本。",
+                                            )
+                                        } else if (isHistoricalFork) {
+                                            tr(
+                                                "Rewinds the conversation only. Files in this folder stay as they are now.",
+                                                "仅分叉对话上下文到此步骤，当前文件夹的文件保持不变。",
+                                            )
+                                        } else {
+                                            tr(
+                                                "Keeps working in this folder. Nothing is copied.",
+                                                "继续在当前文件夹工作，不复制文件。",
+                                            )
+                                        }
+                                        DropdownMenuItem(
+                                            modifier = Modifier
+                                                .widthIn(min = 240.dp, max = 300.dp)
+                                                .testTag(
+                                                    if (isWorktree) "menu-fork-new-worktree" else "menu-fork-current-workspace",
+                                                ),
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = if (isWorktree) Icons.Rounded.ForkLeft else Icons.Rounded.Folder,
+                                                    contentDescription = null,
+                                                    tint = colors.inkSecondary,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            },
+                                            text = {
+                                                Column(
+                                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                                    modifier = Modifier.padding(vertical = 2.dp),
+                                                ) {
+                                                    Text(
+                                                        text = title,
+                                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                                            fontWeight = FontWeight.Medium,
+                                                        ),
+                                                        color = colors.inkReading,
+                                                    )
+                                                    Text(
+                                                        text = subtitle,
+                                                        style = MaterialTheme.typography.bodySmall.copy(
+                                                            fontSize = 11.5.sp,
+                                                            lineHeight = 15.sp,
+                                                        ),
+                                                        color = colors.inkSecondary,
+                                                    )
+                                                }
+                                            },
+                                            onClick = {
+                                                forkMenuExpanded = false
+                                                onForkConversation(target)
+                                            },
+                                        )
+                                    }
+                                }
+                            }
                         }
 
                         val isPositiveSelected = selectedFeedback == MessageFeedbackKind.POSITIVE

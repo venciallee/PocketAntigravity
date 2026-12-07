@@ -503,7 +503,7 @@ public struct UserPromptContextBubbleView: View {
     }
 }
 
-/// Subtle left-aligned footer row beneath completed assistant replies (`⧉  👍  👎  35m ago`),
+/// Subtle left-aligned footer row beneath completed assistant replies (`⧉  ⑂  👍  👎  35m ago`),
 /// aligned 1:1 with Antigravity Browser's `CascadeSystemMessageToolbar`.
 private struct AssistantMessageFooterRow: View {
     let proseText: String
@@ -512,6 +512,10 @@ private struct AssistantMessageFooterRow: View {
     let isAnimatedRelativeTime: Bool
     let selectedFeedback: MessageFeedbackKind?
     let onSelectFeedback: (MessageFeedbackKind) -> Void
+    var forkTargets: [ForkConversationTarget] = []
+    var isHistoricalFork: Bool = false
+    var isForking: Bool = false
+    var onFork: (ForkConversationTarget) -> Void = { _ in }
     @Environment(\.appLanguage) private var lang
     @State private var didCopy: Bool = false
     @State private var showFeedbackToast: Bool = false
@@ -521,6 +525,47 @@ private struct AssistantMessageFooterRow: View {
         #if canImport(UIKit)
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         #endif
+    }
+
+    private func forkTargetTitle(_ target: ForkConversationTarget) -> String {
+        switch target {
+        case .newWorktree:
+            return lang.t("Fork in New Git Worktree", "在新的 Git Worktree 中分叉")
+        case .newWorkspace:
+            return lang.t("Fork in New Workspace", "在新的工作区中分叉")
+        case .currentWorkspace, .unspecified:
+            return lang.t("Fork in Current Folder", "在当前文件夹中分叉")
+        }
+    }
+
+    private func forkTargetSubtitle(_ target: ForkConversationTarget) -> String {
+        switch target {
+        case .newWorktree:
+            return lang.t(
+                "Creates a git worktree of this repository, with a working copy of its own.",
+                "为当前仓库创建新的 Git Worktree，拥有独立工作副本。"
+            )
+        case .newWorkspace:
+            return isHistoricalFork
+                ? lang.t(
+                    "A copy of the workspace snapshot recorded at this step.",
+                    "复制此步骤记录的工作区快照。"
+                )
+                : lang.t(
+                    "A full copy of this workspace, uncommitted changes included.",
+                    "完整复制当前工作区，包括未提交的改动。"
+                )
+        case .currentWorkspace, .unspecified:
+            return isHistoricalFork
+                ? lang.t(
+                    "Rewinds the conversation only. Files in this folder stay as they are now.",
+                    "仅分叉对话上下文到此步骤，当前文件夹的文件保持不变。"
+                )
+                : lang.t(
+                    "Keeps working in this folder. Nothing is copied.",
+                    "继续在当前文件夹工作，不复制文件。"
+                )
+        }
     }
 
     private func thumbForeground(for kind: MessageFeedbackKind) -> Color {
@@ -552,6 +597,39 @@ private struct AssistantMessageFooterRow: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(didCopy ? lang.t("Copied", "已复制") : lang.t("Copy response", "复制回复"))
                 .accessibilityIdentifier("btn-assistant-copy-\(stepIndex)")
+
+                if !forkTargets.isEmpty {
+                    if isForking {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .tint(AntigravityTheme.inkSecondary)
+                            .frame(minWidth: 28, minHeight: 28)
+                            .accessibilityLabel(lang.t("Creating Fork...", "正在分叉对话…"))
+                            .accessibilityIdentifier("btn-assistant-fork-\(stepIndex)")
+                    } else {
+                        Menu {
+                            ForEach(forkTargets, id: \.self) { target in
+                                Button {
+                                    triggerHaptic()
+                                    onFork(target)
+                                } label: {
+                                    Text(forkTargetTitle(target))
+                                    Text(forkTargetSubtitle(target))
+                                    Image(systemName: target == .newWorktree ? "arrow.triangle.branch" : "folder")
+                                }
+                            }
+                        } label: {
+                            Image(systemName: "arrow.triangle.branch")
+                                .font(.system(size: 13.5, weight: .regular))
+                                .foregroundStyle(AntigravityTheme.inkSecondary)
+                                .frame(minWidth: 28, minHeight: 28)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(lang.t("Fork Conversation", "分叉对话"))
+                        .accessibilityIdentifier("btn-assistant-fork-\(stepIndex)")
+                    }
+                }
 
                 Button {
                     triggerHaptic()
@@ -1578,6 +1656,25 @@ public struct CascadeStepCellView: View {
                                 .accessibilityIdentifier("step-prose-\(step.stepIndex)")
 
                             if !stepIsActive && shouldAnimateLive {
+                                let canFork = store.canForkStep(
+                                    step,
+                                    isCloudConversation: isCloudConversation,
+                                    isStepActivelyStreaming: stepIsActive
+                                )
+                                let activeSummary = store.summaries.first(where: {
+                                    $0.cascadeId == store.activeCascadeId
+                                        || AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, store.activeCascadeId)
+                                })
+                                let hasWorkspace = !(activeSummary?.workspaceUri
+                                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                                    .isEmpty ?? true)
+                                let forkTargets = canFork
+                                    ? ForkConversationResult.availableTargets(hasWorkspace: hasWorkspace)
+                                    : []
+                                let isHistoricalFork = store.activeSteps.contains { other in
+                                    other.stepIndex > step.stepIndex
+                                        && (other.type == .userInput || other.type == .plannerResponse || other.type == .notifyUser)
+                                }
                                 AssistantMessageFooterRow(
                                     proseText: prose,
                                     createdAt: step.createdAt,
@@ -1586,6 +1683,12 @@ public struct CascadeStepCellView: View {
                                     selectedFeedback: store.feedbackKind(for: step),
                                     onSelectFeedback: { kind in
                                         store.toggleStepFeedback(for: step, kind: kind)
+                                    },
+                                    forkTargets: forkTargets,
+                                    isHistoricalFork: isHistoricalFork,
+                                    isForking: store.isForkingConversation,
+                                    onFork: { target in
+                                        store.forkConversation(fromStep: step, target: target)
                                     }
                                 )
                             }

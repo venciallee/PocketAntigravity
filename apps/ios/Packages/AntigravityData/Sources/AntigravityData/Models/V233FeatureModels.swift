@@ -2454,3 +2454,87 @@ public struct RevertPreviewResult: Codable, Sendable, Equatable {
         return true
     }
 }
+
+/// Upstream `exa.language_server_pb.ForkTarget` enum shared by both
+/// `LanguageServerService/ForkConversation` and `JetskiRemoteAgentProxyService/ForkConversation`.
+public enum ForkConversationTarget: String, ResilientStringEnum, CaseIterable, Hashable {
+    case unspecified = "FORK_TARGET_UNSPECIFIED"
+    case currentWorkspace = "FORK_TARGET_CURRENT_WORKSPACE"
+    case newWorktree = "FORK_TARGET_NEW_WORKTREE"
+    case newWorkspace = "FORK_TARGET_NEW_WORKSPACE"
+
+    public static var unknownFallback: ForkConversationTarget { .unspecified }
+
+    public var protoValue: Int {
+        switch self {
+        case .unspecified: return 0
+        case .currentWorkspace: return 1
+        case .newWorktree: return 2
+        case .newWorkspace: return 3
+        }
+    }
+
+    public static func fromRawOrWire(_ raw: String?) -> ForkConversationTarget {
+        let cleaned = raw?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() ?? ""
+        guard !cleaned.isEmpty else { return .unspecified }
+        if let exact = Self.allCases.first(where: { $0.rawValue == cleaned }) {
+            return exact
+        }
+        if cleaned == "1" || cleaned.contains("CURRENT_WORKSPACE") { return .currentWorkspace }
+        if cleaned == "2" || cleaned.contains("WORKTREE") { return .newWorktree }
+        if cleaned == "3" || cleaned.contains("NEW_WORKSPACE") { return .newWorkspace }
+        return .unspecified
+    }
+}
+
+/// Result returned by `LanguageServerService/ForkConversation` (Desktop/Relay) or
+/// `JetskiRemoteAgentProxyService/ForkConversation` (Cloud Direct).
+public struct ForkConversationResult: Codable, Sendable, Equatable, Hashable {
+    public var newCascadeId: String
+    public var newWorkspaceUri: String
+    public var newWorkspaceName: String
+    public var forkedAtStepIndex: Int
+    public var newProjectId: String
+    public var newEnvironmentId: String
+    public var warnings: [String]
+
+    public init(
+        newCascadeId: String,
+        newWorkspaceUri: String = "",
+        newWorkspaceName: String = "",
+        forkedAtStepIndex: Int = -1,
+        newProjectId: String = "",
+        newEnvironmentId: String = "",
+        warnings: [String] = []
+    ) {
+        self.newCascadeId = newCascadeId
+        self.newWorkspaceUri = newWorkspaceUri
+        self.newWorkspaceName = newWorkspaceName
+        self.forkedAtStepIndex = forkedAtStepIndex
+        self.newProjectId = newProjectId
+        self.newEnvironmentId = newEnvironmentId
+        self.warnings = warnings
+    }
+
+    /// Returns `true` when a completed assistant response step is eligible for Fork Conversation,
+    /// aligned with Antigravity Browser 2.38.0 (`Zhd` / `ZP`).
+    public static func canForkAssistantStep(
+        _ step: CascadeStep,
+        isCloudConversation: Bool,
+        isStepActivelyStreaming: Bool = false
+    ) -> Bool {
+        guard !isCloudConversation, !isStepActivelyStreaming else { return false }
+        guard step.type == .plannerResponse || step.type == .notifyUser else { return false }
+        guard step.stepIndex >= 0 else { return false }
+        if step.status == .error || step.status == .pending || step.status == .inProgress {
+            return false
+        }
+        let prose = step.plannerResponse?.response.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return !prose.isEmpty
+    }
+
+    /// Computes available Fork targets matching Antigravity Browser 2.38.0 (`Uhd` + `productCopy`).
+    public static func availableTargets(hasWorkspace: Bool) -> [ForkConversationTarget] {
+        hasWorkspace ? [.currentWorkspace, .newWorktree] : [.currentWorkspace]
+    }
+}
