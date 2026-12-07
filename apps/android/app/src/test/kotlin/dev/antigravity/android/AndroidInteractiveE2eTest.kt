@@ -5531,10 +5531,13 @@ class AndroidInteractiveE2eTest {
         }
         composeRule.waitForIdle()
 
-        // 1. Open Automations from sidebar -> "Create with Prompt" is immediately available with zero blocking spinner.
+        // 1. Open Automations from sidebar -> "Create with Prompt" is immediately available with zero blocking spinner
+        // and without a duplicate inline Create card stacked above the empty-state card.
         composeRule.onNodeWithTag("btn-sidebar").performClick()
         composeRule.onNodeWithTag("drawer-automations").performClick()
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag("automation-create-card").assertDoesNotExist()
+        composeRule.onNodeWithTag("btn-create-automation").assertDoesNotExist()
         composeRule.onNodeWithTag("btn-empty-agent-automation").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
 
