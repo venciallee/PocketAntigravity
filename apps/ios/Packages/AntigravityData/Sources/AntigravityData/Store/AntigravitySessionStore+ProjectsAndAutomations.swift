@@ -2028,6 +2028,7 @@ extension AntigravitySessionStore {
 
     public func triggerAutomationNow(_ automationId: String) {
         guard let idx = automations.firstIndex(where: { $0.id == automationId }) else { return }
+        notifyUserTaskDispatched()
         let previous = automations[idx]
         automations[idx].isRunningNow = true
         automations[idx].needsReview = false

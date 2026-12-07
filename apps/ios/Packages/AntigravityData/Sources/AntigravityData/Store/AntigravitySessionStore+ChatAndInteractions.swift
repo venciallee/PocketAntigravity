@@ -287,6 +287,7 @@ extension AntigravitySessionStore {
             activeRoute = .cascadeChat(optimisticId)
         }
         let skipUpgradeWait = materializedDirectly || skipUpgradeWait
+        notifyUserTaskDispatched()
 
         let isBrandNewOptimisticSession = materializedDirectly
             || locallyCreatedEmptyCascadeIds.contains(activeCascadeId)
@@ -2790,6 +2791,7 @@ extension AntigravitySessionStore {
         queuedMessages.append(
             QueuedMessageItem(cascadeId: activeCascadeId, text: trimmed, attachments: attachments)
         )
+        notifyUserTaskDispatched()
     }
 
     /// Immediately dispatches the current composer draft using step-boundary steering

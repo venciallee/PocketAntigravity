@@ -127,7 +127,13 @@ class MainActivity : FragmentActivity() {
         }
         if (!forceFromUserToggle) {
             if (hasAutoRequestedNotificationPermission) return
+            val prefs = getSharedPreferences(NOTIFICATION_PERMISSION_PREFS_NAME, MODE_PRIVATE)
+            if (prefs.getBoolean(KEY_AUTO_REQUESTED_NOTIFICATION_PERMISSION, false)) {
+                hasAutoRequestedNotificationPermission = true
+                return
+            }
             hasAutoRequestedNotificationPermission = true
+            prefs.edit().putBoolean(KEY_AUTO_REQUESTED_NOTIFICATION_PERMISSION, true).apply()
         }
         runCatching {
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -432,5 +438,8 @@ class MainActivity : FragmentActivity() {
             val slug = uri.lastPathSegment?.trim()?.lowercase().orEmpty()
             return slug == "stop-live-notification" || slug == "stop_live_notification"
         }
+
+        private const val NOTIFICATION_PERMISSION_PREFS_NAME = "pocket_agy_permission_prompts"
+        private const val KEY_AUTO_REQUESTED_NOTIFICATION_PERMISSION = "notification_permission_auto_requested"
     }
 }
