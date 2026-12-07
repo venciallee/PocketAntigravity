@@ -355,7 +355,7 @@ internal struct RichMarkdownTextViewRepresentable: UIViewRepresentable, Equatabl
 
     @Environment(\.openURL) private var openURL
 
-    static func == (lhs: Self, rhs: Self) -> Bool {
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.inlines == rhs.inlines
             && lhs.baseSize == rhs.baseSize
             && lhs.baseWeight == rhs.baseWeight
