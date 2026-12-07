@@ -4507,7 +4507,7 @@ public class AntigravityCoreCoordinator(
         resolveWaitingInteraction(
             cascadeId = resolvedCid,
             stepIndex = resolvedStep.stepIndex,
-            decision = if (allow) InteractionDecision.ALLOW_ONCE else InteractionDecision.REJECT,
+            decision = if (allow) InteractionDecision.AllowOnce else InteractionDecision.Reject,
             workspaceUri = summary?.workspaceUri,
             instanceUuidOverride = summary?.originInstanceUuid,
             stepOverride = resolvedStep,
