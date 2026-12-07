@@ -240,7 +240,7 @@ fun SingleFileDiffSheet(
                 val hasNoDiffs = coordinator.reviewStore.state.value.diffs.isEmpty()
                 if (latestResolvedDiffLines.isEmpty() && (forceTurnDiffReload || hasNoDiffs)) {
                     isLoadingRemote = true
-                    val matchedSummary = coordinator.syncStore.state.value.summaries.firstOrNull {
+                    val matchedSummary = coordinator.conversationSyncStore.state.value.summaries.firstOrNull {
                         it.cascadeId == cascadeId ||
                             dev.antigravity.shared.model.AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, cascadeId)
                     }

@@ -6348,7 +6348,7 @@ public class AntigravityCoreCoordinator(
                 cascadeId = cascadeId,
                 fallbackSteps = activeSteps,
             )
-            val matchedSummary = syncStore.state.value.summaries.firstOrNull {
+            val matchedSummary = conversationSyncStore.state.value.summaries.firstOrNull {
                 it.cascadeId == cascadeId ||
                     AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, cascadeId)
             }
