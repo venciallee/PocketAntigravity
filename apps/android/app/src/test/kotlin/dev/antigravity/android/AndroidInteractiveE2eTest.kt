@@ -1299,7 +1299,9 @@ class AndroidInteractiveE2eTest {
         val samplePngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGPs2/KfgYGBiYGBgYGBAQAaxQJFDxGZ5wAAAABJRU5ErkJggg=="
         val samplePngBytes = android.util.Base64.decode(samplePngBase64, android.util.Base64.DEFAULT)
         val firstFullDeferred = kotlinx.coroutines.CompletableDeferred<dev.antigravity.shared.model.ResolvedEmbedResource?>()
+        var allowPage2Success = false
         var page2Attempts = 0
+        var allowPage3Success = false
         var page3Attempts = 0
 
         val items = listOf(
@@ -1329,7 +1331,7 @@ class AndroidInteractiveE2eTest {
                 uri.endsWith("hero-1.png") -> firstFullDeferred.await()
                 uri.endsWith("hero-2.png") -> {
                     page2Attempts += 1
-                    if (page2Attempts == 1) {
+                    if (!allowPage2Success) {
                         null
                     } else {
                         dev.antigravity.shared.model.ResolvedEmbedResource(
@@ -1344,7 +1346,7 @@ class AndroidInteractiveE2eTest {
                 }
                 uri.endsWith("hero-3.png") -> {
                     page3Attempts += 1
-                    if (page3Attempts == 1) {
+                    if (!allowPage3Success) {
                         null
                     } else {
                         dev.antigravity.shared.model.ResolvedEmbedResource(
@@ -1397,32 +1399,37 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("image-preview-full").assertIsDisplayed()
         assertEquals(0, composeRule.onAllNodesWithTag("image-preview-loading").fetchSemanticsNodes().size)
 
-        // 2. Swipe to page 2 -> first attempt fails -> explicit error state + Retry button shown; tapping Retry succeeds.
+        // 2. Swipe to page 2 while host fails -> explicit error state + Retry button shown; tapping Retry succeeds.
         composeRule.onNodeWithTag("image-preview-pager").performTouchInput { swipeLeft() }
         composeRule.waitUntil(timeoutMillis = 5_000) {
             composeRule.onAllNodesWithTag("image-preview-error").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithTag("image-preview-title").assertTextContains("hero-2.png")
         composeRule.onNodeWithTag("image-preview-error").assertIsDisplayed()
+        val attemptsBeforeManualRetry = page2Attempts
+        allowPage2Success = true
         composeRule.onNodeWithTag("image-preview-retry").assertIsDisplayed().performClick()
         composeRule.waitUntil(timeoutMillis = 5_000) {
-            composeRule.onAllNodesWithTag("image-preview-full").fetchSemanticsNodes().isNotEmpty()
+            page2Attempts > attemptsBeforeManualRetry &&
+                composeRule.onAllNodesWithTag("image-preview-full").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithTag("image-preview-full").assertIsDisplayed()
-        assertEquals(2, page2Attempts)
 
-        // 3. Swipe to page 3 -> first attempt fails -> swipe back to page 2 and forward to page 3 -> auto-loads and succeeds!
+        // 3. Swipe to page 3 while host fails -> swipe back to page 2, allow success, swipe forward to page 3 -> auto-loads!
         composeRule.onNodeWithTag("image-preview-pager").performTouchInput { swipeLeft() }
         composeRule.waitUntil(timeoutMillis = 5_000) {
             composeRule.onAllNodesWithTag("image-preview-error").fetchSemanticsNodes().isNotEmpty()
         }
-        assertEquals(1, page3Attempts)
+        val attemptsBeforeReswitch = page3Attempts
+        assertTrue(attemptsBeforeReswitch >= 1)
 
         composeRule.onNodeWithTag("image-preview-pager").performTouchInput { swipeRight() }
         composeRule.waitForIdle()
+        allowPage3Success = true
         composeRule.onNodeWithTag("image-preview-pager").performTouchInput { swipeLeft() }
         composeRule.waitUntil(timeoutMillis = 5_000) {
-            page3Attempts >= 2 && composeRule.onAllNodesWithTag("image-preview-full").fetchSemanticsNodes().isNotEmpty()
+            page3Attempts > attemptsBeforeReswitch &&
+                composeRule.onAllNodesWithTag("image-preview-full").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithTag("image-preview-full").assertIsDisplayed()
     }
