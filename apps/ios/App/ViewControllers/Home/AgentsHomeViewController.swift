@@ -2432,6 +2432,34 @@ public struct AgentsSidebarDrawerPanelView: View {
         }
     }
 
+    private var shouldDeferLiveSnapshot: Bool {
+        usesLiveData && !store.isVerificationMode && store.summaries.count > 40
+    }
+
+    private var liveSnapshotTaskKey: Int {
+        guard shouldDeferLiveSnapshot else { return 0 }
+        var hasher = Hasher()
+        hasher.combine(store.summaries.count)
+        hasher.combine(store.summaries.first?.cascadeId)
+        hasher.combine(store.summaries.first?.updatedAt)
+        hasher.combine(store.summaries.first?.status.rawValue)
+        hasher.combine(store.projects.count)
+        hasher.combine(store.selectedHostScope)
+        hasher.combine(store.displayOptions.groupBy)
+        hasher.combine(store.displayOptions.sortBy)
+        hasher.combine(store.displayOptions.newestFirst)
+        hasher.combine(store.displayOptions.archivedOnly)
+        hasher.combine(store.displayOptions.filterScopeLabel)
+        hasher.combine(store.displayOptions.sortProjectsOrder)
+        hasher.combine(store.activeCascadeId)
+        hasher.combine(store.activeRoute)
+        hasher.combine(searchQuery)
+        hasher.combine(lang)
+        hasher.combine(store.lastFailedSendByCascadeId.count)
+        hasher.combine(store.retryingOutboxByCascadeId.count)
+        return hasher.finalize()
+    }
+
     public var body: some View {
         let topIconFill = colorScheme == .dark
             ? Color.white.opacity(0.07)
@@ -2508,30 +2536,6 @@ public struct AgentsSidebarDrawerPanelView: View {
                 .padding(.bottom, 10)
             }
 
-            let shouldDeferLiveSnapshot = usesLiveData && !store.isVerificationMode && store.summaries.count > 40
-            let liveSnapshotTaskKey: Int = {
-                guard shouldDeferLiveSnapshot else { return 0 }
-                var hasher = Hasher()
-                hasher.combine(store.summaries.count)
-                hasher.combine(store.summaries.first?.cascadeId)
-                hasher.combine(store.summaries.first?.updatedAt)
-                hasher.combine(store.summaries.first?.status.rawValue)
-                hasher.combine(store.projects.count)
-                hasher.combine(store.selectedHostScope)
-                hasher.combine(store.displayOptions.groupBy)
-                hasher.combine(store.displayOptions.sortBy)
-                hasher.combine(store.displayOptions.newestFirst)
-                hasher.combine(store.displayOptions.archivedOnly)
-                hasher.combine(store.displayOptions.filterScopeLabel)
-                hasher.combine(store.displayOptions.sortProjectsOrder)
-                hasher.combine(store.activeCascadeId)
-                hasher.combine(store.activeRoute)
-                hasher.combine(searchQuery)
-                hasher.combine(lang)
-                hasher.combine(store.lastFailedSendByCascadeId.count)
-                hasher.combine(store.retryingOutboxByCascadeId.count)
-                return hasher.finalize()
-            }()
             let sections = shouldDeferLiveSnapshot
                 ? (cachedLiveSnapshot ?? DrawerSidebarSnapshot(pinned: [], projects: [], recents: [], flat: []))
                 : computeSidebarSnapshot()
