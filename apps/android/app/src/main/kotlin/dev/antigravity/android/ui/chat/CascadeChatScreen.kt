@@ -3358,7 +3358,7 @@ fun CascadeChatScreen(
                     throw e
                 } catch (err: Throwable) {
                     dev.antigravity.shared.model.WorkspaceFileSearchResult(
-                        errorMessage = err.message?.takeIf { it.isNotBlank() } ?: err::class.simpleName,
+                        errorMessage = dev.antigravity.shared.protocol.ProtocolCompatibilityEngine.formatUserFacingRpcError(err),
                     )
                 }
                 isSearchingMentionHostFiles = false
