@@ -442,6 +442,11 @@ def main() -> int:
         help="Optional iPhone Simulator UDID to pair with the Apple Watch Simulator when unpaired",
     )
     parser.add_argument(
+        "--skip-uitests",
+        action="store_true",
+        help="Skip PocketAGYWatchUITests execution (compile watch app and capture W01–W08 screenshots only)",
+    )
+    parser.add_argument(
         "--skip-device-build",
         action="store_true",
         help="Skip generic/platform=watchOS device build check",
@@ -504,13 +509,14 @@ def main() -> int:
         sim_build_dest = "generic/platform=watchOS Simulator"
 
     t_build = time.monotonic()
+    watch_xcode_action = "build" if args.skip_uitests else "build-for-testing"
     print(
-        f"=== [W2/6] Building {WATCH_SCHEME} + PocketAGYWatchUITests for watchsimulator ({sim_build_dest}) ===",
+        f"=== [W2/6] Building {WATCH_SCHEME} ({watch_xcode_action}) for watchsimulator ({sim_build_dest}) ===",
         flush=True,
     )
     sim_build_cmd = [
         "xcodebuild",
-        "build-for-testing",
+        watch_xcode_action,
         "-project",
         "PocketAntigravity.xcodeproj",
         "-scheme",
@@ -526,40 +532,44 @@ def main() -> int:
     ]
     _stream_command(sim_build_cmd, repo_root, out_dir / "xcodebuild-watchsim.log")
     timings["watchSimBuild"] = round(time.monotonic() - t_build, 2)
-    print(f"  [PASS] Watch Simulator build-for-testing succeeded in {timings['watchSimBuild']}s.", flush=True)
+    print(f"  [PASS] Watch Simulator {watch_xcode_action} succeeded in {timings['watchSimBuild']}s.", flush=True)
 
-    t_uitest = time.monotonic()
-    xcresult_path = out_dir / "PocketAGYWatchUITests.xcresult"
-    shutil.rmtree(xcresult_path, ignore_errors=True)
-    print(f"=== [W3/6] Running Real watchOS XCUITest E2E Suite (PocketAGYWatchUITests) on {sim_name} ===", flush=True)
-    watch_uitest_cmd = [
-        "xcodebuild",
-        "test-without-building",
-        "-project",
-        "PocketAntigravity.xcodeproj",
-        "-scheme",
-        WATCH_SCHEME,
-        "-destination",
-        f"platform=watchOS Simulator,id={udid}",
-        "-derivedDataPath",
-        str(derived_sim),
-        "-only-testing:PocketAGYWatchUITests",
-        "-resultBundlePath",
-        str(xcresult_path),
-        "CODE_SIGN_IDENTITY=-",
-        "CODE_SIGNING_REQUIRED=NO",
-        "AD_HOC_CODE_SIGNING_ALLOWED=YES",
-    ]
-    _stream_command(
-        watch_uitest_cmd,
-        repo_root,
-        out_dir / "watch-uitests.log",
-        timeout_sec=480,
-        finish_grace_sec=25,
-        watch_test_markers=True,
-    )
-    timings["watchUITests"] = round(time.monotonic() - t_uitest, 2)
-    print(f"  [PASS] Real watchOS XCUITest Suite succeeded in {timings['watchUITests']}s.", flush=True)
+    if args.skip_uitests:
+        timings["watchUITests"] = 0.0
+        print("=== [W3/6] Skipping watchOS XCUITest Suite (--skip-uitests) ===", flush=True)
+    else:
+        t_uitest = time.monotonic()
+        xcresult_path = out_dir / "PocketAGYWatchUITests.xcresult"
+        shutil.rmtree(xcresult_path, ignore_errors=True)
+        print(f"=== [W3/6] Running Real watchOS XCUITest E2E Suite (PocketAGYWatchUITests) on {sim_name} ===", flush=True)
+        watch_uitest_cmd = [
+            "xcodebuild",
+            "test-without-building",
+            "-project",
+            "PocketAntigravity.xcodeproj",
+            "-scheme",
+            WATCH_SCHEME,
+            "-destination",
+            f"platform=watchOS Simulator,id={udid}",
+            "-derivedDataPath",
+            str(derived_sim),
+            "-only-testing:PocketAGYWatchUITests",
+            "-resultBundlePath",
+            str(xcresult_path),
+            "CODE_SIGN_IDENTITY=-",
+            "CODE_SIGNING_REQUIRED=NO",
+            "AD_HOC_CODE_SIGNING_ALLOWED=YES",
+        ]
+        _stream_command(
+            watch_uitest_cmd,
+            repo_root,
+            out_dir / "watch-uitests.log",
+            timeout_sec=480,
+            finish_grace_sec=25,
+            watch_test_markers=True,
+        )
+        timings["watchUITests"] = round(time.monotonic() - t_uitest, 2)
+        print(f"  [PASS] Real watchOS XCUITest Suite succeeded in {timings['watchUITests']}s.", flush=True)
 
     app_candidates = list((derived_sim / "Build" / "Products" / "Debug-watchsimulator").glob(WATCH_WRAPPER))
     if not app_candidates:

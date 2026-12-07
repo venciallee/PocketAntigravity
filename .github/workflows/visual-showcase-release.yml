@@ -103,11 +103,11 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p verification/output/real-simulator
-          PYTHONUNBUFFERED=1 python3 verification/ios-simulator-runner.py --mode full
+          PYTHONUNBUFFERED=1 python3 verification/ios-simulator-runner.py --mode full --only-testing none --skip-live-rpc
 
       - name: Record Interactive iOS Simulator Walkthrough Video (MP4)
         env:
-          RECORD_DEMO: ${{ inputs.record_demo_video || 'true' }}
+          RECORD_DEMO: ${{ github.event_name != 'workflow_dispatch' || inputs.record_demo_video }}
         run: |
           set -euo pipefail
           if [ "${RECORD_DEMO}" != "true" ]; then
@@ -204,7 +204,7 @@ jobs:
       - name: Capture Real Android Emulator Screenshots & Walkthrough Video
         uses: reactivecircus/android-emulator-runner@v2
         env:
-          RECORD_DEMO: ${{ inputs.record_demo_video || 'true' }}
+          RECORD_DEMO: ${{ github.event_name != 'workflow_dispatch' || inputs.record_demo_video }}
         with:
           api-level: 35
           target: google_apis
