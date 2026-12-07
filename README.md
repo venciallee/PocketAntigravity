@@ -32,7 +32,7 @@ All screenshots below are captured directly from the real simulators — **iOS**
     <td align="center" width="25%"><img src="docs/images/screenshots/ios/ue01-agents-home.png" alt="iOS Agents Home" width="205"/><br/><sub><b>Agents Home</b><br/>Host switcher, approval banner &amp; composer</sub></td>
     <td align="center" width="25%"><img src="docs/images/screenshots/ios/ue07-chat-and-composer.png" alt="iOS Cascade Chat &amp; Face ID" width="205"/><br/><sub><b>Cascade Chat &amp; Face ID</b><br/>7-segment progress &amp; command approval</sub></td>
     <td align="center" width="25%"><img src="docs/images/screenshots/ios/ue13c-dynamic-island-expanded.png" alt="iOS Dynamic Island (Live)" width="205"/><br/><sub><b>Dynamic Island (Live)</b><br/>Real ActivityKit island on Home Screen</sub></td>
-    <td align="center" width="25%"><img src="docs/images/screenshots/ios/ue12-turn-diff-review.png" alt="iOS Changed Files &amp; Diff" width="205"/><br/><sub><b>Changed Files &amp; Diff</b><br/>Unified diff &amp; tap-a-line agent comments</sub></td>
+    <td align="center" width="25%"><img src="docs/images/screenshots/ios/ue12-turn-diff-review.png" alt="iOS Changed Files &amp; Diff" width="205"/><br/><sub><b>Changed Files &amp; Diff</b><br/>All changed files, sticky headers &amp; line comments</sub></td>
   </tr>
 </table>
 
