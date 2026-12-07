@@ -34,6 +34,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BrokenImage
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -45,6 +47,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -77,8 +80,10 @@ import dev.antigravity.android.core.ui.theme.LocalAntigravityColors
 import dev.antigravity.android.core.ui.theme.LocalAntigravityDesignProfile
 import dev.antigravity.android.core.ui.theme.tr
 import dev.antigravity.shared.model.ComposerAttachmentChip
+import dev.antigravity.shared.model.EmbedResourceSource
 import dev.antigravity.shared.model.ResolvedEmbedResource
 import dev.antigravity.shared.model.StepMediaAttachment
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -134,7 +139,89 @@ object AntigravityAndroidImageCache {
     private const val MAX_REMOTE_IMAGE_BYTES = 8 * 1024 * 1024
 
     private val thumbnailCache = LruCache<String, ImageBitmap>(64)
+    private val thumbnailByIdentityCache = LruCache<String, ImageBitmap>(128)
     private val fullCache = LruCache<String, ImageBitmap>(16)
+
+    private fun normalizedIdentityUri(rawUri: String?): String? {
+        val trimmed = rawUri?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val lower = trimmed.lowercase()
+        if (lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("data:")) {
+            return trimmed
+        }
+        return ResolvedEmbedResource.normalizePath(trimmed).ifEmpty { trimmed }
+    }
+
+    private fun stripDataUriBase64Prefix(raw: String?): String? {
+        var trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        if (trimmed.startsWith("data:", ignoreCase = true)) {
+            val commaIdx = trimmed.indexOf(',')
+            if (commaIdx >= 0) {
+                trimmed = trimmed.substring(commaIdx + 1).trim()
+            }
+        }
+        return trimmed.takeIf { it.isNotEmpty() }
+    }
+
+    fun cacheThumbnailIdentity(bitmap: ImageBitmap, itemId: String?, rawUri: String?) {
+        itemId?.trim()?.takeIf { it.isNotEmpty() }?.let { id ->
+            thumbnailByIdentityCache.put("id:$id", bitmap)
+        }
+        normalizedIdentityUri(rawUri)?.let { norm ->
+            thumbnailByIdentityCache.put("uri:$norm", bitmap)
+        }
+    }
+
+    fun peekBestThumbnail(item: ImagePreviewItem): ImageBitmap? {
+        item.id.trim().takeIf { it.isNotEmpty() }?.let { id ->
+            thumbnailByIdentityCache.get("id:$id")?.let { return it }
+        }
+        normalizedIdentityUri(item.uri)?.let { norm ->
+            thumbnailByIdentityCache.get("uri:$norm")?.let { return it }
+        }
+        peekCachedUri(rawUri = item.uri, isThumbnail = true)?.let { return it }
+        val thumbB64 = item.thumbnailBase64Data?.takeIf { it.isNotBlank() }
+        if (thumbB64 != null) {
+            decodeBase64Sync(
+                cacheKey = "thumb-preview:${item.id}:${thumbB64.length}",
+                base64Data = thumbB64,
+                isThumbnail = true,
+                maxSidePx = 640,
+            )?.let { decoded ->
+                cacheThumbnailIdentity(decoded, itemId = item.id, rawUri = item.uri)
+                return decoded
+            }
+        }
+        return null
+    }
+
+    fun peekFullImage(item: ImagePreviewItem): ImageBitmap? {
+        if (item.binaryData != null && item.binaryData.isNotEmpty()) {
+            decodeBytesSync(
+                cacheKey = "bin:${item.id}:${item.binaryData.size}:2048",
+                bytes = item.binaryData,
+                isThumbnail = false,
+            )?.let { return it }
+        }
+        if (!item.inlineBase64Data.isNullOrBlank()) {
+            decodeBase64Sync(
+                cacheKey = "b64:${item.id}:${item.inlineBase64Data.length}",
+                base64Data = item.inlineBase64Data,
+                isThumbnail = false,
+            )?.let { return it }
+        }
+        peekCachedUri(rawUri = item.uri, isThumbnail = false)?.let { return it }
+        val rawUri = item.uri?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        if (rawUri.startsWith("data:", ignoreCase = true)) {
+            val decoded = ResolvedEmbedResource.decodeDataUri(rawUri)?.binaryData ?: return null
+            return decodeBytesSync(
+                cacheKey = "uri:$rawUri:2048",
+                bytes = decoded,
+                isThumbnail = false,
+                maxSidePx = 2048,
+            )
+        }
+        return null
+    }
 
     fun decodeBase64Sync(
         cacheKey: String,
@@ -142,11 +229,11 @@ object AntigravityAndroidImageCache {
         isThumbnail: Boolean,
         maxSidePx: Int = if (isThumbnail) 420 else 2048,
     ): ImageBitmap? {
-        if (base64Data.isNullOrBlank()) return null
+        val cleaned = stripDataUriBase64Prefix(base64Data) ?: return null
         val cache = if (isThumbnail) thumbnailCache else fullCache
         val key = "$cacheKey:$maxSidePx"
         cache.get(key)?.let { return it }
-        val bytes = runCatching { Base64.decode(base64Data, Base64.DEFAULT) }.getOrNull() ?: return null
+        val bytes = runCatching { Base64.decode(cleaned, Base64.DEFAULT) }.getOrNull() ?: return null
         return decodeBytesSync(cacheKey = key, bytes = bytes, isThumbnail = isThumbnail, maxSidePx = maxSidePx)
     }
 
@@ -182,9 +269,90 @@ object AntigravityAndroidImageCache {
             val opts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
             (BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
                 ?: BitmapFactory.decodeByteArray(bytes, 0, bytes.size))?.asImageBitmap()
-        }.getOrNull() ?: return null
+        }.getOrNull()?.takeIf { it.width > 0 && it.height > 0 } ?: return null
         cache.put(cacheKey, bitmap)
         return bitmap
+    }
+
+    /**
+     * Loads the full-resolution image for [FullScreenImagePreviewDialog] without short-circuiting
+     * on `thumbnailBase64Data` when a remote/host `uri` is present.
+     */
+    suspend fun loadFullImageBitmap(
+        item: ImagePreviewItem,
+        resolveEmbedResource: (suspend (String) -> ResolvedEmbedResource?)?,
+    ): ImageBitmap? {
+        val maxSide = 2048
+        if (item.binaryData != null && item.binaryData.isNotEmpty()) {
+            val decoded = withContext(Dispatchers.Default) {
+                decodeBytesSync(
+                    cacheKey = "bin:${item.id}:${item.binaryData.size}:$maxSide",
+                    bytes = item.binaryData,
+                    isThumbnail = false,
+                    maxSidePx = maxSide,
+                )
+            }
+            if (decoded != null) {
+                cacheThumbnailIdentity(decoded, itemId = item.id, rawUri = item.uri)
+                return decoded
+            }
+        }
+        val inlineB64 = item.inlineBase64Data?.takeIf { it.isNotBlank() }
+        if (inlineB64 != null) {
+            val decoded = withContext(Dispatchers.Default) {
+                decodeBase64Sync(
+                    cacheKey = "b64:${item.id}:${inlineB64.length}",
+                    base64Data = inlineB64,
+                    isThumbnail = false,
+                    maxSidePx = maxSide,
+                )
+            }
+            if (decoded != null) {
+                cacheThumbnailIdentity(decoded, itemId = item.id, rawUri = item.uri)
+                return decoded
+            }
+        }
+
+        val rawUri = item.uri?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val uriKey = "uri:$rawUri:$maxSide"
+        fullCache.get(uriKey)?.let { return it }
+
+        val lower = rawUri.lowercase()
+        if (lower.startsWith("data:")) {
+            val decodedBytes = ResolvedEmbedResource.decodeDataUri(rawUri)?.binaryData ?: return null
+            return withContext(Dispatchers.Default) {
+                decodeBytesSync(cacheKey = uriKey, bytes = decodedBytes, isThumbnail = false, maxSidePx = maxSide)
+            }?.also { cacheThumbnailIdentity(it, itemId = item.id, rawUri = rawUri) }
+        }
+
+        if (lower.startsWith("https://") || lower.startsWith("http://")) {
+            val bytes = fetchHttpImageBytes(rawUri) ?: return null
+            return withContext(Dispatchers.Default) {
+                decodeBytesSync(cacheKey = uriKey, bytes = bytes, isThumbnail = false, maxSidePx = maxSide)
+            }?.also { cacheThumbnailIdentity(it, itemId = item.id, rawUri = rawUri) }
+        }
+
+        val resolved = try {
+            resolveEmbedResource?.invoke(rawUri)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        } ?: return null
+
+        val resolvedBytes = resolved.binaryData ?: run {
+            if (resolved.source == EmbedResourceSource.DIRECT_NETWORK &&
+                (lower.startsWith("https://") || lower.startsWith("http://"))
+            ) {
+                fetchHttpImageBytes(rawUri)
+            } else {
+                null
+            }
+        } ?: return null
+
+        return withContext(Dispatchers.Default) {
+            decodeBytesSync(cacheKey = uriKey, bytes = resolvedBytes, isThumbnail = false, maxSidePx = maxSide)
+        }?.also { cacheThumbnailIdentity(it, itemId = item.id, rawUri = rawUri) }
     }
 
     suspend fun loadImageBitmap(
@@ -192,58 +360,84 @@ object AntigravityAndroidImageCache {
         isThumbnail: Boolean,
         resolveEmbedResource: (suspend (String) -> ResolvedEmbedResource?)?,
     ): ImageBitmap? {
-        val maxSide = if (isThumbnail) 420 else 2048
-        val preferredB64 = if (isThumbnail) {
-            item.thumbnailBase64Data?.takeIf { it.isNotBlank() } ?: item.inlineBase64Data?.takeIf { it.isNotBlank() }
-        } else {
-            item.inlineBase64Data?.takeIf { it.isNotBlank() } ?: item.thumbnailBase64Data?.takeIf { it.isNotBlank() }
+        if (!isThumbnail) {
+            loadFullImageBitmap(item = item, resolveEmbedResource = resolveEmbedResource)?.let { return it }
+            if (item.uri.isNullOrBlank()) {
+                val thumbB64 = item.thumbnailBase64Data?.takeIf { it.isNotBlank() }
+                if (thumbB64 != null) {
+                    return withContext(Dispatchers.Default) {
+                        decodeBase64Sync(
+                            cacheKey = "b64:${item.id}:${thumbB64.length}",
+                            base64Data = thumbB64,
+                            isThumbnail = false,
+                            maxSidePx = 2048,
+                        )
+                    }
+                }
+            }
+            return null
         }
+
+        val maxSide = 420
+        val preferredB64 = item.thumbnailBase64Data?.takeIf { it.isNotBlank() }
+            ?: item.inlineBase64Data?.takeIf { it.isNotBlank() }
         if (item.binaryData != null && item.binaryData.isNotEmpty()) {
             return withContext(Dispatchers.Default) {
                 decodeBytesSync(
                     cacheKey = "bin:${item.id}:${item.binaryData.size}:$maxSide",
                     bytes = item.binaryData,
-                    isThumbnail = isThumbnail,
+                    isThumbnail = true,
                     maxSidePx = maxSide,
                 )
-            }
+            }?.also { cacheThumbnailIdentity(it, itemId = item.id, rawUri = item.uri) }
         }
         if (preferredB64 != null) {
             val decoded = withContext(Dispatchers.Default) {
                 decodeBase64Sync(
                     cacheKey = "b64:${item.id}:${preferredB64.length}",
                     base64Data = preferredB64,
-                    isThumbnail = isThumbnail,
+                    isThumbnail = true,
                     maxSidePx = maxSide,
                 )
             }
-            if (decoded != null) return decoded
+            if (decoded != null) {
+                cacheThumbnailIdentity(decoded, itemId = item.id, rawUri = item.uri)
+                return decoded
+            }
         }
         val rawUri = item.uri?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        val cache = if (isThumbnail) thumbnailCache else fullCache
         val uriKey = "uri:$rawUri:$maxSide"
-        cache.get(uriKey)?.let { return it }
+        thumbnailCache.get(uriKey)?.let {
+            cacheThumbnailIdentity(it, itemId = item.id, rawUri = rawUri)
+            return it
+        }
 
         val lower = rawUri.lowercase()
         if (lower.startsWith("data:")) {
             val decoded = ResolvedEmbedResource.decodeDataUri(rawUri)?.binaryData ?: return null
             return withContext(Dispatchers.Default) {
-                decodeBytesSync(cacheKey = uriKey, bytes = decoded, isThumbnail = isThumbnail, maxSidePx = maxSide)
-            }
+                decodeBytesSync(cacheKey = uriKey, bytes = decoded, isThumbnail = true, maxSidePx = maxSide)
+            }?.also { cacheThumbnailIdentity(it, itemId = item.id, rawUri = rawUri) }
         }
 
         if (lower.startsWith("https://") || lower.startsWith("http://")) {
             val bytes = fetchHttpImageBytes(rawUri) ?: return null
             return withContext(Dispatchers.Default) {
-                decodeBytesSync(cacheKey = uriKey, bytes = bytes, isThumbnail = isThumbnail, maxSidePx = maxSide)
-            }
+                decodeBytesSync(cacheKey = uriKey, bytes = bytes, isThumbnail = true, maxSidePx = maxSide)
+            }?.also { cacheThumbnailIdentity(it, itemId = item.id, rawUri = rawUri) }
         }
 
-        val resolved = resolveEmbedResource?.invoke(rawUri) ?: return null
+        val resolved = try {
+            resolveEmbedResource?.invoke(rawUri)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        } ?: return null
         val resolvedBytes = resolved.binaryData ?: return null
         return withContext(Dispatchers.Default) {
-            decodeBytesSync(cacheKey = uriKey, bytes = resolvedBytes, isThumbnail = isThumbnail, maxSidePx = maxSide)
-        }
+            decodeBytesSync(cacheKey = uriKey, bytes = resolvedBytes, isThumbnail = true, maxSidePx = maxSide)
+        }?.also { cacheThumbnailIdentity(it, itemId = item.id, rawUri = rawUri) }
     }
 
     private suspend fun fetchHttpImageBytes(urlString: String): ByteArray? = withContext(Dispatchers.IO) {
@@ -289,14 +483,16 @@ fun StepMediaThumbnailTile(
     val previewItem = remember(media) { ImagePreviewItem.fromStepMedia(media) }
     val syncBitmap = remember(media.id, media.thumbnailBase64Data, media.inlineBase64Data, media.uri) {
         val b64 = media.thumbnailBase64Data?.takeIf { it.isNotBlank() } ?: media.inlineBase64Data
-        AntigravityAndroidImageCache.decodeBase64Sync(
+        (AntigravityAndroidImageCache.decodeBase64Sync(
             cacheKey = "b64:${media.id}:${b64?.length ?: 0}",
             base64Data = b64,
             isThumbnail = true,
         ) ?: AntigravityAndroidImageCache.peekCachedUri(
             rawUri = media.uri,
             isThumbnail = true,
-        )
+        ))?.also { bmp ->
+            AntigravityAndroidImageCache.cacheThumbnailIdentity(bmp, itemId = media.id, rawUri = media.uri)
+        }
     }
     var loadedBitmap by remember(media.id, media.uri, media.inlineBase64Data) { mutableStateOf(syncBitmap) }
     var isLoading by remember(media.id, media.uri) { mutableStateOf(syncBitmap == null && !media.uri.isNullOrBlank()) }
@@ -653,6 +849,12 @@ fun FullScreenImagePreviewDialog(
     }
 }
 
+private enum class ImagePreviewLoadPhase {
+    LOADING,
+    LOADED,
+    FAILED,
+}
+
 @Composable
 private fun ZoomableImagePreviewPage(
     item: ImagePreviewItem,
@@ -660,35 +862,84 @@ private fun ZoomableImagePreviewPage(
 ) {
     val resolveEmbed = LocalEmbedResourceResolver.current
     val designProfile = LocalAntigravityDesignProfile.current
-    val syncBitmap = remember(item.id, item.inlineBase64Data, item.thumbnailBase64Data, item.binaryData) {
-        when {
-            item.binaryData != null && item.binaryData.isNotEmpty() ->
-                AntigravityAndroidImageCache.decodeBytesSync(
-                    cacheKey = "bin:${item.id}:${item.binaryData.size}:2048",
-                    bytes = item.binaryData,
-                    isThumbnail = false,
-                )
-            !item.inlineBase64Data.isNullOrBlank() ->
-                AntigravityAndroidImageCache.decodeBase64Sync(
-                    cacheKey = "b64:${item.id}:${item.inlineBase64Data.length}",
-                    base64Data = item.inlineBase64Data,
-                    isThumbnail = false,
-                )
-            else -> null
+    val hasFetchableSource = !item.uri.isNullOrBlank()
+
+    val syncFullBitmap = remember(item.id, item.uri, item.inlineBase64Data, item.binaryData) {
+        AntigravityAndroidImageCache.peekFullImage(item)
+    }
+    val syncThumbBitmap = remember(item.id, item.uri, item.thumbnailBase64Data, syncFullBitmap) {
+        if (syncFullBitmap == null) AntigravityAndroidImageCache.peekBestThumbnail(item) else null
+    }
+
+    var fullBitmap by remember(item.id, item.uri, item.inlineBase64Data, item.binaryData) {
+        mutableStateOf(syncFullBitmap)
+    }
+    var thumbnailBitmap by remember(item.id, item.uri, item.thumbnailBase64Data) {
+        mutableStateOf(syncThumbBitmap)
+    }
+    var loadPhase by remember(item.id, item.uri, item.inlineBase64Data, item.binaryData) {
+        mutableStateOf(
+            when {
+                syncFullBitmap != null -> ImagePreviewLoadPhase.LOADED
+                hasFetchableSource -> ImagePreviewLoadPhase.LOADING
+                syncThumbBitmap != null -> ImagePreviewLoadPhase.LOADED
+                else -> ImagePreviewLoadPhase.FAILED
+            },
+        )
+    }
+    var reloadNonce by remember(item.id, item.uri, item.inlineBase64Data, item.binaryData) {
+        mutableIntStateOf(0)
+    }
+
+    // When the user swipes onto a page whose full-resolution image is not loaded yet
+    // (e.g. a previous prefetch failed transiently), automatically re-seed from cache
+    // or trigger a fresh load.
+    LaunchedEffect(isActivePage) {
+        if (!isActivePage) return@LaunchedEffect
+        if (fullBitmap == null) {
+            AntigravityAndroidImageCache.peekFullImage(item)?.let { cached ->
+                fullBitmap = cached
+                loadPhase = ImagePreviewLoadPhase.LOADED
+                return@LaunchedEffect
+            }
+            if (thumbnailBitmap == null) {
+                thumbnailBitmap = AntigravityAndroidImageCache.peekBestThumbnail(item)
+            }
+            if (hasFetchableSource && loadPhase == ImagePreviewLoadPhase.FAILED) {
+                loadPhase = ImagePreviewLoadPhase.LOADING
+                reloadNonce += 1
+            }
         }
     }
-    var bitmap by remember(item.id, item.uri, item.inlineBase64Data) { mutableStateOf(syncBitmap) }
-    var isLoading by remember(item.id, item.uri) { mutableStateOf(syncBitmap == null) }
 
-    LaunchedEffect(item.id, item.uri, item.inlineBase64Data, item.binaryData) {
-        if (bitmap == null) {
-            isLoading = true
-            bitmap = AntigravityAndroidImageCache.loadImageBitmap(
-                item = item,
-                isThumbnail = false,
-                resolveEmbedResource = resolveEmbed,
-            )
-            isLoading = false
+    LaunchedEffect(item.id, item.uri, item.inlineBase64Data, item.binaryData, reloadNonce, resolveEmbed) {
+        if (fullBitmap != null) {
+            loadPhase = ImagePreviewLoadPhase.LOADED
+            return@LaunchedEffect
+        }
+        AntigravityAndroidImageCache.peekFullImage(item)?.let { cached ->
+            fullBitmap = cached
+            loadPhase = ImagePreviewLoadPhase.LOADED
+            return@LaunchedEffect
+        }
+        if (thumbnailBitmap == null) {
+            thumbnailBitmap = AntigravityAndroidImageCache.peekBestThumbnail(item)
+        }
+        if (!hasFetchableSource) {
+            loadPhase = if (thumbnailBitmap != null) ImagePreviewLoadPhase.LOADED else ImagePreviewLoadPhase.FAILED
+            return@LaunchedEffect
+        }
+
+        loadPhase = ImagePreviewLoadPhase.LOADING
+        val fetched = AntigravityAndroidImageCache.loadFullImageBitmap(
+            item = item,
+            resolveEmbedResource = resolveEmbed,
+        )
+        if (fetched != null) {
+            fullBitmap = fetched
+            loadPhase = ImagePreviewLoadPhase.LOADED
+        } else {
+            loadPhase = ImagePreviewLoadPhase.FAILED
         }
     }
 
@@ -772,11 +1023,12 @@ private fun ZoomableImagePreviewPage(
             },
         contentAlignment = Alignment.Center,
     ) {
-        val loaded = bitmap
+        val displayBitmap = fullBitmap ?: thumbnailBitmap
+        val isShowingThumbnailOnly = fullBitmap == null && thumbnailBitmap != null
         when {
-            loaded != null -> {
+            displayBitmap != null -> {
                 Image(
-                    bitmap = loaded,
+                    bitmap = displayBitmap,
                     contentDescription = item.title,
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
@@ -787,49 +1039,193 @@ private fun ZoomableImagePreviewPage(
                             scaleY = animatedScale
                             translationX = offset.x
                             translationY = offset.y
-                        },
+                        }
+                        .testTag(if (isShowingThumbnailOnly) "image-preview-thumbnail" else "image-preview-full"),
                 )
+
+                if (isShowingThumbnailOnly && loadPhase == ImagePreviewLoadPhase.LOADING) {
+                    Surface(
+                        shape = RoundedCornerShape(100.dp),
+                        color = Color(0xCC18181B),
+                        border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.16f)),
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 42.dp)
+                            .testTag("image-preview-loading"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            CircularProgressIndicator(
+                                color = Color.White,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = tr("Loading full image…", "正在加载原图…"),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Color.White.copy(alpha = 0.92f),
+                            )
+                        }
+                    }
+                } else if (isShowingThumbnailOnly && loadPhase == ImagePreviewLoadPhase.FAILED && hasFetchableSource) {
+                    Surface(
+                        shape = RoundedCornerShape(100.dp),
+                        color = Color(0xCC18181B),
+                        border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.16f)),
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 42.dp)
+                            .testTag("image-preview-error"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(start = 14.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.WarningAmber,
+                                contentDescription = null,
+                                tint = Color(0xFFF59E0B),
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Text(
+                                text = tr("Full image unavailable", "原图加载失败"),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Color.White.copy(alpha = 0.9f),
+                            )
+                            Surface(
+                                onClick = {
+                                    loadPhase = ImagePreviewLoadPhase.LOADING
+                                    reloadNonce += 1
+                                },
+                                shape = RoundedCornerShape(100.dp),
+                                color = Color.White.copy(alpha = 0.18f),
+                                modifier = Modifier.testTag("image-preview-retry"),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Refresh,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                    Text(
+                                        text = tr("Retry", "重试"),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = Color.White,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
-            isLoading -> {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+            loadPhase == ImagePreviewLoadPhase.LOADING -> {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color(0xCC18181B),
+                    border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.14f)),
+                    modifier = Modifier.testTag("image-preview-loading"),
                 ) {
-                    CircularProgressIndicator(color = Color.White, strokeWidth = 2.5.dp)
-                    Text(
-                        text = tr("Loading image…", "正在加载图片…"),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color.White.copy(alpha = 0.78f),
-                    )
+                    Column(
+                        modifier = Modifier.padding(horizontal = 22.dp, vertical = 16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        CircularProgressIndicator(
+                            color = Color.White,
+                            strokeWidth = 2.5.dp,
+                            modifier = Modifier.size(26.dp),
+                        )
+                        Text(
+                            text = tr("Loading image…", "正在加载图片…"),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White.copy(alpha = 0.82f),
+                        )
+                    }
                 }
             }
             else -> {
                 Column(
-                    modifier = Modifier.padding(horizontal = 24.dp),
+                    modifier = Modifier
+                        .padding(horizontal = 24.dp)
+                        .testTag("image-preview-error"),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.BrokenImage,
                         contentDescription = null,
-                        tint = Color.White.copy(alpha = 0.65f),
+                        tint = Color.White.copy(alpha = 0.72f),
                         modifier = Modifier.size(36.dp),
                     )
                     Text(
-                        text = tr("Unable to load full-resolution image", "无法加载原图"),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = Color.White.copy(alpha = 0.85f),
+                        text = tr("Failed to load image", "图片加载失败"),
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = Color.White.copy(alpha = 0.92f),
                         textAlign = TextAlign.Center,
                     )
                     if (item.title.isNotBlank()) {
                         Text(
                             text = item.title,
                             style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                            color = Color.White.copy(alpha = 0.55f),
+                            color = Color.White.copy(alpha = 0.6f),
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                             textAlign = TextAlign.Center,
                         )
+                    }
+                    Text(
+                        text = if (hasFetchableSource) {
+                            tr("Check host or network connection and try again.", "请检查主机或网络连接后重试。")
+                        } else {
+                            tr("Image data is unavailable.", "图片数据不可用。")
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.White.copy(alpha = 0.58f),
+                        textAlign = TextAlign.Center,
+                    )
+                    if (hasFetchableSource) {
+                        val retryInteraction = remember { MutableInteractionSource() }
+                        Surface(
+                            onClick = {
+                                loadPhase = ImagePreviewLoadPhase.LOADING
+                                reloadNonce += 1
+                            },
+                            interactionSource = retryInteraction,
+                            shape = RoundedCornerShape(100.dp),
+                            color = Color.White.copy(alpha = 0.16f),
+                            border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.24f)),
+                            modifier = Modifier
+                                .padding(top = 4.dp)
+                                .antigravityTactilePress(interactionSource = retryInteraction, pressedScale = 0.94f)
+                                .testTag("image-preview-retry"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = tr("Retry", "重试"),
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    color = Color.White,
+                                )
+                            }
+                        }
                     }
                 }
             }
