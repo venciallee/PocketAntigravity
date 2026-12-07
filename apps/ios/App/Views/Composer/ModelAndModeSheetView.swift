@@ -19,7 +19,6 @@ public struct ModelAndModeSheetView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var orchestratorPillNamespace
-    @Namespace private var effortPillNamespace
 
     @State private var showMoreModels: Bool = false
     @State private var showUsagePage: Bool = false
@@ -215,6 +214,8 @@ public struct ModelAndModeSheetView: View {
                     removal: .move(edge: .trailing).combined(with: .opacity)
                 ))
             } else {
+                let partitioned = partitionedModels
+                let lockedModels = disabledModels
                 ScrollView(.vertical, showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 14) {
                         if isLivePairedMode && !store.hasLiveModelCatalog {
@@ -223,9 +224,9 @@ public struct ModelAndModeSheetView: View {
                         if let orch = activeOrchestrator {
                             orchestratorFeatureCard(orch)
                         }
-                        borderlessModelStack
-                        if !disabledModels.isEmpty {
-                            disabledModelsCard
+                        borderlessModelStack(primaries: partitioned.primary, extras: partitioned.extra)
+                        if !lockedModels.isEmpty {
+                            disabledModelsCard(locked: lockedModels)
                         }
                         quotaLimitsFooter
                     }
@@ -398,9 +399,12 @@ public struct ModelAndModeSheetView: View {
 
     // MARK: - Section 2: Borderless Model Stack (Focused Floating Active Card)
 
-    private var borderlessModelStack: some View {
-        let primaries = primaryModels
-        let extras = extraModels
+    private func borderlessModelStack(
+        primaries: [CascadeModelConfig],
+        extras: [CascadeModelConfig]
+    ) -> some View {
+        let selectedModelId = store.selectedModelConfig.modelId
+        let selectedEffort = store.selectedModelConfig.effort
 
         return VStack(alignment: .leading, spacing: 4) {
             Text(lang.t("Models", "模型"))
@@ -410,13 +414,47 @@ public struct ModelAndModeSheetView: View {
                 .padding(.bottom, 2)
 
             ForEach(primaries, id: \.modelId) { model in
-                modelRowView(model)
+                ModelPickerRowView(
+                    model: model,
+                    isSelected: model.containsModelId(selectedModelId),
+                    selectedEffort: selectedEffort,
+                    lang: lang,
+                    colorScheme: colorScheme,
+                    accessibilityId: Self.accessibilityId(for: model),
+                    onSelectModel: {
+                        withAnimation(AntigravityMotion.disclosure(reduceMotion: reduceMotion)) {
+                            selectModelOption(model)
+                        }
+                    },
+                    onSelectEffort: { effort in
+                        withAnimation(AntigravityMotion.selectionPill(reduceMotion: reduceMotion)) {
+                            selectEffortOption(effort)
+                        }
+                    }
+                )
             }
 
             if showMoreModels && !extras.isEmpty {
                 ForEach(extras, id: \.modelId) { extra in
-                    modelRowView(extra)
-                        .transition(.opacity.combined(with: .move(edge: .top)))
+                    ModelPickerRowView(
+                        model: extra,
+                        isSelected: extra.containsModelId(selectedModelId),
+                        selectedEffort: selectedEffort,
+                        lang: lang,
+                        colorScheme: colorScheme,
+                        accessibilityId: Self.accessibilityId(for: extra),
+                        onSelectModel: {
+                            withAnimation(AntigravityMotion.disclosure(reduceMotion: reduceMotion)) {
+                                selectModelOption(extra)
+                            }
+                        },
+                        onSelectEffort: { effort in
+                            withAnimation(AntigravityMotion.selectionPill(reduceMotion: reduceMotion)) {
+                                selectEffortOption(effort)
+                            }
+                        }
+                    )
+                    .transition(.opacity.combined(with: .move(edge: .top)))
                 }
             }
 
@@ -445,176 +483,9 @@ public struct ModelAndModeSheetView: View {
         }
     }
 
-    @ViewBuilder
-    private func modelRowView(_ model: CascadeModelConfig) -> some View {
-        let isSelected = model.containsModelId(store.selectedModelConfig.modelId)
-        let cleanName = model.canonicalDisplayName
-        let supportsEfforts = model.supportsEffortAdjustment
-        let useCompactEffortLabels = model.supportedEfforts.count >= 4
-        let cardShape = RoundedRectangle(cornerRadius: 18, style: .continuous)
-        let nonNewStatusTag: String? = {
-            guard let tag = model.badgeTitle,
-                  !tag.isEmpty,
-                  tag.caseInsensitiveCompare("New") != .orderedSame else {
-                return nil
-            }
-            return tag
-        }()
-
-        VStack(alignment: .leading, spacing: 11) {
-            Button {
-                withAnimation(AntigravityMotion.disclosure(reduceMotion: reduceMotion)) {
-                    selectModelOption(model)
-                }
-            } label: {
-                HStack(spacing: 10) {
-                    Circle()
-                        .fill(isSelected ? AntigravityTheme.accentPeriwinkle : AntigravityTheme.inkMuted.opacity(0.34))
-                        .frame(width: 6, height: 6)
-                        .accessibilityHidden(true)
-
-                    Text(cleanName)
-                        .font(.system(size: 15.5, weight: isSelected ? .semibold : .regular))
-                        .foregroundStyle(isSelected ? AntigravityTheme.inkReading : AntigravityTheme.inkReading.opacity(0.86))
-                        .lineLimit(1)
-
-                    if model.isNewBadge && !model.isDisabled {
-                        Text(lang.t("New", "新"))
-                            .font(.system(size: 10.5, weight: .medium))
-                            .foregroundStyle(AntigravityTheme.inkSecondary)
-                            .padding(.horizontal, 6.5)
-                            .padding(.vertical, 2)
-                            .overlay(
-                                Capsule()
-                                    .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 0.75)
-                            )
-                    } else if let statusTag = nonNewStatusTag {
-                        Text(statusTag)
-                            .font(.system(size: 10.5, weight: .medium))
-                            .foregroundStyle(AntigravityTheme.inkSecondary)
-                            .padding(.horizontal, 6.5)
-                            .padding(.vertical, 2)
-                            .background(
-                                Capsule()
-                                    .fill(AntigravityTheme.surfaceSheetChip)
-                            )
-                    }
-
-                    Spacer(minLength: 8)
-
-                    if isSelected {
-                        Image(systemName: "checkmark")
-                            .font(.system(size: 14, weight: .bold))
-                            .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                    }
-                }
-                .frame(minHeight: 24)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(AntigravityTactileButtonStyle(pressedScale: isSelected ? 1.0 : 0.985, pressedOpacity: isSelected ? 1.0 : 0.85))
-            .accessibilityIdentifier(Self.accessibilityId(for: model))
-            .accessibilityAddTraits(isSelected ? [.isSelected] : [])
-
-            // Step 2: Flat single-layer Thinking Effort strip inside the focused floating card
-            if isSelected && supportsEfforts {
-                VStack(alignment: .leading, spacing: 7) {
-                    HStack {
-                        Text(lang.t("Thinking effort", "思考深度"))
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(AntigravityTheme.inkMuted)
-                        Spacer()
-                        Text(effortDisplayLabel(store.selectedModelConfig.effort))
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                    }
-                    .padding(.horizontal, 2)
-
-                    HStack(spacing: 4) {
-                        ForEach(model.supportedEfforts, id: \.self) { effort in
-                            let isEffortSelected = (store.selectedModelConfig.effort == effort)
-                            Button {
-                                withAnimation(AntigravityMotion.selectionPill(reduceMotion: reduceMotion)) {
-                                    selectEffortOption(effort)
-                                }
-                            } label: {
-                                Text(effortSegmentLabel(effort, compact: useCompactEffortLabels))
-                                    .font(.system(size: 13, weight: isEffortSelected ? .semibold : .medium))
-                                    .foregroundStyle(
-                                        isEffortSelected
-                                            ? AntigravityTheme.inkEffortSelection
-                                            : AntigravityTheme.inkSecondary
-                                    )
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.85)
-                                    .frame(maxWidth: .infinity, minHeight: 34)
-                                    .background {
-                                        if isEffortSelected {
-                                            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                                .fill(AntigravityTheme.surfaceEffortSelection)
-                                                .overlay(
-                                                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                                        .strokeBorder(AntigravityTheme.borderEffortSelection, lineWidth: 1)
-                                                )
-                                                .matchedGeometryEffect(id: "activeEffortPill", in: effortPillNamespace)
-                                        }
-                                    }
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(effortDisplayLabel(effort))
-                            .accessibilityIdentifier("effort-chip-\(effort.rawValue.lowercased())")
-                            .accessibilityAddTraits(isEffortSelected ? [.isSelected] : [])
-                        }
-                    }
-                    .padding(4)
-                    .background(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(AntigravityTheme.surfaceEffortTrack)
-                    )
-                }
-                .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top)))
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, isSelected ? 13 : 11)
-        .background {
-            if isSelected {
-                cardShape
-                    .fill(AntigravityTheme.surfaceSheetFloatingCard)
-                    .overlay(cardShape.strokeBorder(AntigravityTheme.borderSheetFloatingCard, lineWidth: 1))
-                    .shadow(
-                        color: colorScheme == .dark ? Color.black.opacity(0.28) : Color.black.opacity(0.07),
-                        radius: colorScheme == .dark ? 12 : 10,
-                        x: 0,
-                        y: colorScheme == .dark ? 4 : 3
-                    )
-            }
-        }
-    }
-
-    private func effortDisplayLabel(_ level: ThinkingEffortLevel) -> String {
-        switch level {
-        case .low: return lang.t("Low", "低")
-        case .medium: return lang.t("Medium", "中")
-        case .high: return lang.t("High", "高")
-        case .extra: return lang.t("Extra High", "极高")
-        }
-    }
-
-    private func effortSegmentLabel(_ level: ThinkingEffortLevel, compact: Bool) -> String {
-        guard compact else { return effortDisplayLabel(level) }
-        switch level {
-        case .low: return lang.t("Low", "低")
-        case .medium: return lang.t("Med", "中")
-        case .high: return lang.t("High", "高")
-        case .extra: return lang.t("Max", "极高")
-        }
-    }
-
     // MARK: - Unavailable Models & Third-Party Info Sheet
 
-    private var disabledModelsCard: some View {
-        let locked = disabledModels
+    private func disabledModelsCard(locked: [CascadeModelConfig]) -> some View {
 
         return VStack(alignment: .leading, spacing: 6) {
             Text(OfficialGoogleSubscriptionLinks.paidModelsSectionHeader(language: lang))
@@ -1093,6 +964,179 @@ public struct ModelAndModeSheetView: View {
         if lower.contains("opus") { return "model-row-claude-opus" }
         if lower.contains("3.8 flash") { return "model-row-gemini-flash" }
         return "model-row-\(option.modelId)"
+    }
+}
+
+/// Isolated model picker row with its own local `@Namespace` so `matchedGeometryEffect`
+/// only slides the active thinking-effort pill within the same selected model, avoiding
+/// cross-row geometry morphing and spring contention when switching between models.
+private struct ModelPickerRowView: View {
+    let model: CascadeModelConfig
+    let isSelected: Bool
+    let selectedEffort: ThinkingEffortLevel
+    let lang: AppLanguage
+    let colorScheme: ColorScheme
+    let accessibilityId: String
+    let onSelectModel: () -> Void
+    let onSelectEffort: (ThinkingEffortLevel) -> Void
+
+    @Namespace private var effortPillNamespace
+
+    var body: some View {
+        let cleanName = model.canonicalDisplayName
+        let supportsEfforts = model.supportsEffortAdjustment
+        let useCompactEffortLabels = model.supportedEfforts.count >= 4
+        let cardShape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        let nonNewStatusTag: String? = {
+            guard let tag = model.badgeTitle,
+                  !tag.isEmpty,
+                  tag.caseInsensitiveCompare("New") != .orderedSame else {
+                return nil
+            }
+            return tag
+        }()
+
+        VStack(alignment: .leading, spacing: 11) {
+            Button(action: onSelectModel) {
+                HStack(spacing: 10) {
+                    Circle()
+                        .fill(isSelected ? AntigravityTheme.accentPeriwinkle : AntigravityTheme.inkMuted.opacity(0.34))
+                        .frame(width: 6, height: 6)
+                        .accessibilityHidden(true)
+
+                    Text(cleanName)
+                        .font(.system(size: 15.5, weight: isSelected ? .semibold : .regular))
+                        .foregroundStyle(isSelected ? AntigravityTheme.inkReading : AntigravityTheme.inkReading.opacity(0.86))
+                        .lineLimit(1)
+
+                    if model.isNewBadge && !model.isDisabled {
+                        Text(lang.t("New", "新"))
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(AntigravityTheme.inkSecondary)
+                            .padding(.horizontal, 6.5)
+                            .padding(.vertical, 2)
+                            .overlay(
+                                Capsule()
+                                    .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 0.75)
+                            )
+                    } else if let statusTag = nonNewStatusTag {
+                        Text(statusTag)
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(AntigravityTheme.inkSecondary)
+                            .padding(.horizontal, 6.5)
+                            .padding(.vertical, 2)
+                            .background(
+                                Capsule()
+                                    .fill(AntigravityTheme.surfaceSheetChip)
+                            )
+                    }
+
+                    Spacer(minLength: 8)
+
+                    if isSelected {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                    }
+                }
+                .frame(minHeight: 24)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier(accessibilityId)
+            .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+
+            if isSelected && supportsEfforts {
+                VStack(alignment: .leading, spacing: 7) {
+                    HStack {
+                        Text(lang.t("Thinking effort", "思考深度"))
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(AntigravityTheme.inkMuted)
+                        Spacer()
+                        Text(effortDisplayLabel(selectedEffort))
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                    }
+                    .padding(.horizontal, 2)
+
+                    HStack(spacing: 4) {
+                        ForEach(model.supportedEfforts, id: \.self) { effort in
+                            let isEffortSelected = (selectedEffort == effort)
+                            Button {
+                                onSelectEffort(effort)
+                            } label: {
+                                Text(effortSegmentLabel(effort, compact: useCompactEffortLabels))
+                                    .font(.system(size: 13, weight: isEffortSelected ? .semibold : .medium))
+                                    .foregroundStyle(
+                                        isEffortSelected
+                                            ? AntigravityTheme.inkEffortSelection
+                                            : AntigravityTheme.inkSecondary
+                                    )
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
+                                    .frame(maxWidth: .infinity, minHeight: 34)
+                                    .background {
+                                        if isEffortSelected {
+                                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                                .fill(AntigravityTheme.surfaceEffortSelection)
+                                                .overlay(
+                                                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                                        .strokeBorder(AntigravityTheme.borderEffortSelection, lineWidth: 1)
+                                                )
+                                                .matchedGeometryEffect(id: "activeEffortPill", in: effortPillNamespace)
+                                        }
+                                    }
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(effortDisplayLabel(effort))
+                            .accessibilityIdentifier("effort-chip-\(effort.rawValue.lowercased())")
+                            .accessibilityAddTraits(isEffortSelected ? [.isSelected] : [])
+                        }
+                    }
+                    .padding(4)
+                    .background(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(AntigravityTheme.surfaceEffortTrack)
+                    )
+                }
+                .transition(.opacity)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, isSelected ? 13 : 11)
+        .background {
+            if isSelected {
+                cardShape
+                    .fill(AntigravityTheme.surfaceSheetFloatingCard)
+                    .overlay(cardShape.strokeBorder(AntigravityTheme.borderSheetFloatingCard, lineWidth: 1))
+                    .shadow(
+                        color: colorScheme == .dark ? Color.black.opacity(0.22) : Color.black.opacity(0.06),
+                        radius: colorScheme == .dark ? 6 : 5,
+                        x: 0,
+                        y: 2
+                    )
+            }
+        }
+    }
+
+    private func effortDisplayLabel(_ level: ThinkingEffortLevel) -> String {
+        switch level {
+        case .low: return lang.t("Low", "低")
+        case .medium: return lang.t("Medium", "中")
+        case .high: return lang.t("High", "高")
+        case .extra: return lang.t("Extra High", "极高")
+        }
+    }
+
+    private func effortSegmentLabel(_ level: ThinkingEffortLevel, compact: Bool) -> String {
+        guard compact else { return effortDisplayLabel(level) }
+        switch level {
+        case .low: return lang.t("Low", "低")
+        case .medium: return lang.t("Med", "中")
+        case .high: return lang.t("High", "高")
+        case .extra: return lang.t("Max", "极高")
+        }
     }
 }
 
