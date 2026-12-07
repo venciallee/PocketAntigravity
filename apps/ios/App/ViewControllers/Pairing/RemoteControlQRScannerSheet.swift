@@ -564,10 +564,14 @@ private final class QRCameraSessionController: NSObject, @unchecked Sendable,
     private let rotationAngleLock = NSLock()
     private var currentCaptureRotationAngle: CGFloat = 90.0
 
+    struct UncheckedSendableCaptureDevice: @unchecked Sendable {
+        let device: AVCaptureDevice
+    }
+
     var onDetectedPayloads: (@Sendable ([String]) -> Void)?
     var onCameraUnavailable: (@Sendable (String) -> Void)?
     var onCapabilitiesChanged: (@Sendable (_ displayZoom: CGFloat, _ maxDisplayZoom: CGFloat, _ hasTorch: Bool, _ isTorchOn: Bool) -> Void)?
-    var onVideoDeviceConfigured: (@Sendable (AVCaptureDevice) -> Void)?
+    var onVideoDeviceConfigured: (@Sendable (UncheckedSendableCaptureDevice) -> Void)?
 
     func updateCaptureRotationAngle(_ angle: CGFloat) {
         rotationAngleLock.lock()
@@ -861,7 +865,7 @@ private final class QRCameraSessionController: NSObject, @unchecked Sendable,
         observeSubjectAreaChanges(for: videoDevice)
         isConfigured = true
         publishCapabilities(for: videoDevice)
-        onVideoDeviceConfigured?(videoDevice)
+        onVideoDeviceConfigured?(UncheckedSendableCaptureDevice(device: videoDevice))
 
         if !readDetectionPaused() {
             captureSession.startRunning()
@@ -1189,9 +1193,9 @@ private final class QRCameraScannerViewController: UIViewController {
                 self?.onCapabilitiesUpdated?(displayZoom, maxZoom, hasTorch, isTorchOn)
             }
         }
-        sessionController.onVideoDeviceConfigured = { [weak self] device in
+        sessionController.onVideoDeviceConfigured = { [weak self] deviceBox in
             Task { @MainActor [weak self] in
-                self?.configureRotationCoordinator(for: device)
+                self?.configureRotationCoordinator(for: deviceBox.device)
             }
         }
     }
@@ -1204,17 +1208,18 @@ private final class QRCameraScannerViewController: UIViewController {
         captureRotationObservation?.invalidate()
         let coordinator = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: previewLayer)
         self.rotationCoordinator = coordinator
+        let controller = self.sessionController
         applyPreviewRotationAngle(coordinator.videoRotationAngleForHorizonLevelPreview)
-        sessionController.updateCaptureRotationAngle(coordinator.videoRotationAngleForHorizonLevelCapture)
+        controller.updateCaptureRotationAngle(coordinator.videoRotationAngleForHorizonLevelCapture)
         previewRotationObservation = coordinator.observe(\.videoRotationAngleForHorizonLevelPreview, options: [.new]) { [weak self] _, change in
             guard let angle = change.newValue else { return }
             Task { @MainActor [weak self] in
                 self?.applyPreviewRotationAngle(angle)
             }
         }
-        captureRotationObservation = coordinator.observe(\.videoRotationAngleForHorizonLevelCapture, options: [.new]) { [weak self] _, change in
+        captureRotationObservation = coordinator.observe(\.videoRotationAngleForHorizonLevelCapture, options: [.new]) { _, change in
             guard let angle = change.newValue else { return }
-            self?.sessionController.updateCaptureRotationAngle(angle)
+            controller.updateCaptureRotationAngle(angle)
         }
     }
 

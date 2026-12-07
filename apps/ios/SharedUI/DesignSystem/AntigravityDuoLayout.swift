@@ -103,29 +103,58 @@ public struct AntigravityDuoLayoutProfileProviderModifier: ViewModifier {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
 
-    #if ANTIGRAVITY_IOS27_SDK && os(iOS)
-    @Environment(\.toolbarVerticalEdge) private var systemToolbarVerticalEdge
-    #endif
-
     public init() {}
 
-    private var resolvedVerticalBarEdge: AntigravityVerticalBarEdge {
+    public func body(content: Content) -> some View {
         #if ANTIGRAVITY_IOS27_SDK && os(iOS)
-        if #available(iOS 27.0, *) {
-            switch systemToolbarVerticalEdge {
-            case .leading:
-                return .leading
-            case .trailing:
-                return .trailing
-            default:
-                return .none
-            }
+        if #available(iOS 27.1, *) {
+            content.modifier(
+                AntigravityDuoIOS27LayoutProfileProviderModifier(
+                    horizontalSizeClass: horizontalSizeClass,
+                    verticalSizeClass: verticalSizeClass
+                )
+            )
+        } else {
+            content.environment(
+                \.antigravityDuoLayoutProfile,
+                AntigravityDuoLayoutProfile(
+                    horizontalSizeClass: horizontalSizeClass,
+                    verticalSizeClass: verticalSizeClass,
+                    verticalBarEdge: .none
+                )
+            )
         }
+        #else
+        content.environment(
+            \.antigravityDuoLayoutProfile,
+            AntigravityDuoLayoutProfile(
+                horizontalSizeClass: horizontalSizeClass,
+                verticalSizeClass: verticalSizeClass,
+                verticalBarEdge: .none
+            )
+        )
         #endif
-        return .none
+    }
+}
+
+#if ANTIGRAVITY_IOS27_SDK && os(iOS)
+@available(iOS 27.1, *)
+private struct AntigravityDuoIOS27LayoutProfileProviderModifier: ViewModifier {
+    let horizontalSizeClass: UserInterfaceSizeClass?
+    let verticalSizeClass: UserInterfaceSizeClass?
+    @Environment(\.toolbarVerticalEdge) private var systemToolbarVerticalEdge
+
+    private var resolvedVerticalBarEdge: AntigravityVerticalBarEdge {
+        guard let edge = systemToolbarVerticalEdge else { return .none }
+        switch edge {
+        case .leading:
+            return .leading
+        case .trailing:
+            return .trailing
+        }
     }
 
-    public func body(content: Content) -> some View {
+    func body(content: Content) -> some View {
         content.environment(
             \.antigravityDuoLayoutProfile,
             AntigravityDuoLayoutProfile(
@@ -136,6 +165,7 @@ public struct AntigravityDuoLayoutProfileProviderModifier: ViewModifier {
         )
     }
 }
+#endif
 
 /// Constrains wide unfolded content to a comfortable reading measure while remaining completely
 /// transparent (zero layout change) on compact iPhone screens.
@@ -175,28 +205,49 @@ public struct AntigravityDuoSheetBehaviorModifier: ViewModifier {
 
     public func body(content: Content) -> some View {
         #if ANTIGRAVITY_IOS27_SDK && os(iOS)
-        if #available(iOS 27.0, *) {
-            let verticalAdjusted = disableVerticalBar
-                ? AnyView(content.toolbarVerticalBehavior(.disabled))
-                : AnyView(content)
-            switch placement {
-            case .automatic:
-                verticalAdjusted
-            case .centered:
-                verticalAdjusted.presentationPlacement(.centered)
-            case .leading:
-                verticalAdjusted.presentationPlacement(.leading)
-            case .trailing:
-                verticalAdjusted.presentationPlacement(.trailing)
-            }
-        } else {
-            content
-        }
+        content
+            .modifier(AntigravityDuoSheetVerticalBarModifier(disableVerticalBar: disableVerticalBar))
+            .modifier(AntigravityDuoSheetPlacementModifier(placement: placement))
         #else
         content
         #endif
     }
 }
+
+#if ANTIGRAVITY_IOS27_SDK && os(iOS)
+private struct AntigravityDuoSheetVerticalBarModifier: ViewModifier {
+    let disableVerticalBar: Bool
+
+    func body(content: Content) -> some View {
+        if disableVerticalBar, #available(iOS 27.1, *) {
+            content.toolbarVerticalBehavior(.disabled)
+        } else {
+            content
+        }
+    }
+}
+
+private struct AntigravityDuoSheetPlacementModifier: ViewModifier {
+    let placement: AntigravityDuoSheetPlacement
+
+    func body(content: Content) -> some View {
+        if #available(iOS 27.0, *) {
+            switch placement {
+            case .automatic:
+                content
+            case .centered:
+                content.presentationPlacement(.center)
+            case .leading:
+                content.presentationPlacement(.leading)
+            case .trailing:
+                content.presentationPlacement(.trailing)
+            }
+        } else {
+            content
+        }
+    }
+}
+#endif
 
 public extension View {
     /// Installs the live `AntigravityDuoLayoutProfile` into the SwiftUI environment.
@@ -249,14 +300,38 @@ public extension View {
             )
         )
     }
+}
 
+/// Priority for keeping an item visible on iPhone Duo's compact vertical toolbar (iOS 27+).
+public enum AntigravityDuoToolbarPriority: String, Sendable, Equatable {
+    case high
+    case automatic
+    case low
+}
+
+#if ANTIGRAVITY_IOS27_SDK && os(iOS)
+@available(iOS 27.0, *)
+private extension AntigravityDuoToolbarPriority {
+    var systemVisibilityPriority: ToolbarItemVisibilityPriority {
+        switch self {
+        case .high: return .high
+        case .automatic: return .automatic
+        case .low: return .low
+        }
+    }
+}
+#endif
+
+public extension ToolbarContent {
     /// Assigns an iOS 27 vertical toolbar compression priority (`visibilityPriority`) when built
     /// with the iOS 27 SDK, while remaining a clean no-op on Xcode 16/26 and iOS 18–26.
-    @ViewBuilder
-    func antigravityDuoToolbarVisibilityPriority(_ priority: Double) -> some View {
+    @ToolbarContentBuilder
+    func antigravityDuoToolbarVisibilityPriority(
+        _ priority: AntigravityDuoToolbarPriority
+    ) -> some ToolbarContent {
         #if ANTIGRAVITY_IOS27_SDK && os(iOS)
         if #available(iOS 27.0, *) {
-            self.visibilityPriority(priority)
+            self.visibilityPriority(priority.systemVisibilityPriority)
         } else {
             self
         }
@@ -289,12 +364,12 @@ public struct AntigravityDuoNavigationBarVisibilityModifier: ViewModifier {
     }
 }
 
-/// Half-folded `.overlay` layout container for iPhone Duo (iOS 27+).
+/// Half-folded `.overlay` layout container for iPhone Duo (iOS 27.1+).
 ///
-/// When compiled with the iOS 27 SDK (`ANTIGRAVITY_IOS27_SDK`) on iOS 27+, wraps `primary`
+/// When compiled with the iOS 27 SDK (`ANTIGRAVITY_IOS27_SDK`) on iOS 27.1+, wraps `primary`
 /// (e.g. scrolling chat transcript) and `overlay` (e.g. bottom-docked approval card or composer)
-/// inside SwiftUI's `ArrangementView` so the hinge never splits interactive controls.
-/// On iOS 18–26 and flat screens, renders a zero-overhead `VStack(spacing: 0)`.
+/// inside SwiftUI's `ArrangementView` with `.overlay` style so the hinge never splits interactive
+/// controls. On iOS 18–26 and flat screens, renders a zero-overhead `VStack(spacing: 0)`.
 public struct AntigravityDuoFoldedOverlayContainer<Primary: View, Overlay: View>: View {
     private let primary: () -> Primary
     private let overlay: () -> Overlay
@@ -309,12 +384,13 @@ public struct AntigravityDuoFoldedOverlayContainer<Primary: View, Overlay: View>
 
     public var body: some View {
         #if ANTIGRAVITY_IOS27_SDK && os(iOS)
-        if #available(iOS 27.0, *) {
+        if #available(iOS 27.1, *) {
             ArrangementView {
                 primary()
-            } overlay: {
+            } secondary: {
                 overlay()
             }
+            .arrangementViewStyle(.overlay)
         } else {
             VStack(spacing: 0) {
                 primary()
@@ -330,7 +406,7 @@ public struct AntigravityDuoFoldedOverlayContainer<Primary: View, Overlay: View>
     }
 }
 
-/// Half-folded `.split` layout container for iPhone Duo (iOS 27+).
+/// Half-folded `.split` layout container for iPhone Duo (iOS 27.1+).
 ///
 /// Places `primary` (read-only context, prompt, or code diff) on the upper side of the folding
 /// hinge and `secondary` (interactive response / comment controls) on the lower side when the
@@ -349,12 +425,13 @@ public struct AntigravityDuoFoldedSplitContainer<Primary: View, Secondary: View>
 
     public var body: some View {
         #if ANTIGRAVITY_IOS27_SDK && os(iOS)
-        if #available(iOS 27.0, *) {
+        if #available(iOS 27.1, *) {
             ArrangementView {
                 primary()
             } secondary: {
                 secondary()
             }
+            .arrangementViewStyle(.split)
         } else {
             VStack(spacing: 0) {
                 primary()

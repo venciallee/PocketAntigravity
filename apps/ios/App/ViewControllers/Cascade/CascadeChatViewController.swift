@@ -1746,8 +1746,8 @@ public struct CascadeChatViewController: View {
         }
         .toolbar {
             if duoLayout.usesVerticalSystemBar {
-                ToolbarItemGroup(placement: .primaryAction) {
-                    if activePendingDraft == nil && (!(store.hasPairedBackend || store.isLiveBackendConnected) || store.totalDiffAdditions > 0 || store.totalDiffDeletions > 0) {
+                if activePendingDraft == nil && (!(store.hasPairedBackend || store.isLiveBackendConnected) || store.totalDiffAdditions > 0 || store.totalDiffDeletions > 0) {
+                    ToolbarItem(placement: .primaryAction) {
                         Button {
                             store.currentRoute = .turnDiffReview
                         } label: {
@@ -1756,10 +1756,12 @@ public struct CascadeChatViewController: View {
                                 systemImage: "plus.forwardslash.minus"
                             )
                         }
-                        .antigravityDuoToolbarVisibilityPriority(1.0)
                         .accessibilityIdentifier("toolbar-chat-diff")
                     }
+                    .antigravityDuoToolbarVisibilityPriority(.high)
+                }
 
+                ToolbarItem(placement: .primaryAction) {
                     Button {
                         store.presentedSheet = .conversationOverview
                     } label: {
@@ -1768,9 +1770,9 @@ public struct CascadeChatViewController: View {
                             systemImage: "sidebar.right"
                         )
                     }
-                    .antigravityDuoToolbarVisibilityPriority(0.8)
                     .accessibilityIdentifier("toolbar-chat-overview")
                 }
+                .antigravityDuoToolbarVisibilityPriority(.automatic)
 
                 if activePendingDraft == nil && !store.activeCascadeId.isEmpty {
                     #if ANTIGRAVITY_IOS27_SDK && os(iOS)

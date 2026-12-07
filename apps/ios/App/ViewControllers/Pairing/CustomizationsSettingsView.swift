@@ -139,7 +139,7 @@ public struct CustomizationsSettingsView: View {
         }
         .toolbar {
             if duoLayout.usesVerticalSystemBar && !store.isVerificationMode {
-                ToolbarItemGroup(placement: .primaryAction) {
+                ToolbarItem(placement: .primaryAction) {
                     Button {
                         Task {
                             await store.refreshCustomizations(scope: scope, probeIfOffline: true)
@@ -151,9 +151,9 @@ public struct CustomizationsSettingsView: View {
                         )
                     }
                     .disabled(store.isRefreshingCustomizations)
-                    .antigravityDuoToolbarVisibilityPriority(1.0)
                     .accessibilityIdentifier("toolbar-refresh-customizations")
                 }
+                .antigravityDuoToolbarVisibilityPriority(.high)
             }
         }
         .background(AntigravityTheme.canvasObsidian.ignoresSafeArea())

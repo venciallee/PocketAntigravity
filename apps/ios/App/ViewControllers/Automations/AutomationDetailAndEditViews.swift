@@ -163,7 +163,7 @@ public struct AutomationDetailView: View {
         }
         .toolbar {
             if duoLayout.usesVerticalSystemBar {
-                ToolbarItemGroup(placement: .primaryAction) {
+                ToolbarItem(placement: .primaryAction) {
                     Button {
                         if let onEdit {
                             onEdit(item.id)
@@ -173,17 +173,19 @@ public struct AutomationDetailView: View {
                     } label: {
                         Label(lang.t("Edit", "编辑"), systemImage: "pencil")
                     }
-                    .antigravityDuoToolbarVisibilityPriority(1.0)
                     .accessibilityIdentifier("toolbar-edit-automation")
+                }
+                .antigravityDuoToolbarVisibilityPriority(.high)
 
+                ToolbarItem(placement: .primaryAction) {
                     Button {
                         store.triggerAutomationNow(item.id)
                     } label: {
                         Label(lang.t("Run Now", "立即运行"), systemImage: "play.fill")
                     }
-                    .antigravityDuoToolbarVisibilityPriority(0.8)
                     .accessibilityIdentifier("toolbar-run-automation")
                 }
+                .antigravityDuoToolbarVisibilityPriority(.automatic)
 
                 #if ANTIGRAVITY_IOS27_SDK && os(iOS)
                 if #available(iOS 27.0, *) {

@@ -763,16 +763,18 @@ public struct RemotePairingViewController: View {
         }
         .toolbar {
             if duoLayout.usesVerticalSystemBar {
-                ToolbarItemGroup(placement: .primaryAction) {
+                ToolbarItem(placement: .primaryAction) {
                     Button {
                         presentModalSheet(.qrScanner)
                     } label: {
                         Label(lang.t("Scan QR", "扫描二维码"), systemImage: "qrcode.viewfinder")
                     }
-                    .antigravityDuoToolbarVisibilityPriority(1.0)
                     .accessibilityIdentifier("toolbar-settings-scan-qr")
+                }
+                .antigravityDuoToolbarVisibilityPriority(.high)
 
-                    if store.hasPairedBackend && !store.isVerificationMode {
+                if store.hasPairedBackend && !store.isVerificationMode {
+                    ToolbarItem(placement: .primaryAction) {
                         Button {
                             Task {
                                 await store.refreshAvailableRelayHosts(verifyEndToEnd: true)
@@ -782,9 +784,9 @@ public struct RemotePairingViewController: View {
                             Label(lang.t("Refresh", "刷新"), systemImage: "arrow.clockwise")
                         }
                         .disabled(store.isRefreshingRelayHosts)
-                        .antigravityDuoToolbarVisibilityPriority(0.7)
                         .accessibilityIdentifier("toolbar-settings-refresh-hosts")
                     }
+                    .antigravityDuoToolbarVisibilityPriority(.automatic)
                 }
 
                 if store.hasPairedBackend || store.isLiveBackendConnected || store.isVerificationMode {
