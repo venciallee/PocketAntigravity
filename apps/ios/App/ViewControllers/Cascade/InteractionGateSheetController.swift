@@ -75,7 +75,7 @@ public struct InteractionGateSheetController: View {
             .antigravityAdaptiveSheet(detents: [.medium, .large])
 
         case .askQuestion:
-            StructuredQuestionCardView(store: store)
+            StructuredQuestionCardView(store: store, stepIndex: stepIndex)
         }
     }
 }

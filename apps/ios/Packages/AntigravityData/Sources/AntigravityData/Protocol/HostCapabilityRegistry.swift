@@ -618,6 +618,21 @@ public enum ProtocolCompatibilityEngine: Sendable {
         return isTrajectoryNotFoundResponse(statusCode: code, body: body)
     }
 
+    /// Returns `true` when `HandleCascadeUserInteraction` fails because the waiting step's input gate
+    /// is no longer registered on `language_server` (e.g. HTTP 500
+    /// `[2,"input not registered for step 4 (error ID: ...)"]`) because the turn already advanced,
+    /// timed out, or was resolved on another client.
+    public static func isInteractionInputNotRegisteredResponse(body: String) -> Bool {
+        body.lowercased().contains("input not registered")
+    }
+
+    public static func isInteractionInputNotRegisteredError(_ error: Error) -> Bool {
+        if case let AntigravityRPCError.httpError(_, body) = error {
+            return isInteractionInputNotRegisteredResponse(body: body)
+        }
+        return isInteractionInputNotRegisteredResponse(body: error.localizedDescription)
+    }
+
     /// Returns `true` when a Google Cloud Relay `ProxyCommand` error indicates the target Desktop
     /// instance is no longer registered or reachable (e.g., Boq HTTP 400
     /// `[9,"instance not registered",[["type.googleapis.com/google.rpc.ErrorInfo",...]]]`).

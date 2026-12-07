@@ -590,7 +590,9 @@ public struct AntigravityRootContainerView: View {
                         .antigravityLiquidGlassSheet(detents: [.medium, .large], dragIndicator: .visible)
                     case .permissionGate(let stepIndex):
                         InteractionGateSheetController(store: store, mode: .permissionGate, stepIndex: stepIndex)
-                    case .askQuestion, .newCascadeSheet:
+                    case .askQuestion(let stepIndex):
+                        StructuredQuestionCardView(store: store, stepIndex: stepIndex)
+                    case .newCascadeSheet:
                         StructuredQuestionCardView(store: store)
                     }
                 }

@@ -1057,6 +1057,27 @@ public struct CascadeStep: Codable, Sendable, Equatable, Identifiable {
         status == .waiting || status == .blocked
     }
 
+    /// Returns `true` when a main-trajectory `WAITING`/`BLOCKED` step has already been superseded
+    /// by a subsequent conversational or terminal step (e.g. an `askQuestion` gate that timed out
+    /// or advanced on the server and was followed by a newer `plannerResponse` or `userInput`).
+    public static func isSupersededWaitingStep(_ step: CascadeStep, in steps: [CascadeStep]) -> Bool {
+        guard step.isWaitingForUser, !step.isSubagentWaitingStep else { return false }
+        return steps.contains { later in
+            later.stepIndex > step.stepIndex
+                && !later.isQueuedInOutbox
+                && (later.type == .userInput
+                    || later.type == .plannerResponse
+                    || later.type == .notifyUser
+                    || later.type == .errorMessage)
+        }
+    }
+
+    /// Returns main-trajectory steps that are genuinely still waiting for user input, excluding
+    /// stale waiting steps already superseded by later turns or responses.
+    public static func activeMainWaitingSteps(in steps: [CascadeStep]) -> [CascadeStep] {
+        steps.filter { $0.isWaitingForUser && !isSupersededWaitingStep($0, in: steps) }
+    }
+
     public var effectiveApprovalTargetCascadeId: String {
         if let s = sourceCascadeId?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty {
             return s

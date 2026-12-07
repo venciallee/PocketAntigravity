@@ -2119,13 +2119,25 @@ public object JsonStepAndSummaryDecoder {
                 ?: nonEmpty(qa.str("question"))
                 ?: nonEmpty(qa.str("message"))
                 ?: "Clarification needed"
-            val opts = (firstEntry?.arr("options") ?: qa.arr("options"))?.mapNotNull { el ->
+            val opts = mutableListOf<String>()
+            val optIdByLabel = linkedMapOf<String, String>()
+            (firstEntry?.arr("options") ?: qa.arr("options"))?.forEach { el ->
                 when (el) {
-                    is JsonPrimitive -> nonEmpty(el.contentOrNull)
-                    is JsonObject -> nonEmpty(el.str("text")) ?: nonEmpty(el.str("id"))
-                    else -> null
+                    is JsonPrimitive -> nonEmpty(el.contentOrNull)?.let { opts.add(it) }
+                    is JsonObject -> {
+                        val optId = nonEmpty(el.str("id")) ?: nonEmpty(el.str("value"))
+                        val optText = nonEmpty(el.str("text"))
+                            ?: nonEmpty(el.str("label"))
+                            ?: nonEmpty(el.str("title"))
+                        val label = optText ?: optId ?: return@forEach
+                        opts.add(label)
+                        if (optId != null) {
+                            optIdByLabel[label] = optId
+                        }
+                    }
+                    else -> Unit
                 }
-            } ?: emptyList()
+            }
             val multi = firstEntry?.bool("isMultiSelect")
                 ?: firstEntry?.bool("is_multi_select")
                 ?: qa.bool("isMultiSelect")
@@ -2136,6 +2148,7 @@ public object JsonStepAndSummaryDecoder {
                     question = qText,
                     options = opts,
                     isMultiSelect = multi,
+                    optionIdByLabel = optIdByLabel,
                 ),
                 rawMemberKey = key,
             )

@@ -8434,3 +8434,56 @@ private actor HostRefreshTestCoordinator {
     }
 }
 
+final class AskQuestionAndStaleWaitingTests: XCTestCase {
+    func testAskQuestionOptionIdMappingAndSupersededWaitingStepFiltering() {
+        let cid = "cas-stale-ask-question-swift"
+        let waitingAsk = CascadeStep(
+            cascadeId: cid,
+            stepIndex: 4,
+            type: .generic,
+            status: .waiting,
+            requestedInteraction: RequestedInteraction(
+                kind: .askQuestion,
+                askQuestion: AskQuestionInteractionSpec(
+                    question: "How often should the 8 AM alarm repeat?",
+                    options: ["Every day", "Weekdays"],
+                    isMultiSelect: false,
+                    optionIdByLabel: ["Every day": "opt_daily", "Weekdays": "opt_weekdays"]
+                ),
+                rawMemberKey: "askQuestion"
+            )
+        )
+        let followUpPlanner = CascadeStep(
+            cascadeId: cid,
+            stepIndex: 5,
+            type: .plannerResponse,
+            status: .done,
+            plannerResponse: PlannerResponsePayload(response: "Did not receive your selection, please reply directly.")
+        )
+
+        // 1. InteractionBuilder resolves display option label to upstream optionId
+        let payload = InteractionBuilder.buildPayload(
+            step: waitingAsk,
+            decision: .answerQuestion(selectedOptions: ["Every day"], customWriteIn: nil)
+        )
+        XCTAssertEqual(payload?.askQuestion?.selectedOptions, ["opt_daily"])
+
+        // 2. Waiting step followed by newer plannerResponse is marked superseded
+        XCTAssertFalse(CascadeStep.isSupersededWaitingStep(waitingAsk, in: [waitingAsk]))
+        XCTAssertTrue(CascadeStep.isSupersededWaitingStep(waitingAsk, in: [waitingAsk, followUpPlanner]))
+        XCTAssertTrue(CascadeStep.activeMainWaitingSteps(in: [waitingAsk, followUpPlanner]).isEmpty)
+
+        // 3. ProtocolCompatibilityEngine classifies HTTP 500 `input not registered for step 4`
+        let err = AntigravityRPCError.httpError(
+            statusCode: 500,
+            body: #"[2,"input not registered for step 4 (error ID: err-stale-step-4)"]"#
+        )
+        XCTAssertTrue(ProtocolCompatibilityEngine.isInteractionInputNotRegisteredError(err))
+        XCTAssertFalse(
+            ProtocolCompatibilityEngine.isInteractionInputNotRegisteredError(
+                AntigravityRPCError.httpError(statusCode: 500, body: "internal server error")
+            )
+        )
+    }
+}
+

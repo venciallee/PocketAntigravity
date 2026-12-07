@@ -234,13 +234,15 @@ public enum InteractionBuilder: Sendable {
             guard case .answerQuestion(let selectedOptions, let customWriteIn) = decision else {
                 return nil
             }
+            let idMap = requested.askQuestion?.optionIdByLabel ?? [:]
+            let resolvedOptionIds = selectedOptions.map { idMap[$0] ?? $0 }
             return CascadeUserInteractionPayload(
                 cascadeId: targetCascadeId,
                 stepIndex: resolvedStepIndex,
                 kind: requested.kind,
                 workspaceUri: workspaceUri,
                 askQuestion: .init(
-                    selectedOptions: selectedOptions,
+                    selectedOptions: resolvedOptionIds,
                     customResponse: (customWriteIn?.isEmpty == false) ? customWriteIn : nil
                 ),
                 rawMemberKey: requested.rawMemberKey,

@@ -2455,6 +2455,11 @@ extension AntigravitySessionStore {
             syncedStepsMarkerByCascadeId.removeValue(forKey: resolvedCid)
             return true
         } catch {
+            if ProtocolCompatibilityEngine.isInteractionInputNotRegisteredError(error) {
+                syncedStepsMarkerByCascadeId.removeValue(forKey: resolvedCid)
+                syncStepsForCascade(resolvedCid, pollUntilIdle: false, forceRefresh: true)
+                return true
+            }
             // Rollback optimistic update on live RPC failure
             if isSubagentTarget {
                 var existingSubs = pendingSubagentWaitingStepsByCascadeId[resolvedCid] ?? []
@@ -2644,6 +2649,7 @@ extension AntigravitySessionStore {
             Task { [weak self] in
                 await storeRef.enqueueOutbox(entry)
                 var interactionError: String? = nil
+                var interactionExpiredOnHost = false
                 do {
                     if let engineRef {
                         var bridgedStep = targetStep
@@ -2663,7 +2669,11 @@ extension AntigravitySessionStore {
                     }
                 } catch {
                     if shouldSyncLive {
-                        interactionError = error.localizedDescription
+                        if ProtocolCompatibilityEngine.isInteractionInputNotRegisteredError(error) {
+                            interactionExpiredOnHost = true
+                        } else {
+                            interactionError = error.localizedDescription
+                        }
                     }
                 }
                 await storeRef.removeOutboxEntry(id: entry.id)
@@ -2690,12 +2700,17 @@ extension AntigravitySessionStore {
                     }
                     self.optimisticActiveUntilByCascadeId.removeValue(forKey: cid)
                     self.stepLoadErrorText = "Approval failed: \(interactionError)"
+                } else if interactionExpiredOnHost {
+                    self.optimisticActiveUntilByCascadeId.removeValue(forKey: cid)
+                    if self.stepLoadErrorText?.hasPrefix("Approval failed:") == true {
+                        self.stepLoadErrorText = nil
+                    }
                 } else if shouldSyncLive && !isRejection {
                     self.optimisticActiveUntilByCascadeId[cid] = Date().addingTimeInterval(6.0)
                 }
                 if shouldSyncLive && interactionError == nil && !cid.isEmpty {
                     self.syncedStepsMarkerByCascadeId.removeValue(forKey: cid)
-                    self.syncStepsForCascade(cid, pollUntilIdle: !isRejection, forceRefresh: true)
+                    self.syncStepsForCascade(cid, pollUntilIdle: !isRejection && !interactionExpiredOnHost, forceRefresh: true)
                 }
                 if interactionError == nil && isRejection && !trimmedFeedback.isEmpty && self.activeCascadeId == cid {
                     self.sendApprovalRejectionFeedback(trimmedFeedback)

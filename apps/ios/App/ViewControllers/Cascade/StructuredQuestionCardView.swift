@@ -18,11 +18,13 @@ public struct StructuredQuestionCardView: View {
         let pillTestId: String
         let prompt: String
         let options: [(title: String, testId: String)]
+        let isMultiSelect: Bool
 
         var id: Int { index }
     }
 
     @Bindable public var store: AntigravitySessionStore
+    public var stepIndex: Int?
 
     @State private var currentStepIndex: Int = 1 // Default to `2 Actions` (0-based index 1)
     @State private var completedSteps: Set<Int> = [0]
@@ -49,7 +51,8 @@ public struct StructuredQuestionCardView: View {
                 ("Dedicated audit_events table (PostgreSQL)", "q-opt-storage-pg"),
                 ("Append-only Kafka topic + S3 sink", "q-opt-storage-kafka"),
                 ("Both transactional DB outbox and S3 archive", "q-opt-storage-both")
-            ]
+            ],
+            isMultiSelect: false
         ),
         QuestionStepModel(
             index: 1,
@@ -61,7 +64,8 @@ public struct StructuredQuestionCardView: View {
                 ("Limit changes", "q-opt-limit"),
                 ("Manual ledger adjustments", "q-opt-ledger"),
                 ("Role & permission changes", "q-opt-role")
-            ]
+            ],
+            isMultiSelect: true
         ),
         QuestionStepModel(
             index: 2,
@@ -72,12 +76,14 @@ public struct StructuredQuestionCardView: View {
                 ("90 days hot + glacier archive", "q-opt-ret-90d"),
                 ("1 year hot queryable", "q-opt-ret-1y"),
                 ("7 years (SOC2 + financial compliance)", "q-opt-ret-7y")
-            ]
+            ],
+            isMultiSelect: false
         )
     ]
 
-    public init(store: AntigravitySessionStore) {
+    public init(store: AntigravitySessionStore, stepIndex: Int? = nil) {
         self.store = store
+        self.stepIndex = stepIndex
     }
 
     private var lang: AppLanguage { store.appearancePreferences.language }
@@ -90,7 +96,8 @@ public struct StructuredQuestionCardView: View {
                     pillLabel: "\(item.stepNumber) \(item.shortTabTitle)",
                     pillTestId: "q-step-\(idx + 1)",
                     prompt: item.questionTitle,
-                    options: item.options.enumerated().map { oIdx, opt in (opt, "q-opt-live-\(idx)-\(oIdx)") }
+                    options: item.options.enumerated().map { oIdx, opt in (opt, "q-opt-live-\(idx)-\(oIdx)") },
+                    isMultiSelect: item.isMultiSelect
                 )
             }
         }
@@ -144,10 +151,14 @@ public struct StructuredQuestionCardView: View {
         .background(AntigravityTheme.canvasObsidian)
         .task {
             if !store.isVerificationMode {
-                store.syncActiveLiveQuestionFromSteps()
-                if !store.questionSteps.isEmpty {
-                    currentStepIndex = 0
-                }
+                // Clear ESDD fixture defaults before hydrating live agent questions so stale
+                // sample option strings are never submitted to `HandleCascadeUserInteraction`.
+                currentStepIndex = 0
+                completedSteps = []
+                selectedByStep = [:]
+                somethingElseText = ""
+                freeformReplyText = ""
+                store.syncActiveLiveQuestionFromSteps(stepIndex: stepIndex)
             }
         }
         .onDisappear {
@@ -248,10 +259,15 @@ public struct StructuredQuestionCardView: View {
             // Question Metadata & Heading
             VStack(alignment: .leading, spacing: 4) {
                 Text(
-                    lang.t(
-                        "Question \(currentStepIndex + 1) of \(max(1, activeList.count)) · Select all that apply",
-                        "第 \(currentStepIndex + 1) / \(max(1, activeList.count)) 题 · 可多选"
-                    )
+                    activeStep.isMultiSelect
+                        ? lang.t(
+                            "Question \(currentStepIndex + 1) of \(max(1, activeList.count)) · Select all that apply",
+                            "第 \(currentStepIndex + 1) / \(max(1, activeList.count)) 题 · 可多选"
+                        )
+                        : lang.t(
+                            "Question \(currentStepIndex + 1) of \(max(1, activeList.count)) · Choose one option",
+                            "第 \(currentStepIndex + 1) / \(max(1, activeList.count)) 题 · 单选"
+                        )
                 )
                     .font(.system(size: 13))
                     .foregroundStyle(AntigravityTheme.inkSecondary)
@@ -345,8 +361,10 @@ public struct StructuredQuestionCardView: View {
             var updated = selectedByStep[currentStepIndex] ?? []
             if isSelected {
                 updated.remove(title)
-            } else {
+            } else if activeStep.isMultiSelect {
                 updated.insert(title)
+            } else {
+                updated = [title]
             }
             selectedByStep[currentStepIndex] = updated
         } label: {
@@ -499,16 +517,30 @@ public struct StructuredQuestionCardView: View {
 
     private func submitStructuredAnswers() {
         voiceManager.stopRecording()
-        let answers = selectedByStep[currentStepIndex].map(Array.init) ?? []
-        if let waiting = store.pendingWaitingStep {
+        let orderedIndices = displayedSteps.map(\.index)
+        var answers: [String] = []
+        for idx in orderedIndices {
+            if let selected = selectedByStep[idx] {
+                let orderedForStep = displayedSteps[idx].options.map(\.title).filter { selected.contains($0) }
+                if orderedForStep.isEmpty {
+                    answers.append(contentsOf: selected.sorted())
+                } else {
+                    answers.append(contentsOf: orderedForStep)
+                }
+            }
+        }
+        let trimmedWriteIn = somethingElseText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let waiting = store.waitingStep(at: stepIndex) {
             store.resolveWaitingStep(
                 stepIndex: waiting.stepIndex,
                 decision: .answerQuestion(
                     selectedOptions: answers,
-                    customWriteIn: somethingElseText.isEmpty ? nil : somethingElseText
-                )
+                    customWriteIn: trimmedWriteIn.isEmpty ? nil : trimmedWriteIn
+                ),
+                stepOverride: waiting
             )
         }
+        store.presentedSheet = nil
         store.currentRoute = .chatAndComposer
     }
 
@@ -516,9 +548,18 @@ public struct StructuredQuestionCardView: View {
         voiceManager.stopRecording()
         let trimmed = freeformReplyText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        store.composerDraftText = trimmed
-        store.sendCurrentDraft()
         freeformReplyText = ""
+        if let waiting = store.waitingStep(at: stepIndex) {
+            store.resolveWaitingStep(
+                stepIndex: waiting.stepIndex,
+                decision: .answerQuestion(selectedOptions: [], customWriteIn: trimmed),
+                stepOverride: waiting
+            )
+        } else {
+            store.composerDraftText = trimmed
+            store.sendCurrentDraft()
+        }
+        store.presentedSheet = nil
         store.currentRoute = .chatAndComposer
     }
 }
