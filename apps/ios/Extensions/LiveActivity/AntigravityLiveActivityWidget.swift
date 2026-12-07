@@ -411,8 +411,7 @@ public struct AntigravityLiveActivityWidget: Widget {
                                 Text(LiveActivityLocale.t("Check Status", "查看最新状态", isChinese: isZh))
                                     .font(.system(size: DynamicIslandExpandedLayout.buttonFontSize, weight: .semibold))
                                     .foregroundStyle(.white)
-                                    .frame(maxWidth: .infinity)
-                                    .frame(height: DynamicIslandExpandedLayout.singleButtonHeight)
+                                    .frame(maxWidth: .infinity, minHeight: DynamicIslandExpandedLayout.singleButtonHeight, maxHeight: DynamicIslandExpandedLayout.singleButtonHeight)
                                     .background(LiveActivityPalette.pillNeutral)
                                     .clipShape(Capsule())
                             }
@@ -464,8 +463,7 @@ public struct AntigravityLiveActivityWidget: Widget {
                                         Text(LiveActivityLocale.t("Deny", "拒绝", isChinese: isZh))
                                             .font(.system(size: DynamicIslandExpandedLayout.buttonFontSize, weight: .semibold))
                                             .foregroundStyle(.white)
-                                            .frame(maxWidth: .infinity)
-                                        .frame(height: DynamicIslandExpandedLayout.compactButtonHeight)
+                                            .frame(maxWidth: .infinity, minHeight: DynamicIslandExpandedLayout.compactButtonHeight, maxHeight: DynamicIslandExpandedLayout.compactButtonHeight)
                                             .background(LiveActivityPalette.pillNeutral)
                                             .clipShape(Capsule())
                                     }
@@ -482,8 +480,7 @@ public struct AntigravityLiveActivityWidget: Widget {
                                                 .font(.system(size: DynamicIslandExpandedLayout.buttonFontSize, weight: .bold))
                                         }
                                         .foregroundStyle(LiveActivityPalette.darkCTAInk)
-                                        .frame(maxWidth: .infinity)
-                                        .frame(height: DynamicIslandExpandedLayout.compactButtonHeight)
+                                        .frame(maxWidth: .infinity, minHeight: DynamicIslandExpandedLayout.compactButtonHeight, maxHeight: DynamicIslandExpandedLayout.compactButtonHeight)
                                         .background(LiveActivityPalette.warmAmber)
                                         .clipShape(Capsule())
                                     }
@@ -499,8 +496,7 @@ public struct AntigravityLiveActivityWidget: Widget {
                                     Text(LiveActivityLocale.t("Review & Confirm", "进入确认", isChinese: isZh))
                                         .font(.system(size: DynamicIslandExpandedLayout.buttonFontSize, weight: .bold))
                                         .foregroundStyle(LiveActivityPalette.darkCTAInk)
-                                        .frame(maxWidth: .infinity)
-                                    .frame(height: DynamicIslandExpandedLayout.singleButtonHeight)
+                                        .frame(maxWidth: .infinity, minHeight: DynamicIslandExpandedLayout.singleButtonHeight, maxHeight: DynamicIslandExpandedLayout.singleButtonHeight)
                                         .background(LiveActivityPalette.warmAmber)
                                         .clipShape(Capsule())
                                 }
@@ -572,8 +568,7 @@ public struct AntigravityLiveActivityWidget: Widget {
                                     Text(LiveActivityLocale.t("Open Result", "查看结果", isChinese: isZh))
                                         .font(.system(size: DynamicIslandExpandedLayout.buttonFontSize, weight: .bold))
                                         .foregroundStyle(LiveActivityPalette.darkCTAInk)
-                                        .frame(maxWidth: .infinity)
-                                        .frame(height: DynamicIslandExpandedLayout.compactButtonHeight)
+                                        .frame(maxWidth: .infinity, minHeight: DynamicIslandExpandedLayout.compactButtonHeight, maxHeight: DynamicIslandExpandedLayout.compactButtonHeight)
                                         .background(LiveActivityPalette.emeraldDone)
                                         .clipShape(Capsule())
                                 }
@@ -583,8 +578,7 @@ public struct AntigravityLiveActivityWidget: Widget {
                                         Text(LiveActivityLocale.t("Stop", "停止", isChinese: isZh))
                                             .font(.system(size: DynamicIslandExpandedLayout.buttonFontSize, weight: .semibold))
                                             .foregroundStyle(.white)
-                                            .frame(maxWidth: .infinity)
-                                        .frame(height: DynamicIslandExpandedLayout.compactButtonHeight)
+                                            .frame(maxWidth: .infinity, minHeight: DynamicIslandExpandedLayout.compactButtonHeight, maxHeight: DynamicIslandExpandedLayout.compactButtonHeight)
                                             .background(LiveActivityPalette.pillNeutral)
                                             .clipShape(Capsule())
                                     }
@@ -594,8 +588,7 @@ public struct AntigravityLiveActivityWidget: Widget {
                                         Text(LiveActivityLocale.t("Open", "进入", isChinese: isZh))
                                             .font(.system(size: DynamicIslandExpandedLayout.buttonFontSize, weight: .bold))
                                             .foregroundStyle(LiveActivityPalette.darkCTAInk)
-                                            .frame(maxWidth: .infinity)
-                                        .frame(height: DynamicIslandExpandedLayout.compactButtonHeight)
+                                            .frame(maxWidth: .infinity, minHeight: DynamicIslandExpandedLayout.compactButtonHeight, maxHeight: DynamicIslandExpandedLayout.compactButtonHeight)
                                             .background(LiveActivityPalette.periwinkle)
                                             .clipShape(Capsule())
                                     }
