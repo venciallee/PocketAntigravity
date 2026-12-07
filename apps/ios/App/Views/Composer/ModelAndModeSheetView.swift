@@ -1025,7 +1025,7 @@ private struct ModelPickerRowView: View, Equatable {
 
     @Namespace private var effortPillNamespace
 
-    static func == (lhs: ModelPickerRowView, rhs: ModelPickerRowView) -> Bool {
+    nonisolated static func == (lhs: ModelPickerRowView, rhs: ModelPickerRowView) -> Bool {
         lhs.model.modelId == rhs.model.modelId
             && lhs.model.displayName == rhs.model.displayName
             && lhs.model.badgeTitle == rhs.model.badgeTitle
