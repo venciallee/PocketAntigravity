@@ -807,15 +807,16 @@ internal struct MarkdownBlockquoteCardView: View {
             )
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         } else {
-            HStack(spacing: 10) {
-                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                    .fill(AntigravityTheme.accentPeriwinkle.opacity(0.55))
-                    .frame(width: 3)
-
-                AnyView(AntigravityMarkdownBlocksView(blocks: innerBlocks, variant: .blockquote, store: store))
-                    .padding(.vertical, 2)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            AnyView(AntigravityMarkdownBlocksView(blocks: innerBlocks, variant: .blockquote, store: store))
+                .padding(.leading, 13)
+                .padding(.vertical, 2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .overlay(alignment: .leading) {
+                    RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                        .fill(AntigravityTheme.accentPeriwinkle.opacity(0.45))
+                        .frame(width: 3)
+                        .padding(.vertical, 2)
+                }
         }
     }
 

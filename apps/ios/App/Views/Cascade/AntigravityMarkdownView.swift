@@ -34,16 +34,16 @@ public enum MarkdownRenderVariant: Sendable, Equatable {
 
     var lineSpacing: CGFloat {
         switch self {
-        case .assistant: return 4.0
-        case .userBubble: return 2.8
-        case .thought: return 2.8
-        case .blockquote: return 3.2
+        case .assistant: return 4.5
+        case .userBubble: return 3.0
+        case .thought: return 3.0
+        case .blockquote: return 4.0
         }
     }
 
     var blockSpacing: CGFloat {
         switch self {
-        case .assistant: return 9.0
+        case .assistant: return 10.0
         case .userBubble: return 6.0
         case .thought: return 6.0
         case .blockquote: return 6.0
@@ -196,10 +196,24 @@ internal struct AntigravityMarkdownBlocksView: View {
     @Environment(\.appLanguage) private var lang
 
     var body: some View {
-        VStack(alignment: .leading, spacing: variant.blockSpacing) {
-            ForEach(blocks) { block in
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(blocks.enumerated()), id: \.element.id) { index, block in
                 blockView(for: block)
+                    .padding(.top, index == 0 ? 0 : topSpacing(for: block, after: blocks[index - 1]))
             }
+        }
+    }
+
+    private func topSpacing(for current: MarkdownBlock, after previous: MarkdownBlock) -> CGFloat {
+        switch (previous, current) {
+        case (.listItem, .listItem):
+            return variant == .assistant ? 5.5 : 4.0
+        case (.heading, _):
+            return variant == .assistant ? 6.0 : 4.5
+        case (_, .heading(_, let level, _)):
+            return level <= 2 ? variant.blockSpacing + 6.0 : variant.blockSpacing + 3.0
+        default:
+            return variant.blockSpacing
         }
     }
 
@@ -239,7 +253,6 @@ internal struct AntigravityMarkdownBlocksView: View {
                 lineSpacing: 2.5,
                 expandsToProposedWidth: variant.expandsParagraphWidth
             )
-            .padding(.top, level <= 2 ? 4 : 2)
 
         case .paragraph(_, let inlines):
             RichMarkdownInlineBlockView(
@@ -253,11 +266,12 @@ internal struct AntigravityMarkdownBlocksView: View {
 
         case .listItem(_, let indentLevel, let marker, let inlines):
             let clampedIndent = min(max(0, indentLevel), 5)
-            let firstLineHeight = ceil(variant.baseFontSize * 1.32)
+            let firstLineHeight = ceil(variant.baseFontSize * 1.38)
+            let usesTextKit = MarkdownInline.requiresPillLayoutManager(inlines)
             HStack(alignment: .top, spacing: 8) {
                 listMarkerView(marker: marker, indentLevel: clampedIndent)
                     .frame(height: firstLineHeight, alignment: .center)
-                    .padding(.top, 2)
+                    .padding(.top, usesTextKit ? 1.0 : 0.0)
                     .fixedSize()
                     .layoutPriority(1)
                 RichMarkdownInlineBlockView(
@@ -265,7 +279,7 @@ internal struct AntigravityMarkdownBlocksView: View {
                     baseSize: variant.baseFontSize,
                     baseWeight: .regular,
                     defaultColor: isCompletedTask(marker) ? AntigravityTheme.inkSecondary : variant.textColor,
-                    lineSpacing: max(2.0, variant.lineSpacing - 0.5),
+                    lineSpacing: max(3.0, variant.lineSpacing - 0.5),
                     expandsToProposedWidth: variant.expandsParagraphWidth
                 )
             }
@@ -378,7 +392,7 @@ internal struct AntigravityMarkdownBlocksView: View {
 
         case .ordered(let number):
             Text("\(number).")
-                .font(.system(size: max(12.5, variant.baseFontSize - 1.0), weight: .semibold, design: .monospaced))
+                .font(.system(size: max(13.5, variant.baseFontSize - 0.5), weight: .semibold).monospacedDigit())
                 .foregroundStyle(AntigravityTheme.accentPeriwinkle)
                 .frame(minWidth: 20, alignment: .trailing)
 
@@ -420,7 +434,7 @@ internal enum MarkdownInlineBuilder {
                 let mathFont = Font.system(size: max(12.5, baseSize - 0.5), weight: isBold ? .semibold : .regular, design: .serif)
                 return mathFont.italic()
             }
-            let weight: Font.Weight = isBold ? .bold : baseWeight
+            let weight: Font.Weight = isBold ? .semibold : baseWeight
             let font = Font.system(size: baseSize, weight: weight, design: .default)
             return isItalic ? font.italic() : font
         }

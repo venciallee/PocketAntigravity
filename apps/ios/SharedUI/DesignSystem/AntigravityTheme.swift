@@ -179,9 +179,9 @@ public enum AntigravityTheme {
         light: RGB(0xB86E00, alpha: 0.10)
     )
     public static let surfaceCodeBlock = dynamicColor(dark: RGB(0x101114), light: RGB(0xF0F2F7))
-    public static let surfaceInlineCode = dynamicColor(dark: RGB(0x1D1D20), light: RGB(0xE8ECF5))
+    public static let surfaceInlineCode = dynamicColor(dark: RGB(0x22242B), light: RGB(0xE9EDF6))
     public static let inkInlineCode = dynamicColor(dark: RGB(0xDCE6FF), light: RGB(0x1E46A8))
-    public static let surfaceKbd = dynamicColor(dark: RGB(0x23242B), light: RGB(0xEAEDF5))
+    public static let surfaceKbd = dynamicColor(dark: RGB(0x272932), light: RGB(0xECEFF6))
     public static let inkMarkHighlight = dynamicColor(dark: RGB(0xFFF3D6), light: RGB(0x4A3000))
     public static let surfaceMarkHighlight = dynamicColor(
         dark: RGB(0xF2B866, alpha: 0.26),
@@ -244,10 +244,13 @@ public enum AntigravityTheme {
         dynamicUIColor(dark: RGB(0xDCE6FF), light: RGB(0x1E46A8))
     }
     public static var surfaceInlineCodeUIColor: UIColor {
-        dynamicUIColor(dark: RGB(0x1D1D20), light: RGB(0xE8ECF5))
+        dynamicUIColor(dark: RGB(0x22242B), light: RGB(0xE9EDF6))
+    }
+    public static var borderInlineCodeUIColor: UIColor {
+        dynamicUIColor(dark: RGB(white: 1.0, alpha: 0.08), light: RGB(white: 0.0, alpha: 0.08))
     }
     public static var surfaceKbdUIColor: UIColor {
-        dynamicUIColor(dark: RGB(0x23242B), light: RGB(0xEAEDF5))
+        dynamicUIColor(dark: RGB(0x272932), light: RGB(0xECEFF6))
     }
     public static var inkKbdUIColor: UIColor {
         dynamicUIColor(dark: RGB(0xF0F0F2), light: RGB(0x1E222D))

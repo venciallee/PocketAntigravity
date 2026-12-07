@@ -596,6 +596,7 @@ fun MarkdownContentView(
     blocks: List<MarkdownBlock>,
     modifier: Modifier = Modifier,
     onLinkClick: (String) -> Unit = {},
+    isBlockquote: Boolean = false,
 ) {
     var inspectedArtifactUri by remember { mutableStateOf<String?>(null) }
     val embedResolver = LocalEmbedResourceResolver.current
@@ -620,12 +621,22 @@ fun MarkdownContentView(
 
     Column(
         modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        blocks.forEach { block ->
+        blocks.forEachIndexed { index, block ->
+            if (index > 0) {
+                val prev = blocks[index - 1]
+                val gap = when {
+                    prev is MarkdownBlock.ListItem && block is MarkdownBlock.ListItem -> if (isBlockquote) 4.dp else 6.dp
+                    prev is MarkdownBlock.Heading -> if (isBlockquote) 4.dp else 6.dp
+                    block is MarkdownBlock.Heading -> if (block.level <= 2) 16.dp else 13.dp
+                    else -> if (isBlockquote) 6.dp else 10.dp
+                }
+                Spacer(modifier = Modifier.height(gap))
+            }
             MarkdownBlockItem(
                 block = block,
                 onLinkClick = effectiveLinkClick,
+                isBlockquote = isBlockquote,
             )
         }
     }
@@ -636,8 +647,16 @@ fun MarkdownContentView(
 private fun MarkdownBlockItem(
     block: MarkdownBlock,
     onLinkClick: (String) -> Unit,
+    isBlockquote: Boolean = false,
 ) {
     val colors = LocalAntigravityColors.current
+    val bodyStyle = if (isBlockquote) {
+        MaterialTheme.typography.bodyLarge.copy(fontSize = 14.5.sp, lineHeight = 22.sp)
+    } else {
+        MaterialTheme.typography.bodyLarge
+    }
+    val bodyColor = if (isBlockquote) colors.inkLabel else colors.inkReading
+    val inlineCodeSize = scaledInlineCodeFontSize(bodyStyle)
     when (block) {
         is MarkdownBlock.Frontmatter -> {
             FlowRow(
@@ -685,16 +704,15 @@ private fun MarkdownBlockItem(
                 text = annotated,
                 style = style,
                 color = colors.inkReading,
-                modifier = Modifier.padding(top = if (block.level <= 2) 4.dp else 2.dp),
             )
         }
 
         is MarkdownBlock.Paragraph -> {
-            val annotated = buildInlineAnnotatedString(block.inlines, colors, onLinkClick)
+            val annotated = buildInlineAnnotatedString(block.inlines, colors, onLinkClick, codeFontSize = inlineCodeSize)
             MarkdownRichText(
                 text = annotated,
-                style = MaterialTheme.typography.bodyLarge,
-                color = colors.inkReading,
+                style = bodyStyle,
+                color = bodyColor,
             )
         }
 
@@ -725,20 +743,19 @@ private fun MarkdownBlockItem(
                         MarkdownBulletMarker(
                             indentLevel = clampedIndent,
                             colors = colors,
+                            lineHeightDp = if (isBlockquote) 22.dp else 24.dp,
                         )
                     }
 
                     is MarkdownListMarker.Ordered -> {
                         Text(
                             text = "${marker.number}.",
-                            style = MaterialTheme.typography.bodyMedium.copy(
-                                fontFamily = FontFamily.Monospace,
+                            style = bodyStyle.copy(
                                 fontWeight = FontWeight.SemiBold,
+                                fontFeatureSettings = "tnum",
                             ),
                             color = colors.accentPeriwinkle,
-                            modifier = Modifier
-                                .defaultMinSize(minWidth = 20.dp)
-                                .padding(top = 2.dp),
+                            modifier = Modifier.defaultMinSize(minWidth = 20.dp),
                             textAlign = TextAlign.End,
                         )
                     }
@@ -758,11 +775,11 @@ private fun MarkdownBlockItem(
                         )
                     }
                 }
-                val annotated = buildInlineAnnotatedString(block.inlines, colors, onLinkClick)
+                val annotated = buildInlineAnnotatedString(block.inlines, colors, onLinkClick, codeFontSize = inlineCodeSize)
                 MarkdownRichText(
                     text = annotated,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = if (isCompletedTask) colors.inkSecondary else colors.inkReading,
+                    style = bodyStyle,
+                    color = if (isCompletedTask) colors.inkSecondary else bodyColor,
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -817,27 +834,30 @@ private fun MarkdownBlockItem(
                         MarkdownContentView(
                             blocks = block.blocks,
                             onLinkClick = onLinkClick,
+                            isBlockquote = true,
                         )
                     }
                 }
             } else {
-                val barColor = colors.inkMuted.copy(alpha = 0.55f)
+                val barColor = colors.accentPeriwinkle.copy(alpha = 0.45f)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .drawBehind {
+                            val verticalInset = 2.dp.toPx()
                             drawRoundRect(
                                 color = barColor,
-                                topLeft = Offset.Zero,
-                                size = Size(3.dp.toPx(), size.height),
-                                cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx()),
+                                topLeft = Offset(0f, verticalInset),
+                                size = Size(3.dp.toPx(), (size.height - verticalInset * 2f).coerceAtLeast(1f)),
+                                cornerRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx()),
                             )
                         }
-                        .padding(start = 12.dp, top = 2.dp, bottom = 2.dp),
+                        .padding(start = 13.dp, top = 2.dp, bottom = 2.dp),
                 ) {
                     MarkdownContentView(
                         blocks = block.blocks,
                         onLinkClick = onLinkClick,
+                        isBlockquote = true,
                     )
                 }
             }
@@ -1393,11 +1413,12 @@ private const val PILL_KIND_HIGHLIGHT = "highlight"
 private fun MarkdownBulletMarker(
     indentLevel: Int,
     colors: AntigravityExtendedColors,
+    lineHeightDp: androidx.compose.ui.unit.Dp = 24.dp,
 ) {
     Box(
         modifier = Modifier
             .width(12.dp)
-            .height(24.dp),
+            .height(lineHeightDp),
         contentAlignment = Alignment.Center,
     ) {
         Canvas(modifier = Modifier.size(6.dp)) {
@@ -1496,38 +1517,42 @@ private fun MarkdownRichText(
                 when (annotation.item) {
                     PILL_KIND_CODE_LINK -> {
                         fillColor = colors.accentPeriwinkle.copy(alpha = 0.14f)
-                        borderColor = colors.accentPeriwinkle.copy(alpha = 0.28f)
-                        borderWidthPx = 0.75.dp.toPx()
-                        cornerRadiusPx = 5.dp.toPx()
-                        horizontalOutsetPx = 2.6.dp.toPx()
-                        verticalPadPx = 1.2.dp.toPx()
+                        borderColor = colors.accentPeriwinkle.copy(alpha = 0.22f)
+                        borderWidthPx = 0.5.dp.toPx()
+                        cornerRadiusPx = 5.5.dp.toPx()
+                        horizontalOutsetPx = 3.2.dp.toPx()
+                        verticalPadPx = 0.75.dp.toPx()
                     }
 
                     PILL_KIND_KBD -> {
                         fillColor = colors.surfaceKbd
                         borderColor = colors.cardBorder
-                        borderWidthPx = 1.dp.toPx()
-                        cornerRadiusPx = 5.dp.toPx()
-                        horizontalOutsetPx = 2.8.dp.toPx()
-                        verticalPadPx = 1.3.dp.toPx()
+                        borderWidthPx = 0.75.dp.toPx()
+                        cornerRadiusPx = 5.5.dp.toPx()
+                        horizontalOutsetPx = 3.4.dp.toPx()
+                        verticalPadPx = 0.85.dp.toPx()
                     }
 
                     PILL_KIND_HIGHLIGHT -> {
                         fillColor = colors.surfaceMarkHighlight
                         borderColor = Color.Transparent
                         borderWidthPx = 0f
-                        cornerRadiusPx = 4.dp.toPx()
-                        horizontalOutsetPx = 1.8.dp.toPx()
-                        verticalPadPx = 0.8.dp.toPx()
+                        cornerRadiusPx = 4.5.dp.toPx()
+                        horizontalOutsetPx = 2.0.dp.toPx()
+                        verticalPadPx = 0.6.dp.toPx()
                     }
 
                     else -> {
                         fillColor = colors.surfaceInlineCode
-                        borderColor = colors.cardBorder
-                        borderWidthPx = 0.75.dp.toPx()
-                        cornerRadiusPx = 5.dp.toPx()
-                        horizontalOutsetPx = 2.6.dp.toPx()
-                        verticalPadPx = 1.2.dp.toPx()
+                        borderColor = if (colors.isDark) {
+                            Color.White.copy(alpha = 0.08f)
+                        } else {
+                            Color.Black.copy(alpha = 0.08f)
+                        }
+                        borderWidthPx = 0.5.dp.toPx()
+                        cornerRadiusPx = 5.5.dp.toPx()
+                        horizontalOutsetPx = 3.2.dp.toPx()
+                        verticalPadPx = 0.75.dp.toPx()
                     }
                 }
 
@@ -1605,6 +1630,17 @@ private fun buildInlineAnnotatedString(
     return applyTightPillSpacing(raw)
 }
 
+object MarkdownPillSpacingPolicy {
+    private const val CJK_TRAILING_SPACED_PUNCT = "：，。、；！？）】」』》〉”’"
+    private const val CJK_LEADING_SPACED_PUNCT = "（【「『《〈“‘"
+
+    fun shouldAddLeadingSpacing(prevChar: Char): Boolean =
+        !prevChar.isWhitespace() && prevChar !in CJK_TRAILING_SPACED_PUNCT
+
+    fun shouldAddTrailingSpacing(nextChar: Char): Boolean =
+        !nextChar.isWhitespace() && nextChar !in CJK_LEADING_SPACED_PUNCT
+}
+
 private fun applyTightPillSpacing(raw: AnnotatedString): AnnotatedString {
     val str = raw.text
     if (str.length <= 1) return raw
@@ -1627,31 +1663,35 @@ private fun applyTightPillSpacing(raw: AnnotatedString): AnnotatedString {
 
             if (start > 0) {
                 val prevIdx = start - 1
-                if (!str[prevIdx].isWhitespace() && !pillMask[prevIdx]) {
-                    val prevCharStart = if (prevIdx > 0 && str[prevIdx].isLowSurrogate() && str[prevIdx - 1].isHighSurrogate()) {
+                val prevChar = str[prevIdx]
+                if (MarkdownPillSpacingPolicy.shouldAddLeadingSpacing(prevChar) && !pillMask[prevIdx]) {
+                    val prevCharStart = if (prevIdx > 0 && prevChar.isLowSurrogate() && str[prevIdx - 1].isHighSurrogate()) {
                         prevIdx - 1
                     } else {
                         prevIdx
                     }
-                    addStyle(SpanStyle(letterSpacing = 3.5.sp), prevCharStart, start)
+                    addStyle(SpanStyle(letterSpacing = 3.6.sp), prevCharStart, start)
                 }
             }
 
-            if (end < str.length && !str[end].isWhitespace()) {
-                val spacingSp = if (pillMask[end]) 6.0f else 3.5f
-                val lastIdx = end - 1
-                val lastCharStart = if (lastIdx > start && str[lastIdx].isLowSurrogate() && str[lastIdx - 1].isHighSurrogate()) {
-                    lastIdx - 1
-                } else {
-                    lastIdx
+            if (end < str.length) {
+                val nextChar = str[end]
+                if (MarkdownPillSpacingPolicy.shouldAddTrailingSpacing(nextChar)) {
+                    val spacingSp = if (pillMask[end]) 6.8f else 3.6f
+                    val lastIdx = end - 1
+                    val lastCharStart = if (lastIdx > start && str[lastIdx].isLowSurrogate() && str[lastIdx - 1].isHighSurrogate()) {
+                        lastIdx - 1
+                    } else {
+                        lastIdx
+                    }
+                    addStyle(SpanStyle(letterSpacing = spacingSp.sp), lastCharStart, end)
+                    addStringAnnotation(
+                        tag = MARKDOWN_TRAILING_KERN_TAG,
+                        annotation = spacingSp.toString(),
+                        start = lastCharStart,
+                        end = end,
+                    )
                 }
-                addStyle(SpanStyle(letterSpacing = spacingSp.sp), lastCharStart, end)
-                addStringAnnotation(
-                    tag = MARKDOWN_TRAILING_KERN_TAG,
-                    annotation = spacingSp.toString(),
-                    start = lastCharStart,
-                    end = end,
-                )
             }
         }
     }

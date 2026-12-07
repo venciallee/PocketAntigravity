@@ -982,4 +982,27 @@ class DesignSystemAndPlatformUnitTest {
         assertFalse(report.contains("ANDROIDSECRET"))
         kotlinx.coroutines.runBlocking { coordinator.close() }
     }
+
+    @Test
+    fun markdownInlinePillSpacingAvoidsDoubleGapAroundFullWidthCjkPunctuation() {
+        val policy = dev.antigravity.android.core.ui.components.MarkdownPillSpacingPolicy
+
+        // Full-width punctuation with built-in trailing whitespace must NOT get extra leading kern before a pill
+        for (ch in listOf('：', '，', '。', '、', '；', '）', '】', '」')) {
+            assertFalse("Expected no extra leading kern after '$ch'", policy.shouldAddLeadingSpacing(ch))
+        }
+        // Opening brackets and normal CJK/Latin glyphs DO need leading breathing room before a pill
+        for (ch in listOf('（', '【', '库', 'a', '1', '(')) {
+            assertTrue("Expected leading kern after '$ch'", policy.shouldAddLeadingSpacing(ch))
+        }
+
+        // Full-width opening punctuation with built-in leading whitespace must NOT get extra trailing kern after a pill
+        for (ch in listOf('（', '【', '「', '《', '“')) {
+            assertFalse("Expected no extra trailing kern before '$ch'", policy.shouldAddTrailingSpacing(ch))
+        }
+        // Closing punctuation and normal CJK/Latin glyphs DO need trailing breathing room after a pill
+        for (ch in listOf('）', '，', '。', '中', 'a', ')')) {
+            assertTrue("Expected trailing kern before '$ch'", policy.shouldAddTrailingSpacing(ch))
+        }
+    }
 }
