@@ -220,4 +220,113 @@ struct ChatTailWindowPolicyTests {
             Issue.record("Expected paragraph block with keyboard key")
         }
     }
+
+    @Test
+    func topPrependAnchorIgnoresMidListEvidenceGroupExpansionAndAnchorsTrueTopPrepend() {
+        let beforeExpand = ["user-1", "group-1", "assistant-1", "user-2", "assistant-2"]
+        let expandedSteps = (0..<16).map { "group-1-step-\($0)" }
+        let afterExpand = ["user-1", "group-1"] + expandedSteps + ["assistant-1", "user-2", "assistant-2"]
+
+        // User is scrolled up viewing user-1, group-1, and assistant-1. Expanding group-1 pushes
+        // assistant-1 down by +16 indices, but the topmost visible content row (user-1) did NOT move.
+        // Anchor MUST be nil so the scroll view never jumps down to chase assistant-1.
+        #expect(
+            ChatTailWindowPolicy.resolveTopPrependAnchorId(
+                previousContentIds: beforeExpand,
+                newContentIds: afterExpand,
+                visibleOrderedContentIds: ["user-1", "group-1", "assistant-1"],
+                isAutoScrollPinnedToBottom: false
+            ) == nil
+        )
+
+        // Even when the expanded header itself is the topmost visible content row, its index stays unchanged.
+        #expect(
+            ChatTailWindowPolicy.resolveTopPrependAnchorId(
+                previousContentIds: beforeExpand,
+                newContentIds: afterExpand,
+                visibleOrderedContentIds: ["group-1", "assistant-1"],
+                isAutoScrollPinnedToBottom: false
+            ) == nil
+        )
+
+        // Collapsing an expanded group also returns nil.
+        #expect(
+            ChatTailWindowPolicy.resolveTopPrependAnchorId(
+                previousContentIds: afterExpand,
+                newContentIds: beforeExpand,
+                visibleOrderedContentIds: ["user-1", "group-1", "group-1-step-0"],
+                isAutoScrollPinnedToBottom: false
+            ) == nil
+        )
+
+        // True top prepend (loading older messages above the viewport) shifts the topmost visible
+        // content row downward and MUST anchor it.
+        let afterPrepend = ["older-1", "older-2"] + beforeExpand
+        #expect(
+            ChatTailWindowPolicy.resolveTopPrependAnchorId(
+                previousContentIds: beforeExpand,
+                newContentIds: afterPrepend,
+                visibleOrderedContentIds: ["user-1", "group-1"],
+                isAutoScrollPinnedToBottom: false
+            ) == "user-1"
+        )
+
+        // Single-row top prepend (content-only IDs, excluding removed load-earlier sentinel) still anchors.
+        let afterSinglePrepend = ["older-0"] + beforeExpand
+        #expect(
+            ChatTailWindowPolicy.resolveTopPrependAnchorId(
+                previousContentIds: beforeExpand,
+                newContentIds: afterSinglePrepend,
+                visibleOrderedContentIds: ["user-1", "group-1"],
+                isAutoScrollPinnedToBottom: false
+            ) == "user-1"
+        )
+
+        // Never anchor when pinned to bottom.
+        #expect(
+            ChatTailWindowPolicy.resolveTopPrependAnchorId(
+                previousContentIds: beforeExpand,
+                newContentIds: afterPrepend,
+                visibleOrderedContentIds: ["user-1", "group-1"],
+                isAutoScrollPinnedToBottom: true
+            ) == nil
+        )
+    }
+
+    @Test
+    @MainActor
+    func timelineInteractionRevisionIncrementsMonotonicallyOnExpandCollapseAndFeedback() {
+        let store = AntigravitySessionStore.makeESDDVerificationStore()
+        let initial = store.timelineInteractionRevision
+
+        store.toggleEvidenceGroupExpanded(groupId: "g-1")
+        #expect(store.timelineInteractionRevision == initial + 1)
+
+        store.toggleEvidenceGroupExpanded(groupId: "g-1")
+        #expect(store.timelineInteractionRevision == initial + 2)
+
+        store.toggleStepPlanExpanded(groupId: "g-1")
+        #expect(store.timelineInteractionRevision == initial + 3)
+
+        store.toggleTerminalOutputExpanded(stepId: "s-1")
+        #expect(store.timelineInteractionRevision == initial + 4)
+
+        store.toggleThinkingExpanded(stepId: "s-2")
+        #expect(store.timelineInteractionRevision == initial + 5)
+
+        let step = CascadeStep(
+            cascadeId: "cas-1",
+            stepIndex: 1,
+            type: .plannerResponse,
+            status: .done,
+            createdAt: Date(),
+            plannerResponse: PlannerResponsePayload(response: "Done")
+        )
+        store.toggleStepFeedback(for: step, kind: .positive)
+        let afterPositive = store.timelineInteractionRevision
+        #expect(afterPositive == initial + 6)
+        // Switching positive -> negative keeps dictionary count == 1, yet still bumps revision.
+        store.toggleStepFeedback(for: step, kind: .negative)
+        #expect(store.timelineInteractionRevision == afterPositive + 1)
+    }
 }

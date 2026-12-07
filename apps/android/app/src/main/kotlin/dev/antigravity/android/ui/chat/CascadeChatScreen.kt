@@ -2692,8 +2692,7 @@ fun CascadeChatScreen(
                 }
                 val lastActiveStep = chatState.activeSteps.lastOrNull()
                 val trailingDisplayItemId = displayItems.lastOrNull()?.id
-                val shouldOffloadRowFlatten = !coordinator.isVerificationMode &&
-                    (renderedItems.size > 120 || (chatState.expandedEvidenceGroupIds.isNotEmpty() && renderedItems.size > 40))
+                val shouldOffloadRowFlatten = !coordinator.isVerificationMode && renderedItems.size > 120
                 val syncFlattenedRows = remember(
                     shouldOffloadRowFlatten,
                     renderedItems,
@@ -2739,6 +2738,7 @@ fun CascadeChatScreen(
                         isSessionStreaming = isCascadeStreaming,
                     ) == true
                 val hasWorkingFooter = isCascadeStreaming && !coordinator.isVerificationMode && !lastItemShowsActiveProgress
+                val hasRenderedRows = renderedRows.isNotEmpty()
                 val tailFollowSignature = remember(
                     chatState.activeSteps.size,
                     displayItems.size,
@@ -2750,8 +2750,7 @@ fun CascadeChatScreen(
                     lastActiveStep?.status,
                     renderedItems.lastOrNull()?.id,
                     renderedItems.size,
-                    renderedRows.lastOrNull()?.id,
-                    renderedRows.size,
+                    hasRenderedRows,
                     hiddenPrefixCount > 0,
                     hasWorkingFooter,
                     isCascadeStreaming,
@@ -2765,8 +2764,7 @@ fun CascadeChatScreen(
                     h = h * 31 + (lastActiveStep?.status?.ordinal ?: 0)
                     h = h * 31 + (renderedItems.lastOrNull()?.id?.hashCode() ?: 0)
                     h = h * 31 + renderedItems.size
-                    h = h * 31 + (renderedRows.lastOrNull()?.id?.hashCode() ?: 0)
-                    h = h * 31 + renderedRows.size
+                    h = h * 31 + if (hasRenderedRows) 1 else 0
                     h = h * 31 + if (hiddenPrefixCount > 0) 1 else 0
                     h = h * 31 + if (hasWorkingFooter) 1 else 0
                     h = h * 31 + if (isCascadeStreaming) 1 else 0
@@ -3049,7 +3047,14 @@ fun CascadeChatScreen(
                                         isTrailingItem = row.isTrailingItem,
                                         isSessionStreaming = isCascadeStreaming || coordinator.isVerificationMode,
                                         isVerificationMode = coordinator.isVerificationMode,
-                                        onToggle = { coordinator.chatStore.toggleEvidenceGroupExpanded(group.id) },
+                                        onToggle = {
+                                            if (!row.isExpanded) {
+                                                // Unpin bottom-follow when manually expanding so streaming ticks
+                                                // do not yank the viewport away if expanded rows overflow below.
+                                                isAutoScrollPinnedToBottom = false
+                                            }
+                                            coordinator.chatStore.toggleEvidenceGroupExpanded(group.id)
+                                        },
                                         onTogglePlan = { coordinator.chatStore.toggleStepPlanExpanded(group.id) },
                                     )
                                 }

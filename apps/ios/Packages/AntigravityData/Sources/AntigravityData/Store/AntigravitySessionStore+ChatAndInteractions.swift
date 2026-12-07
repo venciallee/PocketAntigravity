@@ -2138,6 +2138,7 @@ extension AntigravitySessionStore {
         } else {
             expandedThinkingStepIds.insert(stepId)
         }
+        timelineInteractionRevision &+= 1
     }
 
     public func toggleEvidenceGroupExpanded(groupId: String) {
@@ -2146,6 +2147,7 @@ extension AntigravitySessionStore {
         } else {
             expandedEvidenceGroupIds.insert(groupId)
         }
+        timelineInteractionRevision &+= 1
     }
 
     public func toggleStepPlanExpanded(groupId: String) {
@@ -2154,6 +2156,7 @@ extension AntigravitySessionStore {
         } else {
             expandedStepPlanGroupIds.insert(groupId)
         }
+        timelineInteractionRevision &+= 1
     }
 
     public func toggleTerminalOutputExpanded(stepId: String) {
@@ -2162,6 +2165,7 @@ extension AntigravitySessionStore {
         } else {
             expandedTerminalStepIds.insert(stepId)
         }
+        timelineInteractionRevision &+= 1
     }
 
     public func approveWaitingCommandWithFaceID(stepIndex: Int? = nil) {
@@ -3486,6 +3490,7 @@ extension AntigravitySessionStore {
             stepFeedbackByStepId[stepId] = kind
             resulting = kind
         }
+        timelineInteractionRevision &+= 1
 
         let cid = step.cascadeId.isEmpty ? activeCascadeId : step.cascadeId
         let stepIndex = step.stepIndex

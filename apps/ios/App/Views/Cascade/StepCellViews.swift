@@ -1554,15 +1554,11 @@ public struct CascadeEvidenceGroupHeaderView: View, Equatable {
     }
 
     private func triggerToggleExpanded() {
-        // Skip spring layout interpolation when toggling large groups so inserting/removing
-        // dozens or hundreds of virtualized rows is instantaneous without a main-thread hitch.
-        if stepCount <= 24 && !reduceMotion {
-            withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
-                onToggleExpanded()
-            }
-        } else {
-            onToggleExpanded()
-        }
+        // Toggle directly without wrapping in a SwiftUI `withAnimation` transaction: the chat
+        // timeline is backed by UIKit `UICollectionViewDiffableDataSource` (`animatingDifferences: false`),
+        // and leaking a SwiftUI spring transaction across `UIViewControllerRepresentable` /
+        // `UIHostingConfiguration` causes cell height/chevron flicker during row insertion.
+        onToggleExpanded()
     }
 
     public var body: some View {
@@ -1587,9 +1583,7 @@ public struct CascadeEvidenceGroupHeaderView: View, Equatable {
                             groupId: groupId,
                             lang: lang
                         ) {
-                            withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-                                onTogglePlanExpanded()
-                            }
+                            onTogglePlanExpanded()
                         }
                     }
                     Spacer(minLength: 0)
@@ -1857,9 +1851,7 @@ public struct CascadeEvidenceStepRowView: View, Equatable {
         } else if let cmd = step.runCommand {
             VStack(alignment: .leading, spacing: 4) {
                 Button {
-                    withAnimation(.easeInOut(duration: 0.16)) {
-                        onToggleTerminalOutput(step.id)
-                    }
+                    onToggleTerminalOutput(step.id)
                 } label: {
                     HStack(spacing: 8) {
                         Image(systemName: "terminal")
@@ -2250,9 +2242,7 @@ public struct CascadeStepCellView: View {
                     let isExpanded = store.expandedTerminalStepIds.contains(step.id)
                     VStack(alignment: .leading, spacing: 6) {
                         Button {
-                            withAnimation(.easeInOut(duration: 0.16)) {
-                                store.toggleTerminalOutputExpanded(stepId: step.id)
-                            }
+                            store.toggleTerminalOutputExpanded(stepId: step.id)
                         } label: {
                             HStack(spacing: 8) {
                                 Image(systemName: "terminal")
