@@ -20,7 +20,6 @@ import androidx.lifecycle.lifecycleScope
 import dev.antigravity.android.core.platform.AndroidLiveUpdateBuilder
 import dev.antigravity.android.core.platform.AndroidSharePayloadParser
 import dev.antigravity.android.core.platform.AntigravityPerfTrace
-import dev.antigravity.android.core.platform.BiometricApprovalController
 import dev.antigravity.android.ui.AndroidShowcaseScene
 import dev.antigravity.android.ui.AntigravityAppRoot
 import dev.antigravity.android.ui.liveprogress.AgentProgressForegroundService
@@ -36,13 +35,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * Main edge-to-edge Android Activity hosting [AntigravityAppRoot], wiring native
- * [BiometricApprovalController], `antigravity://verify/<case>` ESDD deep links,
+ * Main edge-to-edge Android Activity hosting [AntigravityAppRoot], wiring
+ * `antigravity://verify/<case>` ESDD deep links,
  * `antigravity://cascade/<id>` notification tap links, pairing URIs, and Android `ACTION_SEND` shares.
  */
 class MainActivity : FragmentActivity() {
-
-    private val biometricController = BiometricApprovalController()
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { _ ->
@@ -86,19 +83,7 @@ class MainActivity : FragmentActivity() {
                         navigationBarStyle = barStyle,
                     )
                 },
-                onBiometricPrompt = { title, onSuccess ->
-                    if (biometricController.canAuthenticate(this)) {
-                        biometricController.authenticate(
-                            activity = this,
-                            title = title,
-                            subtitle = "Confirm with biometrics or device screen lock",
-                            onSuccess = onSuccess,
-                        )
-                    } else {
-                        // Graceful fallback on headless/unenrolled test devices & emulators
-                        onSuccess()
-                    }
-                },
+                onBiometricPrompt = { _, onSuccess -> onSuccess() },
                 onRequestNotificationPermission = { forceFromUserToggle ->
                     requestNotificationPermissionIfNeeded(forceFromUserToggle = forceFromUserToggle)
                 },

@@ -132,7 +132,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.pullToRefresh
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
@@ -183,6 +182,7 @@ import androidx.compose.ui.platform.LocalUriHandler
 import dev.antigravity.android.core.ui.components.AntigravityBackButton
 import dev.antigravity.android.core.ui.components.AntigravityFileIcon
 import dev.antigravity.android.core.ui.components.AntigravityFloatingLoadingPill
+import dev.antigravity.android.core.ui.components.AntigravityPullToRefreshIndicator
 import dev.antigravity.android.core.ui.components.AntigravityScrollOcclusionMetrics
 import dev.antigravity.android.core.ui.components.AntigravityScrollToBottomOverlay
 import dev.antigravity.android.core.ui.components.AntigravitySurfaceCard
@@ -3403,14 +3403,13 @@ fun CascadeChatScreen(
             }
 
             if (pullToRefreshPolicy.isRefreshControlEnabled) {
-                PullToRefreshDefaults.Indicator(
+                AntigravityPullToRefreshIndicator(
                     state = pullRefreshState,
                     isRefreshing = isPullRefreshing,
+                    animated = !coordinator.isVerificationMode,
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .testTag("chat-pull-refresh-indicator"),
-                    containerColor = colors.surfaceElevated,
-                    color = colors.accentPeriwinkle,
                 )
             }
 
