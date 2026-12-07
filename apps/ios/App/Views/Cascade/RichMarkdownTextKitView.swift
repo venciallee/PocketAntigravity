@@ -62,6 +62,7 @@ internal struct RichMarkdownInlineBlockView: View {
                 maxLayoutWidth: maxLayoutWidth,
                 colorScheme: colorScheme
             )
+            .equatable()
         } else {
             Text(
                 MarkdownInlineBuilder.buildCached(
@@ -341,7 +342,7 @@ internal final class RichMarkdownUITextView: UITextView {
     }
 }
 
-internal struct RichMarkdownTextViewRepresentable: UIViewRepresentable {
+internal struct RichMarkdownTextViewRepresentable: UIViewRepresentable, Equatable {
     let inlines: [MarkdownInline]
     let baseSize: CGFloat
     let baseWeight: Font.Weight
@@ -353,6 +354,18 @@ internal struct RichMarkdownTextViewRepresentable: UIViewRepresentable {
     let colorScheme: ColorScheme
 
     @Environment(\.openURL) private var openURL
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.inlines == rhs.inlines
+            && lhs.baseSize == rhs.baseSize
+            && lhs.baseWeight == rhs.baseWeight
+            && lhs.defaultColor == rhs.defaultColor
+            && lhs.lineSpacing == rhs.lineSpacing
+            && lhs.textAlignment == rhs.textAlignment
+            && lhs.expandsToProposedWidth == rhs.expandsToProposedWidth
+            && lhs.maxLayoutWidth == rhs.maxLayoutWidth
+            && lhs.colorScheme == rhs.colorScheme
+    }
 
     struct RenderKey: Equatable, Hashable {
         let inlines: [MarkdownInline]

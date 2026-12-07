@@ -86,7 +86,7 @@ public struct CascadeChatViewController: View {
     @State private var isPullRefreshing: Bool = false
     @State private var hasSettledInitialScroll: Bool = false
     @State private var anchoredCascadeId: String? = nil
-    @State private var isContentOccludedBelowComposer: Bool = false
+    @State private var scrollOverlayState = ChatScrollOverlayState()
     @State private var scrollBookkeeping = ChatScrollBookkeeping()
     @State private var pendingRevertStep: CascadeStep? = nil
     @State private var inspectedArtifactURI: String? = nil
@@ -94,7 +94,6 @@ public struct CascadeChatViewController: View {
     @State private var isRenameAlertPresented: Bool = false
     @State private var renameDraftTitle: String = ""
     @State private var draftState: ChatDraftUIState
-    @State private var chatBodyHeight: CGFloat = 520
 
     public init(
         store: AntigravitySessionStore,
@@ -448,7 +447,7 @@ public struct CascadeChatViewController: View {
            store.activeCascadeId == cascadeId,
            !scrollBookkeeping.isUserScrolling,
            store.isAutoScrollPinnedToBottom,
-           (isContentOccludedBelowComposer || scrollBookkeeping.latestScrollLayoutSnapshot.isOccluded) {
+           (scrollOverlayState.isContentOccludedBelowComposer || scrollBookkeeping.latestScrollLayoutSnapshot.isOccluded) {
             snapToBottomEdge(scrollProxy: scrollProxy)
         }
 
@@ -467,7 +466,7 @@ public struct CascadeChatViewController: View {
                       store.isAutoScrollPinnedToBottom else {
                     break
                 }
-                let currentlyOccluded = isContentOccludedBelowComposer
+                let currentlyOccluded = scrollOverlayState.isContentOccludedBelowComposer
                     || scrollBookkeeping.latestScrollLayoutSnapshot.isOccluded
                 if currentlyOccluded && store.pendingWaitingStep == nil {
                     consecutiveSettledChecks = 0
@@ -490,7 +489,7 @@ public struct CascadeChatViewController: View {
                store.activeCascadeId == cascadeId,
                !scrollBookkeeping.isUserScrolling,
                store.isAutoScrollPinnedToBottom,
-               isContentOccludedBelowComposer || scrollBookkeeping.latestScrollLayoutSnapshot.isOccluded {
+               scrollOverlayState.isContentOccludedBelowComposer || scrollBookkeeping.latestScrollLayoutSnapshot.isOccluded {
                 snapToBottomEdge(scrollProxy: scrollProxy)
             }
         }
@@ -627,7 +626,7 @@ public struct CascadeChatViewController: View {
                 } else {
                     guard store.isAutoScrollPinnedToBottom else { return }
                 }
-                let currentlyOccluded = isContentOccludedBelowComposer
+                let currentlyOccluded = scrollOverlayState.isContentOccludedBelowComposer
                     || scrollBookkeeping.latestScrollLayoutSnapshot.isOccluded
                 if currentlyOccluded {
                     snapToBottomEdge(
@@ -1041,9 +1040,30 @@ public struct CascadeChatViewController: View {
                                     }
                                     return entries
                                 }()
+                                let timelineRenderFingerprint: Int = {
+                                    var hasher = Hasher()
+                                    hasher.combine(store.displayItemsRevisionByCascadeId[store.activeCascadeId] ?? 0)
+                                    hasher.combine(allDisplayItems.count)
+                                    hasher.combine(hiddenPrefixCount)
+                                    hasher.combine(renderedRows.count)
+                                    hasher.combine(store.isCascadeStreaming)
+                                    hasher.combine(isCurrentTargetHostOnline)
+                                    hasher.combine(isActiveSessionCloud)
+                                    hasher.combine(activeWorkspaceHasUri)
+                                    hasher.combine(latestConversationalStepIndex)
+                                    hasher.combine(lastUserStepIndex)
+                                    hasher.combine(store.isForkingConversation)
+                                    hasher.combine(store.expandedEvidenceGroupIds.count)
+                                    hasher.combine(store.expandedStepPlanGroupIds.count)
+                                    hasher.combine(store.expandedTerminalStepIds.count)
+                                    hasher.combine(store.stepFeedbackByStepId.count)
+                                    hasher.combine(inlineSubagentWaitings.count)
+                                    return hasher.finalize()
+                                }()
                                 ChatTimelineCollectionView(
                                     cascadeId: store.activeCascadeId,
                                     entries: timelineEntries,
+                                    renderFingerprint: timelineRenderFingerprint,
                                     isPullToRefreshEnabled: pullToRefreshPolicy.isRefreshControlEnabled,
                                     hiddenPrefixCount: hiddenPrefixCount,
                                     firstRenderedItemId: renderedItems.first?.id,
@@ -1060,8 +1080,8 @@ public struct CascadeChatViewController: View {
                                             containerHeight: max(1, scrollBookkeeping.latestScrollLayoutSnapshot.containerHeight),
                                             isOccluded: occluded
                                         )
-                                        if isContentOccludedBelowComposer != occluded {
-                                            isContentOccludedBelowComposer = occluded
+                                        if scrollOverlayState.isContentOccludedBelowComposer != occluded {
+                                            scrollOverlayState.isContentOccludedBelowComposer = occluded
                                         }
                                     },
                                     onUserScrollingChanged: { userDriving in
@@ -1125,7 +1145,10 @@ public struct CascadeChatViewController: View {
                                 .scrollBounceBehavior(.always, axes: .vertical)
                                 .scrollDismissesKeyboard(.interactively)
                                 .antigravityTrackBottomOcclusion(
-                                    isOccluded: $isContentOccludedBelowComposer,
+                                    isOccluded: Binding(
+                                        get: { scrollOverlayState.isContentOccludedBelowComposer },
+                                        set: { scrollOverlayState.isContentOccludedBelowComposer = $0 }
+                                    ),
                                     isUserScrolling: Binding(
                                         get: { scrollBookkeeping.isUserScrolling },
                                         set: { scrollBookkeeping.isUserScrolling = $0 }
@@ -1228,7 +1251,7 @@ public struct CascadeChatViewController: View {
                                 // occluded or new items were added so unchanged idle syncs never flash.
                                 if didGrowTotalCount
                                     || store.isCascadeStreaming
-                                    || isContentOccludedBelowComposer
+                                    || scrollOverlayState.isContentOccludedBelowComposer
                                     || scrollBookkeeping.latestScrollLayoutSnapshot.isOccluded {
                                     snapToBottomEdge(scrollProxy: scrollProxy)
                                 }
@@ -1241,7 +1264,7 @@ public struct CascadeChatViewController: View {
                             }
                             if !store.isCascadeStreaming
                                 && !didGrowTotalCount
-                                && !isContentOccludedBelowComposer
+                                && !scrollOverlayState.isContentOccludedBelowComposer
                                 && !scrollBookkeeping.latestScrollLayoutSnapshot.isOccluded {
                                 // Already flush at the bottom on an idle sync update; skip redundant scroll.
                                 return
@@ -1320,26 +1343,28 @@ public struct CascadeChatViewController: View {
                 .antigravityDismissKeyboardOnTap(
                     isEnabled: !draftState.isAutocompletePopupVisible
                 )
-                .antigravityScrollToBottomOverlay(
-                    isVisible: (isStaticESDDFixtureView
-                        || hasSettledInitialScroll
-                        || !store.isAutoScrollPinnedToBottom)
-                        && isContentOccludedBelowComposer
-                        && (isStaticESDDFixtureView || !allDisplayItems.isEmpty),
-                    accessibilityLabel: lang.t("Scroll to bottom", "滚动到底部"),
-                    isAnimated: shouldAnimateLive
-                ) {
-                    scrollBookkeeping.deferredOlderLoadAction = nil
-                    if isStaticESDDFixtureView {
-                        scrollProxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
-                    } else {
-                        scrollToBottom(
-                            scrollProxy: scrollProxy,
-                            forceSettle: true,
-                            preferTrailingAnchor: true
-                        )
+                .modifier(
+                    CascadeScrollToBottomOverlayHost(
+                        overlayState: scrollOverlayState,
+                        isEligible: (isStaticESDDFixtureView
+                            || hasSettledInitialScroll
+                            || !store.isAutoScrollPinnedToBottom)
+                            && (isStaticESDDFixtureView || !allDisplayItems.isEmpty),
+                        accessibilityLabel: lang.t("Scroll to bottom", "滚动到底部"),
+                        isAnimated: shouldAnimateLive
+                    ) {
+                        scrollBookkeeping.deferredOlderLoadAction = nil
+                        if isStaticESDDFixtureView {
+                            scrollProxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
+                        } else {
+                            scrollToBottom(
+                                scrollProxy: scrollProxy,
+                                forceSettle: true,
+                                preferTrailingAnchor: true
+                            )
+                        }
                     }
-                }
+                )
                 .environment(\.antigravityInspectArtifact) { uri in
                     inspectedArtifactURI = uri
                 }
@@ -1575,14 +1600,13 @@ public struct CascadeChatViewController: View {
                         isNewConversation: activePendingDraft != nil,
                         workspaceUri: activeChatMentionWorkspaceUri,
                         instanceUuidOverride: activePendingDraft?.originInstanceUuid ?? store.activeSummary?.originInstanceUuid,
-                        lang: lang,
-                        containerHeight: chatBodyHeight
+                        lang: lang
                     )
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
-                if newHeight > 1, abs(chatBodyHeight - newHeight) > 1 {
-                    chatBodyHeight = newHeight
+                if newHeight > 1, abs(draftState.chatBodyHeight - newHeight) > 1 {
+                    draftState.chatBodyHeight = newHeight
                 }
             }
         }
@@ -1649,7 +1673,7 @@ public struct CascadeChatViewController: View {
                 scrollBookkeeping.hasSettledInitialScrollSnapshot = false
                 scrollBookkeeping.initialSettleSnapCount = 0
                 if store.displayItems.isEmpty {
-                    isContentOccludedBelowComposer = false
+                    scrollOverlayState.isContentOccludedBelowComposer = false
                     scrollBookkeeping.latestScrollLayoutSnapshot = .empty
                 }
             }
@@ -2996,6 +3020,9 @@ private func dismissChatKeyboard() {
 private final class ChatDraftUIState {
     var draftText: String
     var composerHeight: CGFloat = 116
+    /// Isolated from `CascadeChatViewController.body` so keyboard show/hide and interactive
+    /// keyboard-dismiss animations never trigger message-list re-flattening or diffing.
+    var chatBodyHeight: CGFloat = 520
     var isMentionPopupDismissed: Bool = false
     /// Set by the composer "Actions" button when the draft cannot take a `/` trigger.
     var isSlashPopupForced: Bool = false
@@ -3005,6 +3032,31 @@ private final class ChatDraftUIState {
 
     init(draftText: String) {
         self.draftText = draftText
+    }
+}
+
+/// Isolated occlusion state so toggling the floating scroll-to-bottom button while scrolling
+/// up and down never invalidates `CascadeChatViewController.body` or `ChatTimelineCollectionView`.
+@MainActor
+@Observable
+private final class ChatScrollOverlayState {
+    var isContentOccludedBelowComposer: Bool = false
+}
+
+private struct CascadeScrollToBottomOverlayHost: ViewModifier {
+    let overlayState: ChatScrollOverlayState
+    let isEligible: Bool
+    let accessibilityLabel: String
+    let isAnimated: Bool
+    let action: () -> Void
+
+    func body(content: Content) -> some View {
+        content.antigravityScrollToBottomOverlay(
+            isVisible: isEligible && overlayState.isContentOccludedBelowComposer,
+            accessibilityLabel: accessibilityLabel,
+            isAnimated: isAnimated,
+            action: action
+        )
     }
 }
 
@@ -3290,7 +3342,6 @@ private struct CascadeAutocompleteOverlay: View {
     let workspaceUri: String
     let instanceUuidOverride: String?
     let lang: AppLanguage
-    let containerHeight: CGFloat
 
     private var activeChatSlashCommands: [SlashCommandItem] {
         guard !store.isSlashPopupDismissedManually else { return [] }
@@ -3347,7 +3398,7 @@ private struct CascadeAutocompleteOverlay: View {
         let isPopupVisible = !chatSlashMatches.isEmpty || chatMentionContext != nil
         let popupMaxHeight = min(
             340,
-            max(120, containerHeight - max(draftState.composerHeight, 104) - 24)
+            max(120, draftState.chatBodyHeight - max(draftState.composerHeight, 104) - 24)
         )
 
         ZStack(alignment: .bottom) {
@@ -3603,6 +3654,7 @@ private final class ChatTimelineViewController: UIViewController, UICollectionVi
     private var entriesById: [String: ChatTimelineEntry] = [:]
     private var currentItemIds: [String] = []
     private var lastCascadeId: String = ""
+    private var lastRenderFingerprint: Int = 0
     private var isPullToRefreshEnabled: Bool = false
     private var hiddenPrefixCount: Int = 0
     private var firstRenderedItemId: String?
@@ -3692,6 +3744,7 @@ private final class ChatTimelineViewController: UIViewController, UICollectionVi
     func update(
         cascadeId: String,
         entries: [ChatTimelineEntry],
+        renderFingerprint: Int,
         isPullToRefreshEnabled: Bool,
         hiddenPrefixCount: Int,
         firstRenderedItemId: String?,
@@ -3704,6 +3757,15 @@ private final class ChatTimelineViewController: UIViewController, UICollectionVi
         self.isAutoScrollPinnedToBottom = isAutoScrollPinnedToBottom
         syncRefreshControl(isEnabled: isPullToRefreshEnabled)
 
+        let didSwitchCascade = (cascadeId != lastCascadeId)
+        // O(1) fast-path: skip dictionary building and O(N) deep `ChatTimelineEntry` equality
+        // when unrelated store updates (e.g. summaries reconnect, keyboard frames, loading pills)
+        // re-invoke `updateUIViewController` without altering the active timeline.
+        if !didSwitchCascade && !currentItemIds.isEmpty && renderFingerprint == lastRenderFingerprint && entries.count == currentItemIds.count {
+            reportOcclusionIfNeeded(deferCallback: true)
+            return
+        }
+
         let newIds = entries.map(\.id)
         var newEntriesById: [String: ChatTimelineEntry] = Dictionary(minimumCapacity: entries.count)
         for entry in entries {
@@ -3712,11 +3774,11 @@ private final class ChatTimelineViewController: UIViewController, UICollectionVi
 
         let previousEntriesById = self.entriesById
         let previousIds = self.currentItemIds
-        let didSwitchCascade = (cascadeId != lastCascadeId)
 
         self.entriesById = newEntriesById
         self.currentItemIds = newIds
         self.lastCascadeId = cascadeId
+        self.lastRenderFingerprint = renderFingerprint
 
         var snapshot = NSDiffableDataSourceSnapshot<Int, String>()
         snapshot.appendSections([0])
@@ -3740,12 +3802,17 @@ private final class ChatTimelineViewController: UIViewController, UICollectionVi
         let topPrependAnchor: (id: String, topOffset: CGFloat)? = {
             guard !isAutoScrollPinnedToBottom else { return nil }
             let visibleIndexPaths = collectionView.indexPathsForVisibleItems.sorted()
+            guard !visibleIndexPaths.isEmpty else { return nil }
+            var previousIndexById: [String: Int] = Dictionary(minimumCapacity: previousIds.count)
+            for (idx, id) in previousIds.enumerated() { previousIndexById[id] = idx }
+            var newIndexById: [String: Int] = Dictionary(minimumCapacity: newIds.count)
+            for (idx, id) in newIds.enumerated() { newIndexById[id] = idx }
             for indexPath in visibleIndexPaths {
                 guard let visibleId = dataSource.itemIdentifier(for: indexPath),
                       let entry = previousEntriesById[visibleId],
                       entry.isContentRow,
-                      let oldIdx = previousIds.firstIndex(of: visibleId),
-                      let newIdx = newIds.firstIndex(of: visibleId),
+                      let oldIdx = previousIndexById[visibleId],
+                      let newIdx = newIndexById[visibleId],
                       newIdx > oldIdx,
                       let attrs = collectionView.layoutAttributesForItem(at: indexPath) else {
                     continue
@@ -3958,6 +4025,7 @@ private final class ChatTimelineViewController: UIViewController, UICollectionVi
 private struct ChatTimelineCollectionView: UIViewControllerRepresentable {
     let cascadeId: String
     let entries: [ChatTimelineEntry]
+    let renderFingerprint: Int
     let isPullToRefreshEnabled: Bool
     let hiddenPrefixCount: Int
     let firstRenderedItemId: String?
@@ -3993,6 +4061,7 @@ private struct ChatTimelineCollectionView: UIViewControllerRepresentable {
         uiViewController.update(
             cascadeId: cascadeId,
             entries: entries,
+            renderFingerprint: renderFingerprint,
             isPullToRefreshEnabled: isPullToRefreshEnabled,
             hiddenPrefixCount: hiddenPrefixCount,
             firstRenderedItemId: firstRenderedItemId,

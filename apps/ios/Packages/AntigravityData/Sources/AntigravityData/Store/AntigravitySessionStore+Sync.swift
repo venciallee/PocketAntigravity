@@ -238,102 +238,142 @@ extension AntigravitySessionStore {
         let generation = self.summaryStreamGeneration
         let boundHostGen = self.hostSwitchGeneration
 
+        let initialFallbackOriginUuid = activeHost.instanceId
+        let initialCloudProjectsById: [String: ProjectWorkspace] = Dictionary(
+            projects.filter { $0.runtime == .cloud }.map { cp in (cp.cloudProjectId ?? cp.id, cp) },
+            uniquingKeysWith: { first, _ in first }
+        )
+
         for target in localTargets where localSummaryStreamTasks[target.key] == nil {
             let targetKey = target.key
             let targetUuid = target.uuid
             let targetHostName = target.hostName
-            localSummaryStreamTasks[targetKey] = Task { [weak self] in
+            let effectiveOriginUuid = targetUuid ?? initialFallbackOriginUuid
+            localSummaryStreamTasks[targetKey] = Task.detached(priority: .utility) { [weak self] in
                 guard let stream = try? await client.subscribeEnvelopeStream(
                     method: "JetboxSubscribeToSummaries",
                     instanceUuidOverride: targetUuid,
                     allowCrossHostFailover: false
                 ) else {
-                    if let self, self.summaryStreamGeneration == generation && self.hostSwitchGeneration == boundHostGen {
-                        self.localSummaryStreamTasks.removeValue(forKey: targetKey)
-                        if self.localSummaryStreamTasks.isEmpty {
-                            self.hasReceivedLocalStreamEvent = false
+                    await MainActor.run {
+                        if let self, self.summaryStreamGeneration == generation && self.hostSwitchGeneration == boundHostGen {
+                            self.localSummaryStreamTasks.removeValue(forKey: targetKey)
+                            if self.localSummaryStreamTasks.isEmpty {
+                                self.hasReceivedLocalStreamEvent = false
+                            }
                         }
                     }
                     return
                 }
                 do {
                     for try await event in stream {
-                        guard let self,
-                              !Task.isCancelled,
-                              self.summaryStreamGeneration == generation,
-                              self.hostSwitchGeneration == boundHostGen else { break }
-                        self.hasReceivedLocalStreamEvent = true
-                        self.consecutiveSwiftSummaryStreamErrors = 0
-                        if self.isSwiftSummaryStreamInShortPollingFallback {
-                            self.isSwiftSummaryStreamInShortPollingFallback = false
-                            self.nextSwiftSummaryStreamRetryAt = .distantPast
-                            self.recordConnectionDiagnostic(
-                                code: "stream-recovered",
-                                detail: "Summary push stream recovered from HTTP short-polling fallback"
-                            )
-                        }
-                        self.lastBackendActivityAt = Date()
-                        self.applyJetboxSummaryEvent(
+                        guard !Task.isCancelled else { break }
+                        // Decode push envelopes completely off `@MainActor` so rapid summary frames
+                        // never stall UI scrolling, drawer gestures, or keyboard typing.
+                        let decodedBatch = AntigravityRPCClient.decodeJetboxSummariesEvent(
                             event,
                             forceCloud: false,
-                            originInstanceUuid: targetUuid,
-                            originHostName: targetHostName
+                            originInstanceUuid: effectiveOriginUuid,
+                            originHostName: targetHostName,
+                            cloudProjectsById: initialCloudProjectsById
                         )
+                        let singleEvent = Self.extractSingleCascadeSummaryEvent(from: event)
+                        let shouldContinue = await MainActor.run { () -> Bool in
+                            guard let self,
+                                  !Task.isCancelled,
+                                  self.summaryStreamGeneration == generation,
+                                  self.hostSwitchGeneration == boundHostGen else { return false }
+                            if !self.hasReceivedLocalStreamEvent {
+                                self.hasReceivedLocalStreamEvent = true
+                            }
+                            if self.consecutiveSwiftSummaryStreamErrors != 0 {
+                                self.consecutiveSwiftSummaryStreamErrors = 0
+                            }
+                            if self.isSwiftSummaryStreamInShortPollingFallback {
+                                self.isSwiftSummaryStreamInShortPollingFallback = false
+                                self.nextSwiftSummaryStreamRetryAt = .distantPast
+                                self.recordConnectionDiagnostic(
+                                    code: "stream-recovered",
+                                    detail: "Summary push stream recovered from HTTP short-polling fallback"
+                                )
+                            }
+                            self.lastBackendActivityAt = Date()
+                            self.applyDecodedJetboxSummaryBatch(
+                                upserts: decodedBatch.upserts,
+                                deletes: decodedBatch.deletes,
+                                singleEvent: singleEvent,
+                                forceCloud: false,
+                                originInstanceUuid: targetUuid,
+                                originHostName: targetHostName
+                            )
+                            return true
+                        }
+                        if !shouldContinue { break }
                     }
-                    if let self, self.summaryStreamGeneration == generation && self.hostSwitchGeneration == boundHostGen {
-                        self.localSummaryStreamTasks.removeValue(forKey: targetKey)
-                        if self.localSummaryStreamTasks.isEmpty {
-                            self.hasReceivedLocalStreamEvent = false
+                    await MainActor.run {
+                        if let self, self.summaryStreamGeneration == generation && self.hostSwitchGeneration == boundHostGen {
+                            self.localSummaryStreamTasks.removeValue(forKey: targetKey)
+                            if self.localSummaryStreamTasks.isEmpty {
+                                self.hasReceivedLocalStreamEvent = false
+                            }
                         }
                     }
                 } catch {
-                    // Clear dead stream reference BEFORE running passive probe so it can reopen cleanly
-                    if let self, self.summaryStreamGeneration == generation && self.hostSwitchGeneration == boundHostGen {
+                    let isAuthError: Bool = {
+                        if case AntigravityRPCError.unauthorized = error { return true }
+                        return false
+                    }()
+                    let droppedAt = Date()
+                    let isUnregistered = ProtocolCompatibilityEngine.isInstanceNotRegisteredError(error)
+                    let shouldSleepAndProbe = await MainActor.run { () -> Bool in
+                        guard let self,
+                              self.summaryStreamGeneration == generation,
+                              self.hostSwitchGeneration == boundHostGen else { return false }
                         self.localSummaryStreamTasks.removeValue(forKey: targetKey)
                         if self.localSummaryStreamTasks.isEmpty {
                             self.hasReceivedLocalStreamEvent = false
                         }
-                        if !Task.isCancelled,
-                           !self.isNetworkingSuspended,
-                           self.isDeviceNetworkReachable,
-                           self.isLiveBackendConnected {
-                            let isAuthError: Bool = {
-                                if case AntigravityRPCError.unauthorized = error { return true }
+                        guard !Task.isCancelled,
+                              !self.isNetworkingSuspended,
+                              self.isDeviceNetworkReachable,
+                              self.isLiveBackendConnected else { return false }
+                        if !isAuthError && !isUnregistered {
+                            self.consecutiveSwiftSummaryStreamErrors += 1
+                            if self.consecutiveSwiftSummaryStreamErrors >= ConnectionPowerPolicy.streamShortPollDegradationThreshold {
+                                if !self.isSwiftSummaryStreamInShortPollingFallback {
+                                    self.isSwiftSummaryStreamInShortPollingFallback = true
+                                    self.recordConnectionDiagnostic(
+                                        code: "stream-fallback-http-poll",
+                                        detail: "Summary push stream degraded; using unary HTTP short-polling fallback"
+                                    )
+                                }
+                                self.nextSwiftSummaryStreamRetryAt = Date().addingTimeInterval(
+                                    ConnectionPowerPolicy.streamShortPollDegradedRetrySeconds
+                                )
                                 return false
-                            }()
-                            let droppedAt = Date()
-                            let isUnregistered = ProtocolCompatibilityEngine.isInstanceNotRegisteredError(error)
-                            if !isAuthError {
-                                if !isUnregistered {
-                                    self.consecutiveSwiftSummaryStreamErrors += 1
-                                    if self.consecutiveSwiftSummaryStreamErrors >= ConnectionPowerPolicy.streamShortPollDegradationThreshold {
-                                        if !self.isSwiftSummaryStreamInShortPollingFallback {
-                                            self.isSwiftSummaryStreamInShortPollingFallback = true
-                                            self.recordConnectionDiagnostic(
-                                                code: "stream-fallback-http-poll",
-                                                detail: "Summary push stream degraded; using unary HTTP short-polling fallback"
-                                            )
-                                        }
-                                        self.nextSwiftSummaryStreamRetryAt = Date().addingTimeInterval(
-                                            ConnectionPowerPolicy.streamShortPollDegradedRetrySeconds
-                                        )
-                                        return
-                                    }
-                                }
-                                // Always settle briefly (including on INSTANCE_NOT_REGISTERED / tunnel drops)
-                                // so Desktop's ~1.2-1.5s WebChannel drain/reconnect cycle does not flash red Offline.
-                                try? await Task.sleep(nanoseconds: 2_000_000_000)
-                                guard !Task.isCancelled,
-                                      self.summaryStreamGeneration == generation,
-                                      self.hostSwitchGeneration == boundHostGen,
-                                      !self.isNetworkingSuspended,
-                                      self.isDeviceNetworkReachable,
-                                      self.isLiveBackendConnected else { return }
-                                if self.lastBackendActivityAt > droppedAt || self.hasReceivedLocalStreamEvent {
-                                    return
-                                }
                             }
-                            await self.performLightweightHeartbeatTick(allowFullReconciliation: false)
+                        }
+                        return true
+                    }
+                    guard shouldSleepAndProbe else { return }
+                    if !isAuthError {
+                        // Always settle briefly (including on INSTANCE_NOT_REGISTERED / tunnel drops)
+                        // so Desktop's ~1.2-1.5s WebChannel drain/reconnect cycle does not flash red Offline.
+                        try? await Task.sleep(nanoseconds: 2_000_000_000)
+                    }
+                    await MainActor.run {
+                        guard let self,
+                              !Task.isCancelled,
+                              self.summaryStreamGeneration == generation,
+                              self.hostSwitchGeneration == boundHostGen,
+                              !self.isNetworkingSuspended,
+                              self.isDeviceNetworkReachable,
+                              self.isLiveBackendConnected else { return }
+                        if !isAuthError && (self.lastBackendActivityAt > droppedAt || self.hasReceivedLocalStreamEvent) {
+                            return
+                        }
+                        Task { [weak self] in
+                            await self?.performLightweightHeartbeatTick(allowFullReconciliation: false)
                         }
                     }
                 }
@@ -343,31 +383,31 @@ extension AntigravitySessionStore {
         if cloudSummaryStreamTask == nil {
             let isRelayChannel = activeHost.channel == .cloudRelay
             let hasReachableRelayMac = availableRelayInstances.contains(where: \.status.isReachable)
+            let cloudTargetUuid: String? = isRelayChannel ? activeHost.instanceId : nil
             // Chrome Remote Control parity: when Direct OnePlatform Cloud (`aicode.clients6.google.com`)
             // is active or all Desktop Macs are offline, NEVER open `JetboxSubscribeToSummaries(REMOTE_AICODE)`
             // through a Desktop Relay `StreamProxyCommand` tunnel.
             if !isRelayChannel || hasReachableRelayMac {
-                cloudSummaryStreamTask = Task { [weak self] in
+                cloudSummaryStreamTask = Task.detached(priority: .utility) { [weak self] in
                     if isRelayChannel {
                         let shouldFallback = await client.shouldFallbackCloudToDesktopRelay()
                         let canUseDirectCloud = await client.canUseDirectOnePlatformCloud()
                         if !shouldFallback || canUseDirectCloud {
-                            if let self, self.summaryStreamGeneration == generation && self.hostSwitchGeneration == boundHostGen {
-                                self.cloudSummaryStreamTask = nil
+                            await MainActor.run {
+                                if let self, self.summaryStreamGeneration == generation && self.hostSwitchGeneration == boundHostGen {
+                                    self.cloudSummaryStreamTask = nil
+                                }
                             }
                             return
                         }
                     }
-                    let cloudTargetUuid: String? = {
-                        guard let self else { return nil }
-                        return self.activeHost.channel == .cloudRelay ? self.activeHost.instanceId : nil
-                    }()
                     let resolvedCloudTarget: String?
                     if cloudTargetUuid != nil {
                         resolvedCloudTarget = await client.currentPreferredCloudInstanceUuid() ?? cloudTargetUuid
                     } else {
                         resolvedCloudTarget = nil
                     }
+                    let effectiveOriginUuid = resolvedCloudTarget ?? initialFallbackOriginUuid
 
                     let payloads: [[String: JSONValue]] = [
                         ["backend": .string("BACKEND_TYPE_REMOTE_AICODE")],
@@ -385,18 +425,35 @@ extension AntigravitySessionStore {
                         }
                         do {
                             for try await event in stream {
-                                guard let self,
-                                      !Task.isCancelled,
-                                      self.summaryStreamGeneration == generation,
-                                      self.hostSwitchGeneration == boundHostGen else { break }
-                                self.hasReceivedCloudStreamEvent = true
-                                self.lastBackendActivityAt = Date()
-                                self.applyJetboxSummaryEvent(
+                                guard !Task.isCancelled else { break }
+                                let decodedBatch = AntigravityRPCClient.decodeJetboxSummariesEvent(
                                     event,
                                     forceCloud: true,
-                                    originInstanceUuid: resolvedCloudTarget,
-                                    originHostName: "Antigravity"
+                                    originInstanceUuid: effectiveOriginUuid,
+                                    originHostName: "Antigravity",
+                                    cloudProjectsById: initialCloudProjectsById
                                 )
+                                let singleEvent = Self.extractSingleCascadeSummaryEvent(from: event)
+                                let shouldContinue = await MainActor.run { () -> Bool in
+                                    guard let self,
+                                          !Task.isCancelled,
+                                          self.summaryStreamGeneration == generation,
+                                          self.hostSwitchGeneration == boundHostGen else { return false }
+                                    if !self.hasReceivedCloudStreamEvent {
+                                        self.hasReceivedCloudStreamEvent = true
+                                    }
+                                    self.lastBackendActivityAt = Date()
+                                    self.applyDecodedJetboxSummaryBatch(
+                                        upserts: decodedBatch.upserts,
+                                        deletes: decodedBatch.deletes,
+                                        singleEvent: singleEvent,
+                                        forceCloud: true,
+                                        originInstanceUuid: resolvedCloudTarget,
+                                        originHostName: "Antigravity"
+                                    )
+                                    return true
+                                }
+                                if !shouldContinue { break }
                             }
                             break
                         } catch let AntigravityRPCError.httpError(_, body)
@@ -406,9 +463,11 @@ extension AntigravitySessionStore {
                             break
                         }
                     }
-                    if let self, self.summaryStreamGeneration == generation && self.hostSwitchGeneration == boundHostGen {
-                        self.cloudSummaryStreamTask = nil
-                        self.hasReceivedCloudStreamEvent = false
+                    await MainActor.run {
+                        if let self, self.summaryStreamGeneration == generation && self.hostSwitchGeneration == boundHostGen {
+                            self.cloudSummaryStreamTask = nil
+                            self.hasReceivedCloudStreamEvent = false
+                        }
                     }
                 }
             }
@@ -1456,23 +1515,40 @@ extension AntigravitySessionStore {
 
     /// Handles both Antigravity 2.0.11+ `{"updates": {"<cascadeId>": {...}}, "deletes": [...]}` frames
     /// and single-cascade `{"cascadeId": "...", "status": "..."}` frames.
+    internal struct DecodedSingleCascadeSummaryEvent: Sendable {
+        let cascadeId: String
+        let statusRaw: String
+        let stepCount: Int?
+        let title: String?
+        let explicitSubtitle: String?
+    }
+
+    nonisolated internal static func extractSingleCascadeSummaryEvent(
+        from event: [String: JSONValue]
+    ) -> DecodedSingleCascadeSummaryEvent? {
+        guard let cid = event["cascadeId"]?.stringValue else { return nil }
+        return DecodedSingleCascadeSummaryEvent(
+            cascadeId: cid,
+            statusRaw: event["status"]?.stringValue ?? "CORTEX_STEP_STATUS_IN_PROGRESS",
+            stepCount: event["stepCount"]?.intValue,
+            title: event["title"]?.stringValue,
+            explicitSubtitle: event["summary"]?.stringValue
+        )
+    }
+
     internal func applyJetboxSummaryEvent(
         _ event: [String: JSONValue],
         forceCloud: Bool = false,
         originInstanceUuid: String? = nil,
         originHostName: String? = nil
     ) {
-        var changedIds = Set<String>()
-        var activeChatNeedsStepSync = false
         let existingCloudProjects = projects.filter { $0.runtime == .cloud }
         let cloudProjById: [String: ProjectWorkspace] = Dictionary(
             existingCloudProjects.map { cp in (cp.cloudProjectId ?? cp.id, cp) },
             uniquingKeysWith: { first, _ in first }
         )
-
         let effectiveOriginUuid = originInstanceUuid ?? activeHost.instanceId
         let effectiveOriginHost = forceCloud ? "Antigravity" : (originHostName ?? activeHost.hostname)
-
         let decodedBatch = AntigravityRPCClient.decodeJetboxSummariesEvent(
             event,
             forceCloud: forceCloud,
@@ -1480,15 +1556,47 @@ extension AntigravitySessionStore {
             originHostName: effectiveOriginHost,
             cloudProjectsById: cloudProjById
         )
-        if !decodedBatch.upserts.isEmpty {
+        let singleEvent = Self.extractSingleCascadeSummaryEvent(from: event)
+        applyDecodedJetboxSummaryBatch(
+            upserts: decodedBatch.upserts,
+            deletes: decodedBatch.deletes,
+            singleEvent: singleEvent,
+            forceCloud: forceCloud,
+            originInstanceUuid: originInstanceUuid,
+            originHostName: originHostName
+        )
+    }
+
+    internal func applyDecodedJetboxSummaryBatch(
+        upserts: [CascadeSummary],
+        deletes: [String],
+        singleEvent: DecodedSingleCascadeSummaryEvent?,
+        forceCloud: Bool = false,
+        originInstanceUuid: String? = nil,
+        originHostName: String? = nil
+    ) {
+        var didMutateSummaries = false
+        var activeChatNeedsStepSync = false
+        let existingCloudProjects = projects.filter { $0.runtime == .cloud }
+        let effectiveOriginUuid = originInstanceUuid ?? activeHost.instanceId
+        let effectiveOriginHost = forceCloud ? "Antigravity" : (originHostName ?? activeHost.hostname)
+
+        if !upserts.isEmpty {
             let now = Date()
             let hadPriorSummaries = !summaries.isEmpty
+            var workingSummaries = summaries
+            var indexById: [String: Int] = [:]
+            indexById.reserveCapacity(workingSummaries.count + upserts.count)
+            for (i, s) in workingSummaries.enumerated() where indexById[s.cascadeId] == nil {
+                indexById[s.cascadeId] = i
+            }
             var pendingNotificationTransitions: [(previous: CascadeSummary?, updated: CascadeSummary)] = []
-            for decoded in decodedBatch.upserts {
+            var newlyInserted: [CascadeSummary] = []
+
+            for decoded in upserts {
                 let cid = decoded.cascadeId
-                changedIds.insert(cid)
-                if let idx = summaries.firstIndex(where: { $0.cascadeId == cid }) {
-                    let existing = summaries[idx]
+                if let idx = indexById[cid] {
+                    let existing = workingSummaries[idx]
                     let prevStepCount = existing.stepCount
                     var merged = decoded
                     if existing.hasResolvedTitle && !merged.hasResolvedTitle {
@@ -1609,7 +1717,10 @@ extension AntigravitySessionStore {
                         stepCount: merged.stepCount,
                         isUnread: merged.isUnread
                     )
-                    summaries[idx] = merged
+                    if merged != existing {
+                        workingSummaries[idx] = merged
+                        didMutateSummaries = true
+                    }
                     if existing.status != merged.status {
                         pendingNotificationTransitions.append((previous: existing, updated: merged))
                     }
@@ -1628,7 +1739,9 @@ extension AntigravitySessionStore {
                             isUnread: false
                         )
                     }
-                    summaries.insert(fresh, at: 0)
+                    newlyInserted.append(fresh)
+                    indexById[cid] = -1
+                    didMutateSummaries = true
                     if hadPriorSummaries && (fresh.status == .waiting || fresh.status == .blocked) {
                         pendingNotificationTransitions.append((previous: nil, updated: fresh))
                     }
@@ -1638,74 +1751,98 @@ extension AntigravitySessionStore {
                 }
             }
 
-            var byIdMap: [String: CascadeSummary] = Dictionary(
-                summaries.map { ($0.cascadeId, $0) },
-                uniquingKeysWith: { first, _ in first }
-            )
-            AntigravityRPCClient.reconcileBatchUnreadStates(&byIdMap, now: now)
-            for idx in summaries.indices {
-                if let reconciled = byIdMap[summaries[idx].cascadeId] {
-                    if let localViewed = locallyViewedAtByCascadeId[reconciled.cascadeId],
-                       reconciled.updatedAt <= localViewed {
-                        continue
+            if didMutateSummaries {
+                if !newlyInserted.isEmpty {
+                    workingSummaries.insert(contentsOf: newlyInserted.reversed(), at: 0)
+                }
+                var byIdMap: [String: CascadeSummary] = Dictionary(
+                    workingSummaries.map { ($0.cascadeId, $0) },
+                    uniquingKeysWith: { first, _ in first }
+                )
+                AntigravityRPCClient.reconcileBatchUnreadStates(&byIdMap, now: now)
+                for idx in workingSummaries.indices {
+                    if let reconciled = byIdMap[workingSummaries[idx].cascadeId] {
+                        if let localViewed = locallyViewedAtByCascadeId[reconciled.cascadeId],
+                           reconciled.updatedAt <= localViewed {
+                            continue
+                        }
+                        workingSummaries[idx] = reconciled
                     }
-                    summaries[idx] = reconciled
+                }
+
+                workingSummaries.sort { lhs, rhs in
+                    if lhs.updatedAt != rhs.updatedAt {
+                        return lhs.updatedAt > rhs.updatedAt
+                    }
+                    return lhs.cascadeId < rhs.cascadeId
+                }
+                let reconciledProjects = Self.reconcileLiveProjects(
+                    workspaces: workspaces,
+                    summaries: &workingSummaries,
+                    existingProjects: projects,
+                    hostName: activeHost.hostname,
+                    cloudProjects: existingCloudProjects
+                )
+                if reconciledProjects != projects {
+                    projects = reconciledProjects
+                }
+                if workingSummaries != summaries {
+                    summaries = workingSummaries
+                } else {
+                    didMutateSummaries = false
                 }
             }
-
-            var updatedSummaries = summaries.sorted { lhs, rhs in
-                if lhs.updatedAt != rhs.updatedAt {
-                    return lhs.updatedAt > rhs.updatedAt
-                }
-                return lhs.cascadeId < rhs.cascadeId
+            if !pendingNotificationTransitions.isEmpty {
+                processSummaryNotificationTransitions(pendingNotificationTransitions)
             }
-            projects = Self.reconcileLiveProjects(
-                workspaces: workspaces,
-                summaries: &updatedSummaries,
-                existingProjects: projects,
-                hostName: activeHost.hostname,
-                cloudProjects: existingCloudProjects
-            )
-            summaries = updatedSummaries
-            processSummaryNotificationTransitions(pendingNotificationTransitions)
         }
 
-        if !decodedBatch.deletes.isEmpty {
-            let deletedIds = Set(decodedBatch.deletes)
-            summaries.removeAll { deletedIds.contains($0.cascadeId) }
+        var didDeleteAny = false
+        if !deletes.isEmpty {
+            let deletedIds = Set(deletes)
+            let beforeCount = summaries.count
+            var filtered = summaries
+            filtered.removeAll { deletedIds.contains($0.cascadeId) }
+            if filtered.count != beforeCount {
+                summaries = filtered
+                didDeleteAny = true
+            }
         }
 
-        if let cid = event["cascadeId"]?.stringValue {
-            changedIds.insert(cid)
+        if let single = singleEvent {
+            let cid = single.cascadeId
             if cid == activeCascadeId {
                 activeChatNeedsStepSync = true
             }
-            let statusRaw = event["status"]?.stringValue ?? "CORTEX_STEP_STATUS_IN_PROGRESS"
-            let newStatus = CortexStepStatus.from(jsonName: statusRaw)
-            let stepCount = event["stepCount"]?.intValue
-            let title = event["title"]?.stringValue
+            let newStatus = CortexStepStatus.from(jsonName: single.statusRaw)
             if let idx = summaries.firstIndex(where: { $0.cascadeId == cid }) {
-                summaries[idx].status = newStatus
-                if let stepCount { summaries[idx].stepCount = stepCount }
-                if let title, !CascadeSummaryTitleResolver.isPlaceholderTitle(title) {
-                    summaries[idx].title = title
-                    summaries[idx].hasResolvedTitle = true
+                var updated = summaries[idx]
+                updated.status = newStatus
+                if let stepCount = single.stepCount { updated.stepCount = stepCount }
+                if let title = single.title, !CascadeSummaryTitleResolver.isPlaceholderTitle(title) {
+                    updated.title = title
+                    updated.hasResolvedTitle = true
                     hydratingCascadeIds.remove(cid)
                     settledEmptyTitleCascadeIds.remove(cid)
                 }
-                summaries[idx].updatedAt = Date()
-                summaries[idx].relativeTimeLabel = "now"
-                summaries[idx].statusSubtitle = AntigravityRPCClient.buildLiveStatusSubtitle(
+                updated.updatedAt = Date()
+                updated.relativeTimeLabel = "now"
+                updated.statusSubtitle = AntigravityRPCClient.buildLiveStatusSubtitle(
                     status: newStatus,
-                    stepCount: summaries[idx].stepCount,
-                    isUnread: summaries[idx].isUnread,
-                    explicitSubtitle: event["summary"]?.stringValue
+                    stepCount: updated.stepCount,
+                    isUnread: updated.isUnread,
+                    explicitSubtitle: single.explicitSubtitle
                 )
+                summaries[idx] = updated
+                didMutateSummaries = true
             }
         }
 
         if isLiveBackendConnected && activeHost.isOnline {
-            connectionLifecyclePhase = isCascadeStreaming ? .onlineStreaming : .onlineIdle
+            let nextPhase: ConnectionLifecyclePhase = isCascadeStreaming ? .onlineStreaming : .onlineIdle
+            if connectionLifecyclePhase != nextPhase {
+                connectionLifecyclePhase = nextPhase
+            }
         }
 
         if !activeCascadeId.isEmpty
@@ -1719,7 +1856,7 @@ extension AntigravitySessionStore {
             )
         }
 
-        if !isVerificationMode && (!changedIds.isEmpty || !decodedBatch.deletes.isEmpty) {
+        if !isVerificationMode && (didMutateSummaries || didDeleteAny) {
             let touchedHostKey = Self.projectionHostKey(
                 isCloud: forceCloud,
                 instanceId: forceCloud ? nil : effectiveOriginUuid,
@@ -1727,9 +1864,7 @@ extension AntigravitySessionStore {
                 fallbackHostId: activeHost.instanceId,
                 fallbackHostName: activeHost.hostname
             )
-            Task { [weak self] in
-                await self?.persistHostProjections(refreshedHostKeys: [touchedHostKey])
-            }
+            scheduleDebouncedHostProjectionPersist(forHostKey: touchedHostKey)
         }
     }
 
@@ -2631,25 +2766,60 @@ extension AntigravitySessionStore {
                     }
                     let hadPendingOptimistic = self.hasPendingOptimisticUserTurn(for: cascadeId)
                     let currentCached = self.stepsByCascadeId[cascadeId] ?? []
-                    let effectiveRemoteSteps: [CascadeStep] = {
-                        guard !remoteSteps.isEmpty else { return [] }
+                    let effectiveRemoteSteps: [CascadeStep]
+                    let stepsChanged: Bool
+                    if remoteSteps.isEmpty {
+                        effectiveRemoteSteps = []
+                        stepsChanged = false
+                    } else {
                         let confirmedBase = self.confirmedServerSteps(for: cascadeId)
-                        let confirmedMerged = Self.mergeConfirmedServerPrefix(
-                            existingConfirmed: confirmedBase,
-                            incoming: remoteSteps
-                        )
+                        let shouldOffloadMerge = !self.isVerificationMode && (remoteSteps.count > 40 || confirmedBase.count > 40 || currentCached.count > 40)
+                        let confirmedMerged: [CascadeStep]
+                        let prefixMerged: [CascadeStep]
+                        if shouldOffloadMerge {
+                            let preserveSteers = !hadPendingOptimistic
+                            let mergeResult = await Task.detached(priority: .userInitiated) {
+                                let mergedConfirmed = AntigravitySessionStore.mergeConfirmedServerPrefix(
+                                    existingConfirmed: confirmedBase,
+                                    incoming: remoteSteps
+                                )
+                                let mergedPrefix = AntigravitySessionStore.mergeIncomingStepsPreservingCachedPrefix(
+                                    existing: confirmedBase,
+                                    incoming: mergedConfirmed,
+                                    preserveUnmatchedRecentSteers: preserveSteers,
+                                    steerSourceSteps: currentCached
+                                )
+                                return (mergedConfirmed, mergedPrefix)
+                            }.value
+                            guard !Task.isCancelled, !self.isNetworkingSuspended, self.stepSyncGeneration == generation else { return }
+                            confirmedMerged = mergeResult.0
+                            prefixMerged = mergeResult.1
+                        } else {
+                            confirmedMerged = Self.mergeConfirmedServerPrefix(
+                                existingConfirmed: confirmedBase,
+                                incoming: remoteSteps
+                            )
+                            prefixMerged = Self.mergeIncomingStepsPreservingCachedPrefix(
+                                existing: confirmedBase,
+                                incoming: confirmedMerged,
+                                preserveUnmatchedRecentSteers: !hadPendingOptimistic,
+                                steerSourceSteps: currentCached
+                            )
+                        }
                         self.confirmedServerStepsByCascadeId[cascadeId] = confirmedMerged
-                        let prefixMerged = Self.mergeIncomingStepsPreservingCachedPrefix(
-                            existing: confirmedBase,
-                            incoming: confirmedMerged,
-                            preserveUnmatchedRecentSteers: !hadPendingOptimistic,
-                            steerSourceSteps: currentCached
-                        )
-                        return self.mergeRemoteStepsPreservingOptimisticTurn(
+                        effectiveRemoteSteps = self.mergeRemoteStepsPreservingOptimisticTurn(
                             cascadeId: cascadeId,
                             remoteSteps: prefixMerged
                         )
-                    }()
+                        if shouldOffloadMerge {
+                            stepsChanged = await Task.detached(priority: .userInitiated) {
+                                currentCached != effectiveRemoteSteps
+                            }.value
+                            guard !Task.isCancelled, !self.isNetworkingSuspended, self.stepSyncGeneration == generation else { return }
+                        } else {
+                            stepsChanged = currentCached != effectiveRemoteSteps
+                        }
+                    }
                     let remoteAdvanced = effectiveRemoteSteps.count > existingStepsSnapshot.count
                         || (hadPendingOptimistic && !self.hasPendingOptimisticUserTurn(for: cascadeId))
                     if remoteAdvanced {
@@ -2662,10 +2832,20 @@ extension AntigravitySessionStore {
                     var stepsToPersist: [CascadeStep]? = nil
                     if !effectiveRemoteSteps.isEmpty {
                         self.locallyCreatedEmptyCascadeIds.remove(cascadeId)
-                        let stepsChanged = currentCached != effectiveRemoteSteps
                         if stepsChanged {
-                            self.stepsByCascadeId[cascadeId] = effectiveRemoteSteps
-                            self.harvestEmbedResources(from: effectiveRemoteSteps)
+                            if !self.isVerificationMode && effectiveRemoteSteps.count > 40 {
+                                // Offload canonicalize + `buildDisplayItems` + embed harvest to `SessionProjectionEngine`
+                                // so receiving a 2000+ step history never stalls `@MainActor` during scrolling/typing.
+                                self.scheduleOffMainChatProjection(
+                                    cascadeId: cascadeId,
+                                    steps: effectiveRemoteSteps,
+                                    includeEmbedHarvest: true,
+                                    applyStepsToStore: true
+                                )
+                            } else {
+                                self.stepsByCascadeId[cascadeId] = effectiveRemoteSteps
+                                self.harvestEmbedResources(from: effectiveRemoteSteps)
+                            }
                             if (effectiveRemoteSteps.first?.stepIndex ?? 0) == 0 {
                                 stepsToPersist = effectiveRemoteSteps
                             }
@@ -3233,6 +3413,11 @@ extension AntigravitySessionStore {
             fallbackHostId: activeHost.instanceId,
             fallbackHostName: activeHost.hostname
         )
+        scheduleDebouncedHostProjectionPersist(forHostKey: key)
+    }
+
+    internal func scheduleDebouncedHostProjectionPersist(forHostKey key: String) {
+        guard !isVerificationMode, !key.isEmpty else { return }
         pendingPersistHostKeys.insert(key)
         preloadPersistDebounceTask?.cancel()
         preloadPersistDebounceTask = Task { [weak self] in

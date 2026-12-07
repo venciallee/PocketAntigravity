@@ -1759,6 +1759,7 @@ public struct AgentsSidebarDrawerPanelView: View {
     @State private var stickyTracker = DrawerStickyTracker()
     @State private var preloadCoalescer = DrawerScrollPreloadCoalescer()
     @State private var drawerOpenSideEffectTask: Task<Void, Never>? = nil
+    @State private var cachedLiveSnapshot: DrawerSidebarSnapshot? = nil
 
     private static let drawerContentCoordinateSpace = "drawer-scroll-content"
 
@@ -2507,7 +2508,33 @@ public struct AgentsSidebarDrawerPanelView: View {
                 .padding(.bottom, 10)
             }
 
-            let sections = computeSidebarSnapshot()
+            let shouldDeferLiveSnapshot = usesLiveData && !store.isVerificationMode && store.summaries.count > 40
+            let liveSnapshotTaskKey: Int = {
+                guard shouldDeferLiveSnapshot else { return 0 }
+                var hasher = Hasher()
+                hasher.combine(store.summaries.count)
+                hasher.combine(store.summaries.first?.cascadeId)
+                hasher.combine(store.summaries.first?.updatedAt)
+                hasher.combine(store.summaries.first?.status.rawValue)
+                hasher.combine(store.projects.count)
+                hasher.combine(store.selectedHostScope)
+                hasher.combine(store.displayOptions.groupBy)
+                hasher.combine(store.displayOptions.sortBy)
+                hasher.combine(store.displayOptions.newestFirst)
+                hasher.combine(store.displayOptions.archivedOnly)
+                hasher.combine(store.displayOptions.filterScopeLabel)
+                hasher.combine(store.displayOptions.sortProjectsOrder)
+                hasher.combine(store.activeCascadeId)
+                hasher.combine(store.activeRoute)
+                hasher.combine(searchQuery)
+                hasher.combine(lang)
+                hasher.combine(store.lastFailedSendByCascadeId.count)
+                hasher.combine(store.retryingOutboxByCascadeId.count)
+                return hasher.finalize()
+            }()
+            let sections = shouldDeferLiveSnapshot
+                ? (cachedLiveSnapshot ?? DrawerSidebarSnapshot(pinned: [], projects: [], recents: [], flat: []))
+                : computeSidebarSnapshot()
             let pinnedRows = sections.pinned
             let groupBy = store.displayOptions.groupBy
             let pinnedProjectGroups = (store.displayOptions.archivedOnly || groupBy == .none)
@@ -2923,6 +2950,18 @@ public struct AgentsSidebarDrawerPanelView: View {
         }
         .onChange(of: searchQuery) { _, _ in
             stickyTracker.reset()
+        }
+        .task(id: liveSnapshotTaskKey) { @MainActor in
+            guard shouldDeferLiveSnapshot else { return }
+            if !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                try? await Task.sleep(for: .milliseconds(100))
+                guard !Task.isCancelled else { return }
+            } else if cachedLiveSnapshot == nil {
+                // Yield Frame 0 so UIKit's interactive drawer swipe gesture gate commits immediately.
+                await Task.yield()
+                guard !Task.isCancelled else { return }
+            }
+            cachedLiveSnapshot = computeSidebarSnapshot()
         }
     }
 
@@ -3631,9 +3670,9 @@ public struct AgentsSidebarDrawerPanelView: View {
         }
     }
 
-    /// Coalesces and defers drawer-open preloads & stale network refreshes past the ~280ms
-    /// slide-in spring so Frame 0–16 never compete with `scheduleConversationPreload()` or
-    /// mid-slide `summaries`/`isDrawerSyncing` invalidations (keeps verification mode synchronous).
+    /// Coalesces and defers drawer-open preloads & stale network refreshes past the slide-in spring
+    /// so interactive swipe frames never compete with `scheduleConversationPreload()` or redundant
+    /// full-list refreshes when the summary push stream is already healthy.
     private func scheduleDrawerOpenSideEffects(includeOfflineRecovery: Bool) {
         drawerOpenSideEffectTask?.cancel()
         if store.isVerificationMode {
@@ -3650,20 +3689,22 @@ public struct AgentsSidebarDrawerPanelView: View {
         }
         preloadCoalescer.setPresentationSettling(true) { _ in }
         drawerOpenSideEffectTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(280))
-            guard !Task.isCancelled else { return }
+            try? await Task.sleep(for: .milliseconds(450))
+            guard !Task.isCancelled, store.isSidebarPresented else { return }
             preloadCoalescer.setPresentationSettling(false) { ids in
                 for id in ids {
                     store.requestPreloadForVisibleConversation(id)
                 }
             }
             store.scheduleConversationPreload()
-            if includeOfflineRecovery {
+            if includeOfflineRecovery && (!store.isLiveBackendConnected || !store.activeHost.isOnline) {
                 store.triggerPassiveOfflineRecoveryIfNeeded()
             }
-            await store.refreshAvailableRelayHostsIfStale(minIntervalSeconds: 5.0, verifyEndToEnd: false)
-            guard !Task.isCancelled else { return }
-            _ = await store.refreshConversationsForDrawerIfNeeded(minIntervalSeconds: 8.0)
+            let hostProbeMinInterval: TimeInterval = (store.isLiveBackendConnected && store.activeHost.isOnline) ? 20.0 : 5.0
+            await store.refreshAvailableRelayHostsIfStale(minIntervalSeconds: hostProbeMinInterval, verifyEndToEnd: false)
+            guard !Task.isCancelled, store.isSidebarPresented else { return }
+            let drawerRefreshMinInterval: TimeInterval = store.isSummaryStreamHealthy ? 45.0 : 12.0
+            _ = await store.refreshConversationsForDrawerIfNeeded(minIntervalSeconds: drawerRefreshMinInterval)
         }
     }
 
