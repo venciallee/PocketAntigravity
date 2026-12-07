@@ -3135,17 +3135,22 @@ extension AntigravitySessionStore {
     public func refreshModelCatalog(forceRefresh: Bool = false) async {
         guard kmpEngine != nil || rpcClient != nil else { return }
         let canQueryLocalHost = activeHost.channel != .cloudRelay || isLiveBackendConnected || hasAnyOnlineLocalHost
-        if canQueryLocalHost || forceRefresh {
+        let canQueryCloudDirect = activeHost.channel == .cloudRelay
+            && isDeviceNetworkReachable
+            && isCloudOnline
+            && !isCloudReauthRequired
+        let preferCloud = (selectedHostScope == .antigravityCloud || isCloudOnlyConnected)
+        if canQueryLocalHost || canQueryCloudDirect || forceRefresh {
             isRefreshingModels = true
             defer { isRefreshingModels = false }
 
             var resolvedResult: AntigravityRPCClient.LiveModelCatalogResult? = nil
             if let engine = kmpEngine {
-                resolvedResult = await engine.fetchModelCatalog(forceRefresh: forceRefresh)
+                resolvedResult = await engine.fetchModelCatalog(forceRefresh: forceRefresh, preferCloud: preferCloud)
             }
             if (resolvedResult == nil || resolvedResult?.isFromLiveServer == false),
                let client = rpcClient {
-                let swiftResult = await client.fetchModelCatalog(forceRefresh: forceRefresh)
+                let swiftResult = await client.fetchModelCatalog(forceRefresh: forceRefresh, preferCloud: preferCloud)
                 if swiftResult.isFromLiveServer || resolvedResult == nil {
                     resolvedResult = swiftResult
                 }

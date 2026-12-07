@@ -133,6 +133,20 @@ public enum DirectOnePlatformCodec: Sendable {
             return String(data: bytes, encoding: .utf8)
         }
 
+        mutating func readFloat() -> Float? {
+            guard offset + 4 <= data.count else {
+                offset = data.count
+                return nil
+            }
+            let base = data.startIndex + offset
+            let bits = UInt32(data[base])
+                | (UInt32(data[base + 1]) << 8)
+                | (UInt32(data[base + 2]) << 16)
+                | (UInt32(data[base + 3]) << 24)
+            offset += 4
+            return Float(bitPattern: bits)
+        }
+
         mutating func skipField(wireType: Int) {
             switch wireType {
             case 0:
@@ -1818,6 +1832,213 @@ public enum DirectOnePlatformCodec: Sendable {
             update: update,
             resumeToken: resumeToken,
             replayingSnapshot: replayingSnapshot
+        )
+    }
+
+    public struct DirectCloudModelOption: Sendable, Equatable {
+        public let modelEnum: Int
+        public let modelProtoName: String
+        public let displayName: String
+        public let description: String
+        public let isDefault: Bool
+        public let remainingFraction: Double?
+        public let resetTime: Date?
+        public let modelIdString: String?
+
+        public init(
+            modelEnum: Int,
+            modelProtoName: String,
+            displayName: String,
+            description: String,
+            isDefault: Bool,
+            remainingFraction: Double? = nil,
+            resetTime: Date? = nil,
+            modelIdString: String? = nil
+        ) {
+            self.modelEnum = modelEnum
+            self.modelProtoName = modelProtoName
+            self.displayName = displayName
+            self.description = description
+            self.isDefault = isDefault
+            self.remainingFraction = remainingFraction
+            self.resetTime = resetTime
+            self.modelIdString = modelIdString
+        }
+    }
+
+    public struct DecodedDirectCloudModels: Sendable {
+        public let options: [DirectCloudModelOption]
+        public let groupedModels: [CascadeModelConfig]
+        public let validModelIds: Set<String>
+        public let defaultModelId: String?
+
+        public init(
+            options: [DirectCloudModelOption],
+            groupedModels: [CascadeModelConfig],
+            validModelIds: Set<String>,
+            defaultModelId: String?
+        ) {
+            self.options = options
+            self.groupedModels = groupedModels
+            self.validModelIds = validModelIds
+            self.defaultModelId = defaultModelId
+        }
+    }
+
+    /// Encodes `google.gca.aicode.v1alpha.ListAvailableModelsRequest` (`execution_identity = 1`).
+    public static func encodeListAvailableModelsRequest(executionIdentity: String? = nil) -> Data {
+        var w = ProtoWriter()
+        w.writeStringField(1, executionIdentity?.trimmingCharacters(in: .whitespacesAndNewlines))
+        return w.data
+    }
+
+    /// Decodes `google.gca.aicode.v1alpha.ListAvailableModelsResponse` (`repeated ModelOption models = 1`)
+    /// into both raw options and grouped `CascadeModelConfig` families ready for the model picker.
+    public static func decodeListAvailableModelsResponse(_ data: Data) -> DecodedDirectCloudModels {
+        var r = Reader(data: data)
+        var options: [DirectCloudModelOption] = []
+        while r.hasRemaining {
+            guard let (f, w) = r.readTag() else { break }
+            if f == 1 && w == 2, let sub = r.readLengthDelimited() {
+                if let opt = decodeDirectCloudModelOption(sub) {
+                    options.append(opt)
+                }
+            } else {
+                r.skipField(wireType: w)
+            }
+        }
+        return buildGroupedDirectCloudModels(options)
+    }
+
+    private static func decodeDirectCloudModelOption(_ data: Data) -> DirectCloudModelOption? {
+        var r = Reader(data: data)
+        var modelEnum = 0
+        var displayName = ""
+        var description = ""
+        var isDefault = false
+        var remainingFraction: Double? = nil
+        var resetTime: Date? = nil
+        var modelIdString: String? = nil
+        while r.hasRemaining {
+            guard let (f, w) = r.readTag() else { break }
+            switch (f, w) {
+            case (1, 0):
+                modelEnum = Int(r.readVarint() ?? 0)
+            case (2, 2):
+                displayName = (r.readString() ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            case (3, 2):
+                description = (r.readString() ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            case (4, 0):
+                isDefault = (r.readVarint() ?? 0) != 0
+            case (5, 2):
+                if let qBytes = r.readLengthDelimited() {
+                    var qr = Reader(data: qBytes)
+                    while qr.hasRemaining {
+                        guard let (qf, qw) = qr.readTag() else { break }
+                        switch (qf, qw) {
+                        case (1, 5):
+                            if let fval = qr.readFloat() { remainingFraction = Double(fval) }
+                        case (2, 2):
+                            if let ts = qr.readLengthDelimited() { resetTime = decodeTimestampDate(ts) }
+                        default:
+                            qr.skipField(wireType: qw)
+                        }
+                    }
+                }
+            case (6, 2):
+                let s = (r.readString() ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !s.isEmpty { modelIdString = s }
+            default:
+                r.skipField(wireType: w)
+            }
+        }
+        guard modelEnum > 0,
+              ProtobufStepCodec.isValidDirectOnePlatformModelEnum(modelEnum),
+              let protoName = ProtobufStepCodec.modelEnumName(fromProtoInt: modelEnum) else {
+            return nil
+        }
+        let resolvedName = displayName.isEmpty ? (modelIdString ?? protoName) : displayName
+        return DirectCloudModelOption(
+            modelEnum: modelEnum,
+            modelProtoName: protoName,
+            displayName: resolvedName,
+            description: description,
+            isDefault: isDefault,
+            remainingFraction: remainingFraction,
+            resetTime: resetTime,
+            modelIdString: modelIdString
+        )
+    }
+
+    private static func buildGroupedDirectCloudModels(_ options: [DirectCloudModelOption]) -> DecodedDirectCloudModels {
+        guard !options.isEmpty else {
+            return DecodedDirectCloudModels(options: [], groupedModels: [], validModelIds: [], defaultModelId: nil)
+        }
+        var validIds = Set<String>()
+        var explicitDefaultId: String? = nil
+        var rawEntries: [CascadeModelConfig.RawModelVariantEntry] = []
+        for opt in options {
+            guard validIds.insert(opt.modelProtoName).inserted else { continue }
+            if opt.isDefault && explicitDefaultId == nil {
+                explicitDefaultId = opt.modelProtoName
+            }
+            let lower = opt.displayName.lowercased()
+            let isOrchestrator = lower.contains("orchestrator")
+            let supportsThinking = lower.contains("thinking")
+                || lower.contains("neon")
+                || lower.contains("carbon")
+                || lower.contains("argon")
+                || lower.contains("hydrogen")
+                || lower.contains("opus")
+            let parsedEffort: ThinkingEffortLevel = {
+                if let stripped = CascadeModelConfig.stripEffortSuffix(from: opt.displayName) {
+                    return stripped.effort
+                }
+                if lower.contains("xhigh") || lower.contains("extra") { return .extra }
+                if lower.contains("low") { return .low }
+                if lower.contains("medium") || lower.contains("med") { return .medium }
+                return .high
+            }()
+            let cleanDesc: String? = (!opt.description.isEmpty && !CascadeModelConfig.isGenericBadgeLabel(opt.description))
+                ? opt.description
+                : nil
+            let quotaSuffix: String? = opt.remainingFraction.map { frac in
+                let clamped = min(1.0, max(0.0, frac))
+                return "\(Int(clamped * 100.0))% left"
+            }
+            let baseSubtitle = cleanDesc ?? CascadeModelConfig.descriptiveSubtitle(forModelLabel: opt.displayName)
+            let fullSubtitle = quotaSuffix.map { "\(baseSubtitle) · \($0)" } ?? baseSubtitle
+            let cfg = CascadeModelConfig(
+                modelId: opt.modelProtoName,
+                displayName: opt.displayName,
+                subtitle: fullSubtitle,
+                hasThinkingBadge: supportsThinking,
+                mode: .planning,
+                agentPersona: "Default",
+                effort: parsedEffort,
+                isModelAlias: false,
+                isOrchestrator: isOrchestrator,
+                supportedEfforts: [],
+                isNewBadge: false,
+                isDisabled: false
+            )
+            rawEntries.append(
+                CascadeModelConfig.RawModelVariantEntry(
+                    config: cfg,
+                    explicitSupportedEfforts: nil,
+                    isRecommended: opt.isDefault,
+                    rawDescription: cleanDesc,
+                    quotaSuffix: quotaSuffix
+                )
+            )
+        }
+        let grouped = CascadeModelConfig.groupEffortVariants(rawEntries, defaultModelId: explicitDefaultId)
+        let defaultId = explicitDefaultId ?? grouped.first(where: { !$0.isDisabled })?.modelId
+        return DecodedDirectCloudModels(
+            options: options,
+            groupedModels: grouped,
+            validModelIds: validIds,
+            defaultModelId: defaultId
         )
     }
 

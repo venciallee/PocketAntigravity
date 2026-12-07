@@ -1336,7 +1336,10 @@ extension AntigravityRPCClient {
         resolvedProjectId: String?,
         aceVmId: String?
     ) async throws -> DirectOnePlatformUnaryResult {
-        let protoModel = Self.normalizeProtoModelEnum(modelId)
+        let resolvedCloudModel = await resolveDirectCloudModelId(
+            requestedModelId: modelId,
+            isModelAlias: isModelAlias
+        )
         let wsUris: [String] = (resolvedProjectId == nil && aceVmId == nil
             && !workspaceUri.isEmpty && !AntigravityCloudDetector.isGenericContainerURI(workspaceUri))
             ? [workspaceUri]
@@ -1344,8 +1347,8 @@ extension AntigravityRPCClient {
         let bodyWithConfig = DirectOnePlatformCodec.encodeStartCascadeRequest(
             initialPrompt: message,
             attachments: attachments,
-            modelId: isModelAlias ? modelId : protoModel,
-            isModelAlias: isModelAlias,
+            modelId: resolvedCloudModel,
+            isModelAlias: isModelAlias && resolvedCloudModel != nil,
             permissionPreset: effectivePermission,
             projectId: resolvedProjectId,
             aceVmId: aceVmId,
@@ -5903,6 +5906,11 @@ extension AntigravityRPCClient {
                             lastReason = resolved.lastReason
                         }
                     }
+                    let resolvedCloudModel = await resolveDirectCloudModelId(
+                        requestedModelId: isModelAlias ? modelId : protoModel,
+                        isModelAlias: isModelAlias,
+                        fetchCatalogIfMissing: false
+                    )
                     var allNotFound = !candidates.isEmpty
                     for candidate in candidates {
                         if Task.isCancelled { throw CancellationError() }
@@ -5910,8 +5918,8 @@ extension AntigravityRPCClient {
                             cascadeId: candidate,
                             messageText: message,
                             attachments: attachments,
-                            modelId: isModelAlias ? modelId : protoModel,
-                            isModelAlias: isModelAlias,
+                            modelId: resolvedCloudModel,
+                            isModelAlias: isModelAlias && resolvedCloudModel != nil,
                             deliveryStrategy: deliveryStrategy.protoInt,
                             clientMessageId: resolvedClientMessageId,
                             includeConfigOverrides: true

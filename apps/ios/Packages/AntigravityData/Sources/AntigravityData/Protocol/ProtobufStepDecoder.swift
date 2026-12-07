@@ -109,7 +109,7 @@ public enum ProtobufStepCodec {
     /// Maps upstream `exa.codeium_common_pb.Model` integer enum values to proto enum names.
     public static func modelEnumName(fromProtoInt raw: Int) -> String? {
         guard raw > 0 else { return nil }
-        if raw >= 1000 && raw <= 1200 {
+        if raw >= 1000 && raw <= 3000 {
             return "MODEL_PLACEHOLDER_M\(raw - 1000)"
         }
         switch raw {
@@ -144,7 +144,7 @@ public enum ProtobufStepCodec {
         guard !upper.isEmpty else { return nil }
         if upper.hasPrefix("MODEL_PLACEHOLDER_M"),
            let num = Int(upper.dropFirst("MODEL_PLACEHOLDER_M".count)),
-           num >= 0 && num <= 200 {
+           num >= 0 && num <= 2000 {
             return 1000 + num
         }
         switch upper {

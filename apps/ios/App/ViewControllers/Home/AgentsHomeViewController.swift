@@ -338,10 +338,25 @@ public struct AgentsHomeViewController: View {
                 return match
             }
         }
-        if selectedHost == .antigravityCloud {
-            return selectableProjects.first(where: { $0.runtime == .cloud }) ?? selectableProjects.first
+        if selectedHost == .antigravityCloud || (selectedHost == .allHosts && store.isCloudOnlyConnected) {
+            return selectableProjects.first(where: { $0.runtime == .cloud })
         }
         return selectableProjects.first(where: { $0.runtime != .cloud }) ?? selectableProjects.first
+    }
+
+    private var isShowingProjectLoadingPlaceholder: Bool {
+        guard resolvedSelectedProject == nil, !isExplicitNoProjectSelected, usesLiveStoreData else {
+            return false
+        }
+        if store.isSwitchingHost {
+            return true
+        }
+        let isCloudScoped = (selectedHost == .antigravityCloud)
+            || (selectedHost == .allHosts && store.isCloudOnlyConnected)
+        if isCloudScoped && store.hasCompletedCloudSync {
+            return false
+        }
+        return store.isRefreshingSelectedHost
     }
 
     private var resolvedSelectedProjectTitle: String {
@@ -352,12 +367,16 @@ public struct AgentsHomeViewController: View {
             return project.name
         }
         if usesLiveStoreData {
-            if store.isSwitchingHost || store.isRefreshingSelectedHost {
+            if isShowingProjectLoadingPlaceholder {
                 return lang.t("Loading...", "加载中...")
             }
             return lang.t("No Project", "无项目")
         }
         return "ledger-svc"
+    }
+
+    private var projectSelectorTransitionKey: String {
+        "\(resolvedSelectedProject?.id ?? "none")|\(resolvedSelectedProjectTitle)|\(isSelectedProjectCloud)"
     }
 
     private var isSelectedProjectCloud: Bool {
@@ -839,7 +858,9 @@ public struct AgentsHomeViewController: View {
                 Section {
                     let isAllHostsSelected = isHostSelected(.allHosts)
                     Button {
-                        store.selectHostScope(.allHosts)
+                        withAnimation(.snappy(duration: 0.24, extraBounce: 0)) {
+                            store.selectHostScope(.allHosts)
+                        }
                     } label: {
                         Label(
                             lang.t("All Hosts (Cloud & Local)", "全部主机（云端与本地）"),
@@ -850,7 +871,9 @@ public struct AgentsHomeViewController: View {
 
                     let isCloudSelected = isHostSelected(.antigravityCloud)
                     Button {
-                        store.selectHostScope(.antigravityCloud)
+                        withAnimation(.snappy(duration: 0.24, extraBounce: 0)) {
+                            store.selectHostScope(.antigravityCloud)
+                        }
                     } label: {
                         Label(
                             lang.t("Antigravity (Cloud)", "Antigravity（云端）"),
@@ -869,7 +892,9 @@ public struct AgentsHomeViewController: View {
                             let versionA11y = RemoteHostInstance.formatHostVersionAccessibilityLabel(host.version, language: lang)
                             let subtitleText = versionBadge.map { "\(statusLabel) · \($0)" } ?? statusLabel
                             Button {
-                                store.selectHostScope(target)
+                                withAnimation(.snappy(duration: 0.24, extraBounce: 0)) {
+                                    store.selectHostScope(target)
+                                }
                             } label: {
                                 Label {
                                     Text(host.hostname)
@@ -1015,7 +1040,7 @@ public struct AgentsHomeViewController: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
                 let isNoProjectActive = isExplicitNoProjectSelected
-                    || (resolvedSelectedProject == nil && usesLiveStoreData && !store.isSwitchingHost && !store.isRefreshingSelectedHost)
+                    || (resolvedSelectedProject == nil && usesLiveStoreData && !isShowingProjectLoadingPlaceholder)
                 Menu {
                     Button {
                         store.selectHomeProject(
@@ -1119,6 +1144,7 @@ public struct AgentsHomeViewController: View {
                             .foregroundStyle(AntigravityTheme.textSecondary)
                             .fixedSize()
                     }
+                    .id(projectSelectorTransitionKey)
                     .frame(minHeight: 34)
                     .contentShape(Rectangle())
                 }
@@ -1156,11 +1182,13 @@ public struct AgentsHomeViewController: View {
                     }
                     .fixedSize(horizontal: true, vertical: false)
                     .layoutPriority(1)
+                    .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .leading)))
                     .accessibilityIdentifier("home-branch-selector")
                 }
 
                 Spacer(minLength: 0)
             }
+            .animation(.snappy(duration: 0.24, extraBounce: 0), value: projectSelectorTransitionKey)
             .padding(.horizontal, 12)
             .padding(.top, 10)
 

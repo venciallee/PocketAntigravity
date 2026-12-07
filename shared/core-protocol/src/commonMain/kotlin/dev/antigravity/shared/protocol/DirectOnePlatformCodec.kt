@@ -162,6 +162,20 @@ public object DirectOnePlatformCodec {
 
         fun readString(): String? = readLengthDelimited()?.decodeToString()
 
+        fun readFloat(): Float? {
+            if (offsetRef[0] + 4 > data.size) {
+                offsetRef[0] = data.size
+                return null
+            }
+            val i = offsetRef[0]
+            val bits = (data[i].toInt() and 0xFF) or
+                ((data[i + 1].toInt() and 0xFF) shl 8) or
+                ((data[i + 2].toInt() and 0xFF) shl 16) or
+                ((data[i + 3].toInt() and 0xFF) shl 24)
+            offsetRef[0] += 4
+            return Float.fromBits(bits)
+        }
+
         fun skipField(wireType: Int) {
             when (wireType) {
                 0 -> readVarint()
@@ -1833,6 +1847,173 @@ public object DirectOnePlatformCodec {
             update = update,
             resumeToken = resumeToken,
             replayingSnapshot = replayingSnapshot,
+        )
+    }
+
+    public data class DirectCloudModelOption(
+        public val modelEnum: Int,
+        public val modelProtoName: String,
+        public val displayName: String,
+        public val description: String,
+        public val isDefault: Boolean,
+        public val remainingFraction: Double? = null,
+        public val resetTimeEpochMs: Long? = null,
+        public val modelIdString: String? = null,
+    )
+
+    public data class DecodedDirectCloudModels(
+        public val options: List<DirectCloudModelOption>,
+        public val groupedModels: List<CascadeModelConfig>,
+        public val validModelIds: Set<String>,
+        public val defaultModelId: String?,
+    )
+
+    /**
+     * Encodes `google.gca.aicode.v1alpha.ListAvailableModelsRequest` (`execution_identity = 1`).
+     */
+    public fun encodeListAvailableModelsRequest(executionIdentity: String? = null): ByteArray =
+        ProtoWriter().apply {
+            writeStringField(1, executionIdentity?.trim())
+        }.toByteArray()
+
+    /**
+     * Decodes `google.gca.aicode.v1alpha.ListAvailableModelsResponse` (`repeated ModelOption models = 1`)
+     * into both raw options and grouped [CascadeModelConfig] families ready for the model picker.
+     */
+    public fun decodeListAvailableModelsResponse(data: ByteArray): DecodedDirectCloudModels {
+        val r = Reader(data)
+        val options = mutableListOf<DirectCloudModelOption>()
+        while (r.hasRemaining) {
+            val (field, wire) = r.readTag() ?: break
+            if (field == 1 && wire == 2) {
+                val sub = r.readLengthDelimited() ?: continue
+                decodeDirectCloudModelOption(sub)?.let { options.add(it) }
+            } else {
+                r.skipField(wire)
+            }
+        }
+        return buildGroupedDirectCloudModels(options)
+    }
+
+    private fun decodeDirectCloudModelOption(data: ByteArray): DirectCloudModelOption? {
+        val r = Reader(data)
+        var modelEnum = 0
+        var displayName = ""
+        var description = ""
+        var isDefault = false
+        var remainingFraction: Double? = null
+        var resetTimeEpochMs: Long? = null
+        var modelIdString: String? = null
+        while (r.hasRemaining) {
+            val (field, wire) = r.readTag() ?: break
+            when {
+                field == 1 && wire == 0 -> modelEnum = r.readVarint()?.toInt() ?: 0
+                field == 2 && wire == 2 -> displayName = r.readString()?.trim().orEmpty()
+                field == 3 && wire == 2 -> description = r.readString()?.trim().orEmpty()
+                field == 4 && wire == 0 -> isDefault = (r.readVarint() ?: 0UL) != 0UL
+                field == 5 && wire == 2 -> {
+                    val qBytes = r.readLengthDelimited() ?: continue
+                    val qr = Reader(qBytes)
+                    while (qr.hasRemaining) {
+                        val (qf, qw) = qr.readTag() ?: break
+                        when {
+                            qf == 1 && qw == 5 -> remainingFraction = qr.readFloat()?.toDouble()
+                            qf == 2 && qw == 2 -> {
+                                val ts = qr.readLengthDelimited()
+                                if (ts != null) resetTimeEpochMs = decodeTimestampEpochMs(ts)
+                            }
+                            else -> qr.skipField(qw)
+                        }
+                    }
+                }
+                field == 6 && wire == 2 -> modelIdString = r.readString()?.trim()?.takeIf { it.isNotEmpty() }
+                else -> r.skipField(wire)
+            }
+        }
+        if (modelEnum <= 0 || !ProtobufStepCodec.isValidDirectOnePlatformModelEnum(modelEnum)) return null
+        val protoName = ProtobufStepCodec.modelEnumName(modelEnum) ?: return null
+        val resolvedName = displayName.ifEmpty { modelIdString ?: protoName }
+        return DirectCloudModelOption(
+            modelEnum = modelEnum,
+            modelProtoName = protoName,
+            displayName = resolvedName,
+            description = description,
+            isDefault = isDefault,
+            remainingFraction = remainingFraction,
+            resetTimeEpochMs = resetTimeEpochMs,
+            modelIdString = modelIdString,
+        )
+    }
+
+    private fun buildGroupedDirectCloudModels(options: List<DirectCloudModelOption>): DecodedDirectCloudModels {
+        if (options.isEmpty()) {
+            return DecodedDirectCloudModels(
+                options = emptyList(),
+                groupedModels = emptyList(),
+                validModelIds = emptySet(),
+                defaultModelId = null,
+            )
+        }
+        val validIds = linkedSetOf<String>()
+        var explicitDefaultId: String? = null
+        val rawEntries = mutableListOf<CascadeModelConfig.RawModelVariantEntry>()
+        for (opt in options) {
+            if (!validIds.add(opt.modelProtoName)) continue
+            if (opt.isDefault && explicitDefaultId == null) {
+                explicitDefaultId = opt.modelProtoName
+            }
+            val lower = opt.displayName.lowercase()
+            val isOrchestrator = lower.contains("orchestrator")
+            val supportsThinking = lower.contains("thinking") ||
+                lower.contains("neon") ||
+                lower.contains("carbon") ||
+                lower.contains("argon") ||
+                lower.contains("hydrogen") ||
+                lower.contains("opus")
+            val parsedEffort = CascadeModelConfig.stripEffortSuffix(opt.displayName)?.second
+                ?: when {
+                    lower.contains("xhigh") || lower.contains("extra") -> ThinkingEffortLevel.EXTRA
+                    lower.contains("low") -> ThinkingEffortLevel.LOW
+                    lower.contains("medium") || lower.contains("med") -> ThinkingEffortLevel.MEDIUM
+                    else -> ThinkingEffortLevel.HIGH
+                }
+            val cleanDesc = opt.description.takeIf { it.isNotEmpty() && !CascadeModelConfig.isGenericBadgeLabel(it) }
+            val quotaSuffix = opt.remainingFraction?.let { frac ->
+                val pct = (frac.coerceIn(0.0, 1.0) * 100.0).toInt()
+                "$pct% left"
+            }
+            val baseSubtitle = cleanDesc ?: CascadeModelConfig.descriptiveSubtitle(opt.displayName)
+            val fullSubtitle = quotaSuffix?.let { "$baseSubtitle · $it" } ?: baseSubtitle
+            val cfg = CascadeModelConfig(
+                modelId = opt.modelProtoName,
+                displayName = opt.displayName,
+                subtitle = fullSubtitle,
+                supportsThinking = supportsThinking,
+                isThinkingEnabled = supportsThinking,
+                thinkingEffort = parsedEffort,
+                isDefault = opt.isDefault,
+                isOrchestrator = isOrchestrator,
+                supportedEfforts = emptyList(),
+                isModelAlias = false,
+                isDisabled = false,
+            )
+            rawEntries.add(
+                CascadeModelConfig.RawModelVariantEntry(
+                    config = cfg,
+                    rawDescription = cleanDesc,
+                    quotaSuffix = quotaSuffix,
+                    isRecommended = opt.isDefault,
+                    explicitSupportedEfforts = null,
+                ),
+            )
+        }
+        val grouped = CascadeModelConfig.groupEffortVariants(rawEntries, defaultModelId = explicitDefaultId)
+        val defaultId = explicitDefaultId ?: grouped.firstOrNull { !it.isDisabled }?.modelId
+        return DecodedDirectCloudModels(
+            options = options,
+            groupedModels = grouped,
+            validModelIds = validIds,
+            defaultModelId = defaultId,
         )
     }
 

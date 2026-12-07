@@ -516,6 +516,12 @@ public final class AntigravitySessionStore {
             && !hasAnyOnlineLocalHost
     }
 
+    /// True once at least one Cloud sync pass has completed in this session (so switching to Cloud
+    /// with zero named Cloud projects shows `"No Project"` cleanly instead of flashing `"Loading..."`).
+    public var hasCompletedCloudSync: Bool {
+        lastCloudActiveSyncAt > .distantPast || (isCloudOnline && lastFullSyncAt > .distantPast)
+    }
+
     /// Resolved greeting display name: uses the deterministic `"Alex"` fixture ONLY in offline
     /// ESDD verification mode; live mode uses the real user's name from `GetUserStatus` (or `nil`
     /// for a clean nameless greeting).

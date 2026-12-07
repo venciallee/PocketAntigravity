@@ -718,8 +718,18 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
     public func fetchModelCatalog(
         forceRefresh: Bool
     ) async -> AntigravityData.AntigravityRPCClient.LiveModelCatalogResult? {
+        await fetchModelCatalog(forceRefresh: forceRefresh, preferCloud: false)
+    }
+
+    public func fetchModelCatalog(
+        forceRefresh: Bool,
+        preferCloud: Bool
+    ) async -> AntigravityData.AntigravityRPCClient.LiveModelCatalogResult? {
         do {
-            guard let kmpResult = try await coordinator.refreshModelCatalog(forceRefresh: forceRefresh) else {
+            guard let kmpResult = try await coordinator.refreshModelCatalog(
+                forceRefresh: forceRefresh,
+                preferCloudOverride: KotlinBoolean(bool: preferCloud)
+            ) else {
                 return nil
             }
             return KmpModelConverters.toSwiftModelCatalog(kmpResult)
@@ -1086,6 +1096,7 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
     public func disconnectAndClearCredentials() async {}
     public func fetchUserDisplayName() async -> String? { nil }
     public func fetchModelCatalog(forceRefresh: Bool) async -> AntigravityData.AntigravityRPCClient.LiveModelCatalogResult? { nil }
+    public func fetchModelCatalog(forceRefresh: Bool, preferCloud: Bool) async -> AntigravityData.AntigravityRPCClient.LiveModelCatalogResult? { nil }
     public func resolveGitHubPullRequests(_ pullRequests: [AntigravityData.GitHubPullRequestInfo], forceRefresh: Bool) async -> [AntigravityData.GitHubPullRequestInfo] { [] }
     public func markPullRequestOpenedExternally(_ pullRequest: AntigravityData.GitHubPullRequestInfo) {}
     #endif

@@ -525,6 +525,11 @@ public class AntigravityKmpRpcClient(
     private val cachedCloudProjectsById = linkedMapOf<String, ProjectWorkspace>()
     private var cachedValidUpstreamModels: Set<String>? = null
     private var cachedDefaultUpstreamModel: String? = null
+    private val cachedDesktopModelsById = linkedMapOf<String, CascadeModelConfig>()
+    private var cachedCloudValidUpstreamModels: Set<String> = emptySet()
+    private var cachedCloudDefaultUpstreamModel: String? = null
+    private var cachedCloudGroupedModels: List<CascadeModelConfig> = emptyList()
+    private var cachedCloudModelsFetchedAtMs: Long = 0L
     private val wokenInstanceCascadeKeys = mutableSetOf<String>()
     private val pinnedInstanceByCascadeId = linkedMapOf<String, String>()
     private val capabilityProfilesByHost = linkedMapOf<String, HostCapabilityProfile>()
@@ -802,6 +807,11 @@ public class AntigravityKmpRpcClient(
         stateMutex.withLock {
             directOnePlatformCloudUnsupported = false
             observedDirectCloudAccountUnavailable = false
+            unsupportedDirectOnePlatformMethods.remove("ListAvailableModels")
+            cachedCloudValidUpstreamModels = emptySet()
+            cachedCloudDefaultUpstreamModel = null
+            cachedCloudGroupedModels = emptyList()
+            cachedCloudModelsFetchedAtMs = 0L
         }
     }
     private val unsupportedDirectOnePlatformMethods: MutableSet<String> = linkedSetOf()
@@ -6491,6 +6501,10 @@ public class AntigravityKmpRpcClient(
         var activeVmId: String? = if (envOutcome.isConnected) envOutcome.vmId else null
         val effectivePermission = (permissionPreset ?: AgentPermissionPreset.INHERIT_GLOBAL)
             .resolveForRuntime(isRemote = true)
+        val resolvedCloudModelId = resolveDirectCloudModelId(
+            requestedModelId = modelId,
+            isModelAlias = isModelAlias,
+        )
 
         fun buildRequestBodies(vmId: String?): Pair<ByteArray, ByteArray> {
             // Match Chrome `threePOnly`: omit `workspace_uris` when routing via Cloud `project_id` or `ace_vm_id`
@@ -6505,8 +6519,8 @@ public class AntigravityKmpRpcClient(
             val withConfig = DirectOnePlatformCodec.encodeStartCascadeRequest(
                 initialPrompt = message,
                 attachments = attachments,
-                modelId = modelId,
-                isModelAlias = isModelAlias,
+                modelId = resolvedCloudModelId,
+                isModelAlias = isModelAlias && resolvedCloudModelId != null,
                 permissionPreset = effectivePermission,
                 projectId = resolvedProjectId,
                 aceVmId = vmId,
@@ -9761,14 +9775,19 @@ public class AntigravityKmpRpcClient(
                             lastReason = reason
                         }
                     }
+                    val resolvedCloudModelId = resolveDirectCloudModelId(
+                        requestedModelId = if (isModelAlias) modelId else protoModel,
+                        isModelAlias = isModelAlias,
+                        fetchCatalogIfMissing = false,
+                    )
                     var allNotFound = candidates.isNotEmpty()
                     for (candidate in candidates) {
                         val reqWithConfig = DirectOnePlatformCodec.encodeSendUserCascadeMessageRequest(
                             cascadeId = candidate,
                             messageText = message,
                             attachments = attachments,
-                            modelId = if (isModelAlias) modelId else protoModel,
-                            isModelAlias = isModelAlias,
+                            modelId = resolvedCloudModelId,
+                            isModelAlias = isModelAlias && resolvedCloudModelId != null,
                             deliveryStrategy = deliveryStrategy.protoInt,
                             clientMessageId = resolvedClientMessageId,
                             includeConfigOverrides = true,
@@ -10814,13 +10833,174 @@ public class AntigravityKmpRpcClient(
         return V233RpcPayloadCodec.parseUserProfileResponse(resp)
     }
 
-    // MARK: - Models, Quota & Custom Agents (`GetUserStatus` / `GetCascadeModelConfigData` / `GetCascadeModelConfigs` / `GetAvailableModels`)
+    // MARK: - Models, Quota & Custom Agents (`GetUserStatus` / `GetCascadeModelConfigData` / `GetCascadeModelConfigs` / `GetAvailableModels` / Cloud `ListAvailableModels`)
 
-    public suspend fun fetchModelCatalog(forceRefresh: Boolean = false): LiveModelCatalogResult {
+    private val cloudModelsTtlMs: Long = 300_000L
+
+    /**
+     * Fetches the live Antigravity Cloud model catalog via 1-hop Direct OnePlatform
+     * `google.gca.aicode.v1alpha.JetskiRemoteAgentProxyService/ListAvailableModels`.
+     */
+    @Throws(Throwable::class)
+    public suspend fun fetchDirectCloudModelCatalog(forceRefresh: Boolean = false): LiveModelCatalogResult? {
+        if (channel != RemoteConnectionChannel.CLOUD_RELAY) return null
+        val nowMs = currentTimeMillis()
+        val cachedSnapshot = stateMutex.withLock {
+            if (!forceRefresh &&
+                cachedCloudGroupedModels.isNotEmpty() &&
+                (nowMs - cachedCloudModelsFetchedAtMs) in 0L..cloudModelsTtlMs
+            ) {
+                Triple(cachedCloudGroupedModels, cachedCloudDefaultUpstreamModel, cachedCloudValidUpstreamModels)
+            } else {
+                null
+            }
+        }
+        if (cachedSnapshot != null) {
+            return LiveModelCatalogResult(
+                models = cachedSnapshot.first,
+                quota = null,
+                customAgents = listOf("Default"),
+                defaultModelId = cachedSnapshot.second ?: cachedSnapshot.first.firstOrNull { !it.isDisabled }?.modelId,
+                isFromLiveServer = true,
+            )
+        }
+        val disabled = stateMutex.withLock {
+            directOnePlatformCloudUnsupported ||
+                (!forceRefresh && "ListAvailableModels" in unsupportedDirectOnePlatformMethods)
+        }
+        if (disabled) return null
+        val reqBytes = DirectOnePlatformCodec.encodeListAvailableModelsRequest()
+        val res = try {
+            callDirectOnePlatformUnary(
+                rpcMethod = "ListAvailableModels",
+                requestBody = reqBytes,
+                perCallTimeoutMs = 7_000L,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            return null
+        }
+        return when (res) {
+            is DirectOnePlatformUnaryResult.Ok -> {
+                val decoded = DirectOnePlatformCodec.decodeListAvailableModelsResponse(res.payload)
+                if (decoded.groupedModels.isEmpty() || decoded.validModelIds.isEmpty()) {
+                    null
+                } else {
+                    stateMutex.withLock {
+                        cachedCloudValidUpstreamModels = decoded.validModelIds
+                        cachedCloudDefaultUpstreamModel = decoded.defaultModelId
+                        cachedCloudGroupedModels = decoded.groupedModels
+                        cachedCloudModelsFetchedAtMs = currentTimeMillis()
+                    }
+                    LiveModelCatalogResult(
+                        models = decoded.groupedModels,
+                        quota = null,
+                        customAgents = listOf("Default"),
+                        defaultModelId = decoded.defaultModelId ?: decoded.groupedModels.firstOrNull()?.modelId,
+                        isFromLiveServer = true,
+                    )
+                }
+            }
+            is DirectOnePlatformUnaryResult.NotFound -> {
+                stateMutex.withLock {
+                    unsupportedDirectOnePlatformMethods.add("ListAvailableModels")
+                }
+                null
+            }
+            is DirectOnePlatformUnaryResult.Unavailable -> null
+        }
+    }
+
+    /**
+     * Resolves a client-selected model ID to a model enum accepted by Antigravity Cloud
+     * (`JetskiRemoteAgentProxyService/ListAvailableModels`), preventing immediate
+     * `agent executor error: generic::not_found: model not found` failures when a Desktop-only
+     * or synthetic fallback model ID is active in the composer.
+     */
+    internal suspend fun resolveDirectCloudModelId(
+        requestedModelId: String,
+        isModelAlias: Boolean = false,
+        fetchCatalogIfMissing: Boolean = true,
+    ): String? {
+        if (isModelAlias) return null
+        val trimmed = requestedModelId.trim()
+        val normalized = if (trimmed.isEmpty()) "" else JsonStepAndSummaryDecoder.normalizeProtoModelEnum(trimmed)
+        if (fetchCatalogIfMissing && channel == RemoteConnectionChannel.CLOUD_RELAY) {
+            val needFetch = stateMutex.withLock {
+                cachedCloudValidUpstreamModels.isEmpty() &&
+                    !directOnePlatformCloudUnsupported &&
+                    "ListAvailableModels" !in unsupportedDirectOnePlatformMethods
+            }
+            if (needFetch) {
+                fetchDirectCloudModelCatalog(forceRefresh = false)
+            }
+        }
+        val (cloudValid, cloudDefault, cloudModels, desktopInfo) = stateMutex.withLock {
+            Quad(
+                cachedCloudValidUpstreamModels,
+                cachedCloudDefaultUpstreamModel,
+                cachedCloudGroupedModels,
+                cachedDesktopModelsById[trimmed] ?: cachedDesktopModelsById[normalized],
+            )
+        }
+        if (cloudValid.isEmpty()) {
+            return normalized.ifEmpty { null }
+        }
+        if (normalized.isNotEmpty() && normalized in cloudValid) {
+            return normalized
+        }
+        // Try matching by canonical family + effort (e.g. Desktop Gemini 4 Neon High -> Cloud Gemini 4 Neon High)
+        val targetCanonicalName = desktopInfo?.canonicalDisplayName
+            ?: inferCanonicalNameFromModelId(normalized)
+        val targetEffort = desktopInfo?.effortForVariantModelId(trimmed)
+            ?: desktopInfo?.effortForVariantModelId(normalized)
+            ?: desktopInfo?.thinkingEffort
+        if (!targetCanonicalName.isNullOrBlank()) {
+            val familyMatch = cloudModels.firstOrNull { cloudModel ->
+                cloudModel.canonicalDisplayName.equals(targetCanonicalName, ignoreCase = true) ||
+                    cloudModel.canonicalDisplayName.contains(targetCanonicalName, ignoreCase = true) ||
+                    targetCanonicalName.contains(cloudModel.canonicalDisplayName, ignoreCase = true)
+            }
+            if (familyMatch != null) {
+                val matchedId = targetEffort?.let { familyMatch.resolvedModelId(it) } ?: familyMatch.modelId
+                if (matchedId in cloudValid) {
+                    return matchedId
+                }
+            }
+        }
+        return cloudDefault?.takeIf { it in cloudValid }
+    }
+
+    private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+
+    private fun inferCanonicalNameFromModelId(protoName: String): String? {
+        val upper = protoName.trim().uppercase()
+        return when {
+            upper.contains("GEMINI_4_NEON") -> "Gemini 4 Neon"
+            upper.contains("GEMINI_4_CARBON") -> "Gemini 4 Carbon"
+            upper.contains("GEMINI_4_ARGON") -> "Gemini 4 Argon"
+            upper.contains("GEMINI_4_HYDROGEN") -> "Gemini 4 Hydrogen"
+            upper.contains("GEMINI_2_5_PRO") -> "Gemini 2.5 Pro"
+            upper.contains("GEMINI_2_5_FLASH") -> "Gemini 2.5 Flash"
+            else -> null
+        }
+    }
+
+    public suspend fun fetchModelCatalog(
+        forceRefresh: Boolean = false,
+        preferCloud: Boolean = false,
+    ): LiveModelCatalogResult {
         if (forceRefresh) {
             stateMutex.withLock {
                 cachedValidUpstreamModels = null
                 cachedDefaultUpstreamModel = null
+                cachedCloudModelsFetchedAtMs = 0L
+            }
+        }
+        if (preferCloud && channel == RemoteConnectionChannel.CLOUD_RELAY) {
+            fetchDirectCloudModelCatalog(forceRefresh = forceRefresh)?.let { cloudCatalog ->
+                return cloudCatalog
             }
         }
 
@@ -10944,9 +11124,22 @@ public class AntigravityKmpRpcClient(
                 cachedValidUpstreamModels = validIds
                 cachedDefaultUpstreamModel = defaultModelId
                     ?: parsedModels.firstOrNull { !it.isDisabled }?.modelId
+                cachedDesktopModelsById.clear()
+                for (model in parsedModels) {
+                    cachedDesktopModelsById[model.modelId] = model
+                    for ((_, variantId) in model.effortVariantModelIds) {
+                        cachedDesktopModelsById[variantId] = model
+                    }
+                }
             } else {
                 cachedValidUpstreamModels = emptySet()
                 cachedDefaultUpstreamModel = null
+            }
+        }
+
+        if (!isFromLiveServer && !preferCloud && channel == RemoteConnectionChannel.CLOUD_RELAY) {
+            fetchDirectCloudModelCatalog(forceRefresh = forceRefresh)?.let { cloudCatalog ->
+                return cloudCatalog
             }
         }
 

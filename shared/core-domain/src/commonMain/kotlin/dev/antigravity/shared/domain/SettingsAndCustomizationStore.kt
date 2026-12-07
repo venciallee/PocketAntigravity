@@ -192,11 +192,12 @@ public class SettingsAndCustomizationStore(
     public suspend fun refreshModelCatalog(
         client: AntigravityKmpRpcClient?,
         forceRefresh: Boolean = false,
+        preferCloud: Boolean = false,
     ): LiveModelCatalogResult? {
         if (client == null) return null
         _state.update { it.copy(isRefreshingModels = true, lastCapabilityError = null) }
         return try {
-            val result = client.fetchModelCatalog(forceRefresh = forceRefresh)
+            val result = client.fetchModelCatalog(forceRefresh = forceRefresh, preferCloud = preferCloud)
             applyModelCatalog(result)
             result
         } catch (c: CancellationException) {

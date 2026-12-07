@@ -6881,4 +6881,152 @@ class AdaptiveTrajectorySyncTest {
             )
         }
     }
+
+    @Test
+    fun directOnePlatformListAvailableModelsDecodesGroupedModelsAndResolvesDesktopModelForCloudSend() = runTest {
+        withContext(Dispatchers.Default) {
+            fun encodeVarint(value: ULong): ByteArray = ProtobufStepCodec.encodeVarint(value)
+            fun pbVarintField(field: Int, value: Int): ByteArray =
+                encodeVarint(((field shl 3) or 0).toULong()) + encodeVarint(value.toULong())
+            fun pbStringField(field: Int, value: String): ByteArray {
+                val bytes = value.encodeToByteArray()
+                return encodeVarint(((field shl 3) or 2).toULong()) + encodeVarint(bytes.size.toULong()) + bytes
+            }
+            fun pbBytesField(field: Int, payload: ByteArray): ByteArray =
+                encodeVarint(((field shl 3) or 2).toULong()) + encodeVarint(payload.size.toULong()) + payload
+            fun encodeModelOption(modelEnum: Int, displayName: String, isDefault: Boolean = false): ByteArray =
+                pbVarintField(1, modelEnum) +
+                    pbStringField(2, displayName) +
+                    pbStringField(3, "Cloud hosted model") +
+                    (if (isDefault) pbVarintField(4, 1) else ByteArray(0))
+
+            // Use MODEL_PLACEHOLDER_M250 (1250), M249 (1249), and M260 (1260) to verify > M200 support too!
+            val listModelsPayload = pbBytesField(1, encodeModelOption(1250, "Gemini 4 Neon (High)")) +
+                pbBytesField(1, encodeModelOption(1249, "Gemini 4 Neon (Medium)")) +
+                pbBytesField(1, encodeModelOption(1260, "Gemini 4 Hydrogen (High)", isDefault = true))
+
+            assertEquals("MODEL_PLACEHOLDER_M250", ProtobufStepCodec.modelEnumName(1250))
+            assertEquals(1250, ProtobufStepCodec.modelEnumInt("MODEL_PLACEHOLDER_M250"))
+
+            val decoded = DirectOnePlatformCodec.decodeListAvailableModelsResponse(listModelsPayload)
+            assertEquals(setOf("MODEL_PLACEHOLDER_M250", "MODEL_PLACEHOLDER_M249", "MODEL_PLACEHOLDER_M260"), decoded.validModelIds)
+            assertEquals("MODEL_PLACEHOLDER_M260", decoded.defaultModelId)
+            assertEquals(2, decoded.groupedModels.size)
+            val neonGroup = decoded.groupedModels.first { it.displayName == "Gemini 4 Neon" }
+            assertEquals("MODEL_PLACEHOLDER_M250", neonGroup.resolvedModelId(ThinkingEffortLevel.HIGH))
+            assertEquals("MODEL_PLACEHOLDER_M249", neonGroup.resolvedModelId(ThinkingEffortLevel.MEDIUM))
+
+            var listModelsCalls = 0
+            val observedStartModelEnums = mutableListOf<Int>()
+            fun extractConfigOverrideModelEnum(startPayload: ByteArray): Int? {
+                var i = 0
+                val off = IntArray(1)
+                while (off[0] < startPayload.size) {
+                    val tag = ProtobufStepCodec.readVarint(startPayload, off) ?: break
+                    val field = (tag shr 3).toInt()
+                    val wire = (tag and 0x07UL).toInt()
+                    if (field == 6 && wire == 2) {
+                        val len = ProtobufStepCodec.readVarint(startPayload, off)?.toInt() ?: break
+                        val cfg = startPayload.copyOfRange(off[0], off[0] + len)
+                        off[0] += len
+                        val cOff = IntArray(1)
+                        while (cOff[0] < cfg.size) {
+                            val cTag = ProtobufStepCodec.readVarint(cfg, cOff) ?: break
+                            val cField = (cTag shr 3).toInt()
+                            val cWire = (cTag and 0x07UL).toInt()
+                            if (cField == 1 && cWire == 0) {
+                                return ProtobufStepCodec.readVarint(cfg, cOff)?.toInt()
+                            } else if (cWire == 0) {
+                                ProtobufStepCodec.readVarint(cfg, cOff)
+                            } else if (cWire == 2) {
+                                val subLen = ProtobufStepCodec.readVarint(cfg, cOff)?.toInt() ?: break
+                                cOff[0] += subLen
+                            }
+                        }
+                    } else if (wire == 0) {
+                        ProtobufStepCodec.readVarint(startPayload, off)
+                    } else if (wire == 2) {
+                        val len = ProtobufStepCodec.readVarint(startPayload, off)?.toInt() ?: break
+                        off[0] += len
+                    }
+                    i += 1
+                    if (i > 128) break
+                }
+                return null
+            }
+
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                when {
+                    path.endsWith("/ListAvailableModels") -> {
+                        listModelsCalls += 1
+                        respond(
+                            content = listModelsPayload,
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/x-protobuf"),
+                        )
+                    }
+                    path.endsWith("/EnsureEnvironment") -> {
+                        val ace = pbStringField(1, "vm-cloud-1") + pbVarintField(2, 4)
+                        val env = pbBytesField(3, ace) + pbVarintField(4, 2)
+                        val envResp = pbBytesField(1, env)
+                        respond(
+                            content = envResp,
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/x-protobuf"),
+                        )
+                    }
+                    path.endsWith("/StartCascade") -> {
+                        val bodyBytes = request.body.toByteArray()
+                        extractConfigOverrideModelEnum(bodyBytes)?.let { observedStartModelEnums.add(it) }
+                        val startResp = pbStringField(1, "3p:cloud-session-model-ok")
+                        respond(
+                            content = startResp,
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/x-protobuf"),
+                        )
+                    }
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+
+            val client = AntigravityKmpRpcClient(
+                host = RemoteHostInstance(
+                    instanceId = "offline-mac-1",
+                    hostname = "Mac Mini",
+                    channel = RemoteConnectionChannel.CLOUD_RELAY,
+                    endpointUrl = "https://antigravity.google.com/r/offline-mac-1",
+                    isOnline = false,
+                ),
+                sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                relayApiKey = "AI" + "zaSyVALIDKEY0000000000000000000000000",
+                httpClientOverride = HttpClient(engine),
+            )
+
+            // 1. fetchModelCatalog(preferCloud = true) fetches Cloud's real models via ListAvailableModels
+            val catalog = client.fetchModelCatalog(forceRefresh = false, preferCloud = true)
+            assertTrue(catalog.isFromLiveServer)
+            assertEquals("MODEL_PLACEHOLDER_M260", catalog.defaultModelId)
+            assertEquals(1, listModelsCalls)
+
+            // 2. Sending with synthetic MODEL_GOOGLE_GEMINI_4_NEON resolves to Cloud's Gemini 4 Neon (M250 = 1250)
+            val created1 = client.tryStartAndSendDirectCloudCascade(
+                workspaceUri = "",
+                message = "Cloud Only test 1",
+                modelId = "MODEL_GOOGLE_GEMINI_4_NEON",
+            )
+            assertEquals("3p:cloud-session-model-ok", created1)
+            assertEquals(listOf(1250), observedStartModelEnums)
+
+            // 3. Sending with a stale/unsupported Desktop enum (MODEL_PLACEHOLDER_M41) falls back to Cloud default (M260 = 1260)
+            val created2 = client.tryStartAndSendDirectCloudCascade(
+                workspaceUri = "",
+                message = "Cloud Only test 2",
+                modelId = "MODEL_PLACEHOLDER_M41",
+            )
+            assertEquals("3p:cloud-session-model-ok", created2)
+            assertEquals(listOf(1250, 1260), observedStartModelEnums)
+            assertEquals(1, listModelsCalls, "Cloud model catalog should reuse 5-minute TTL cache")
+        }
+    }
 }
