@@ -390,7 +390,7 @@ private struct AntigravityScrollProxyToBottomOverlayModifier<AnchorID: Hashable>
     }
 
     @MainActor
-    private func scrollToAnchor(animated: Bool, duration: Double, preferBottomAnchor: Bool = false) {
+    private func scrollToAnchor(animated: Bool, duration: Double, preferBottomAnchor: Bool = true) {
         let targetId: AnchorID = preferBottomAnchor ? bottomAnchorId : (tailItemId ?? bottomAnchorId)
         if animated {
             withAnimation(.easeOut(duration: duration)) {
@@ -411,23 +411,24 @@ private struct AntigravityScrollProxyToBottomOverlayModifier<AnchorID: Hashable>
         liveIsVisible = isVisible
         settleTask?.cancel()
         settleTask = Task { @MainActor in
-            // Use a non-animated concrete-tail snap first so jumping across 50+ variable-height
-            // LazyVStack rows materializes the tail immediately without animating into a blank viewport.
-            scrollToAnchor(animated: false, duration: 0.0, preferBottomAnchor: false)
+            // Always target the 1pt bottom anchor rather than a potentially multi-screen tall
+            // `tailItemId` cell, because SwiftUI `ScrollViewProxy.scrollTo(tallCell, anchor: .bottom)`
+            // can bounce back or fail to reach the bottom when the tall cell already intersects
+            // the viewport.
+            scrollToAnchor(animated: false, duration: 0.0, preferBottomAnchor: true)
 
-            // If the ScrollView was still decelerating when tapped or variable-height LazyVStack
-            // rows expanded mid-scroll, run up to 3 bounded non-animated settle passes while
-            // cancelling immediately if the user touches the scroll view.
-            let delaysMs = [60, 140, 220]
+            // If variable-height LazyVStack rows materialize or expand mid-scroll, run bounded
+            // non-animated settle passes while cancelling immediately if the user touches the list.
+            let delaysMs = [40, 120, 240]
             for (attempt, delayMs) in delaysMs.enumerated() {
                 try? await Task.sleep(for: .milliseconds(delayMs))
                 guard !Task.isCancelled else {
                     return
                 }
-                guard liveIsVisible else {
-                    continue
+                if attempt > 0 && !liveIsVisible {
+                    return
                 }
-                scrollToAnchor(animated: false, duration: 0.0, preferBottomAnchor: attempt > 0)
+                scrollToAnchor(animated: false, duration: 0.0, preferBottomAnchor: true)
             }
         }
     }

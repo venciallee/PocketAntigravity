@@ -11,6 +11,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -25,6 +26,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -121,21 +123,37 @@ object AntigravityScrollOcclusionMetrics {
  * materialize/expand mid-scroll.
  */
 suspend fun LazyListState.animateScrollToBottom() {
-    repeat(3) {
+    for (pass in 0 until 6) {
         val total = layoutInfo.totalItemsCount
         if (total <= 0) return
         val lastIndex = total - 1
         val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()
         if (lastVisible == null || lastVisible.index < lastIndex) {
-            animateScrollToItem(index = lastIndex)
+            val itemGap = if (lastVisible == null) Int.MAX_VALUE else lastIndex - lastVisible.index
+            if (pass > 0 || itemGap > 8) {
+                // Instant jump across long variable-height history avoids estimated-height
+                // smooth-scroll drift/bounce and immediately materializes the tail.
+                scrollToItem(index = lastIndex)
+            } else {
+                animateScrollToItem(index = lastIndex)
+            }
+            withFrameNanos { }
         }
         val remainingPx = AntigravityScrollOcclusionMetrics.lazyListDistanceFromBottomPx(layoutInfo)
         if (remainingPx == Int.MAX_VALUE) {
             // Another item materialized or was appended; retry the next bounded pass.
-            return@repeat
+            withFrameNanos { }
+            continue
         }
-        if (remainingPx > 0) {
-            animateScrollBy(remainingPx.toFloat())
+        if (remainingPx > 1) {
+            if (pass == 0) {
+                animateScrollBy(remainingPx.toFloat())
+            } else {
+                scrollBy(remainingPx.toFloat())
+            }
+            withFrameNanos { }
+            val afterPx = AntigravityScrollOcclusionMetrics.lazyListDistanceFromBottomPx(layoutInfo)
+            if (afterPx <= 1) return
         } else {
             return
         }

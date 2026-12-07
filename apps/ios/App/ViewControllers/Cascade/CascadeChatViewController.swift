@@ -35,6 +35,9 @@ public struct CascadeChatViewController: View {
         var settlingSnapCount: Int = 0
         var isSettlingAutoScroll: Bool = false
         var isForceSettlingAutoScroll: Bool = false
+        #if canImport(UIKit)
+        weak var attachedScrollView: UIScrollView?
+        #endif
 
         func cancelAllTasks() {
             olderMessagesLoadTask?.cancel()
@@ -45,6 +48,47 @@ public struct CascadeChatViewController: View {
             isForceSettlingAutoScroll = false
             settlingSnapCount = 0
         }
+
+        #if canImport(UIKit)
+        func haltScrollDeceleration() {
+            guard let scrollView = attachedScrollView else { return }
+            if scrollView.isDecelerating || scrollView.isDragging {
+                scrollView.setContentOffset(scrollView.contentOffset, animated: false)
+            }
+        }
+
+        func remainingDistanceFromBottomPt() -> CGFloat {
+            guard let scrollView = attachedScrollView,
+                  scrollView.bounds.height > 0,
+                  scrollView.contentSize.height > 0 else { return 0 }
+            let insets = scrollView.adjustedContentInset
+            let minOffsetY = -insets.top
+            let maxOffsetY = max(
+                minOffsetY,
+                scrollView.contentSize.height - scrollView.bounds.height + insets.bottom
+            )
+            return max(0, maxOffsetY - scrollView.contentOffset.y)
+        }
+
+        @discardableResult
+        func snapToBottomContentOffsetIfNeeded(threshold: CGFloat = 1.0) -> Bool {
+            guard let scrollView = attachedScrollView,
+                  scrollView.bounds.height > 0,
+                  scrollView.contentSize.height > 0 else { return false }
+            let insets = scrollView.adjustedContentInset
+            let minOffsetY = -insets.top
+            let maxOffsetY = max(
+                minOffsetY,
+                scrollView.contentSize.height - scrollView.bounds.height + insets.bottom
+            )
+            guard maxOffsetY - scrollView.contentOffset.y > threshold else { return false }
+            scrollView.setContentOffset(
+                CGPoint(x: scrollView.contentOffset.x, y: maxOffsetY),
+                animated: false
+            )
+            return true
+        }
+        #endif
     }
 
     @State private var isTurnStopped: Bool = false
@@ -462,6 +506,8 @@ public struct CascadeChatViewController: View {
         if !Task.isCancelled && store.activeCascadeId == cascadeId {
             if !isAwaitingHistoricalPrefix {
                 anchoredCascadeId = cascadeId
+            }
+            if !store.displayItems.isEmpty || !store.isLoadingSteps {
                 hasSettledInitialScroll = true
             }
         }
@@ -520,17 +566,27 @@ public struct CascadeChatViewController: View {
     @MainActor
     private func scrollToBottom(
         scrollProxy: ScrollViewProxy,
-        forceSettle: Bool
+        forceSettle: Bool,
+        preferTrailingAnchor: Bool = false
     ) {
+        #if canImport(UIKit)
+        if forceSettle {
+            scrollBookkeeping.haltScrollDeceleration()
+        }
+        #endif
         if forceSettle {
             scrollBookkeeping.olderMessagesLoadTask?.cancel()
             scrollBookkeeping.olderMessagesLoadTask = nil
             isLoadingOlderMessages = false
             store.isAutoScrollPinnedToBottom = true
         } else if scrollBookkeeping.isForceSettlingAutoScroll {
-            // An explicit user-send / backfill force-settle is already running; never downgrade
-            // or cancel it when `streamingFollowSignature` fires in the same frame.
-            snapToBottomEdge(scrollProxy: scrollProxy, alwaysTargetBottomAnchor: true)
+            // An explicit user-send / backfill / tap-to-bottom force-settle is already running;
+            // never downgrade or cancel it when `streamingFollowSignature` fires in the same frame.
+            snapToBottomEdge(
+                scrollProxy: scrollProxy,
+                alwaysTargetBottomAnchor: true,
+                useTrailingAnchor: preferTrailingAnchor
+            )
             return
         }
 
@@ -539,8 +595,14 @@ public struct CascadeChatViewController: View {
         scrollBookkeeping.isForceSettlingAutoScroll = forceSettle
         scrollBookkeeping.settlingSnapCount = 0
         // Always snap without animation on a mutating LazyVStack so SwiftUI materializes the
-        // concrete tail cell directly instead of animating into an estimated blank viewport.
-        snapToBottomEdge(scrollProxy: scrollProxy, alwaysTargetBottomAnchor: true)
+        // tail cleanly. When jumping via the scroll-to-bottom button (`preferTrailingAnchor`),
+        // target the always-mounted 1pt `chat-bottom-anchor` directly below `LazyVStack` so
+        // multi-screen tall cells never bounce back.
+        snapToBottomEdge(
+            scrollProxy: scrollProxy,
+            alwaysTargetBottomAnchor: true,
+            useTrailingAnchor: preferTrailingAnchor
+        )
 
         scrollBookkeeping.autoScrollSettleTask?.cancel()
         scrollBookkeeping.autoScrollSettleTask = Task { @MainActor in
@@ -549,25 +611,39 @@ public struct CascadeChatViewController: View {
                 scrollBookkeeping.isForceSettlingAutoScroll = false
                 scrollBookkeeping.settlingSnapCount = 0
             }
-            let settleDelaysMs = shouldAnimateLive ? [32, 90, 180] : [20, 60]
+            let settleDelaysMs = shouldAnimateLive ? [32, 90, 180, 300] : [20, 60]
             for (idx, delayMs) in settleDelaysMs.enumerated() {
                 try? await Task.sleep(for: .milliseconds(delayMs))
                 guard !Task.isCancelled,
                       store.activeCascadeId == targetCascadeId,
                       !isUserScrolling else { return }
                 if forceSettle {
+                    #if canImport(UIKit)
+                    scrollBookkeeping.haltScrollDeceleration()
+                    #endif
                     store.isAutoScrollPinnedToBottom = true
                 } else {
                     guard store.isAutoScrollPinnedToBottom else { return }
                 }
+                #if canImport(UIKit)
+                let hasRemainingScrollViewOffset = scrollBookkeeping.remainingDistanceFromBottomPt() > 2.0
+                #else
+                let hasRemainingScrollViewOffset = false
+                #endif
                 let currentlyOccluded = isContentOccludedBelowComposer
                     || scrollBookkeeping.latestScrollLayoutSnapshot.isOccluded
+                    || hasRemainingScrollViewOffset
                 if currentlyOccluded {
                     snapToBottomEdge(
                         scrollProxy: scrollProxy,
                         alwaysTargetBottomAnchor: true,
-                        useTrailingAnchor: idx > 0
+                        useTrailingAnchor: preferTrailingAnchor || idx > 0
                     )
+                    #if canImport(UIKit)
+                    if forceSettle && (preferTrailingAnchor || idx > 0) {
+                        scrollBookkeeping.snapToBottomContentOffsetIfNeeded(threshold: 1.0)
+                    }
+                    #endif
                 } else if idx > 0 || !forceSettle {
                     return
                 }
@@ -644,6 +720,7 @@ public struct CascadeChatViewController: View {
                                             .id("chat-bottom-anchor")
                                     }
                                 } else {
+                                    VStack(alignment: .leading, spacing: 0) {
                                     LazyVStack(alignment: .leading, spacing: 9) {
                                         if hiddenPrefixCount > 0 {
                                             Button {
@@ -847,15 +924,14 @@ public struct CascadeChatViewController: View {
                                             .padding(.top, 4)
                                         }
 
-                                        // Keep the bottom anchor tight against the trailing item (pulling
-                                        // back 8pt of the 9pt stack spacing) so scrolling directly to the
-                                        // concrete tail item satisfies `remainingBelow <= 10pt < 16pt`
-                                        // (non-occluded) without overshooting LazyVStack's estimated height.
-                                        Color.clear
-                                            .frame(maxWidth: .infinity)
-                                            .frame(height: 1)
-                                            .padding(.top, -8)
-                                            .id("chat-bottom-anchor")
+                                    }
+                                    // Keep the 1pt bottom anchor outside `LazyVStack` (inside the
+                                    // enclosing `VStack`) so it is always mounted even when far
+                                    // off-screen and never suffers from tall-cell `scrollTo` bounce.
+                                    Color.clear
+                                        .frame(maxWidth: .infinity)
+                                        .frame(height: 1)
+                                        .id("chat-bottom-anchor")
                                     }
                                 }
                             }
@@ -863,7 +939,12 @@ public struct CascadeChatViewController: View {
                             .padding(.vertical, 8)
                             .background(
                                 ChatScrollViewPullToRefreshBridge(
-                                    isEnabled: pullToRefreshPolicy.isRefreshControlEnabled
+                                    isEnabled: pullToRefreshPolicy.isRefreshControlEnabled,
+                                    onAttachScrollView: { scrollView in
+                                        #if canImport(UIKit)
+                                        scrollBookkeeping.attachedScrollView = scrollView
+                                        #endif
+                                    }
                                 ) {
                                     await performPullToRefresh(hiddenPrefixCount: hiddenPrefixCount)
                                 }
@@ -890,6 +971,9 @@ public struct CascadeChatViewController: View {
                             )
                         } action: { oldSnapshot, newSnapshot in
                             scrollBookkeeping.latestScrollLayoutSnapshot = newSnapshot
+                            if isContentOccludedBelowComposer != newSnapshot.isOccluded {
+                                isContentOccludedBelowComposer = newSnapshot.isOccluded
+                            }
                             guard !isStaticESDDFixtureView,
                                   newSnapshot.containerHeight > 0,
                                   newSnapshot.contentHeight > 0,
@@ -914,7 +998,11 @@ public struct CascadeChatViewController: View {
                             }
 
                             if viewportShrank {
-                                snapToBottomEdge(scrollProxy: scrollProxy, alwaysTargetBottomAnchor: true)
+                                snapToBottomEdge(
+                                    scrollProxy: scrollProxy,
+                                    alwaysTargetBottomAnchor: true,
+                                    useTrailingAnchor: true
+                                )
                                 return
                             }
 
@@ -923,7 +1011,11 @@ public struct CascadeChatViewController: View {
                                 && newSnapshot.isOccluded
                                 && (contentExpanded || !oldSnapshot.isOccluded) {
                                 scrollBookkeeping.settlingSnapCount += 1
-                                snapToBottomEdge(scrollProxy: scrollProxy, alwaysTargetBottomAnchor: true)
+                                snapToBottomEdge(
+                                    scrollProxy: scrollProxy,
+                                    alwaysTargetBottomAnchor: true,
+                                    useTrailingAnchor: true
+                                )
                             }
                         }
                         .onAppear {
@@ -1110,19 +1202,23 @@ public struct CascadeChatViewController: View {
                     isEnabled: !draftState.isAutocompletePopupVisible
                 )
                 .antigravityScrollToBottomOverlay(
-                    isVisible: (isStaticESDDFixtureView || hasSettledInitialScroll)
+                    isVisible: (isStaticESDDFixtureView
+                        || hasSettledInitialScroll
+                        || !store.isAutoScrollPinnedToBottom)
                         && isContentOccludedBelowComposer
                         && (isStaticESDDFixtureView || !allDisplayItems.isEmpty),
-                    scrollProxy: scrollProxy,
-                    bottomAnchorId: "chat-bottom-anchor",
-                    tailItemId: isStaticESDDFixtureView ? nil : renderedItems.last?.id,
-                    isUserScrolling: isUserScrolling,
                     accessibilityLabel: lang.t("Scroll to bottom", "滚动到底部"),
                     isAnimated: shouldAnimateLive
                 ) {
-                    scrollBookkeeping.cancelAllTasks()
-                    isLoadingOlderMessages = false
-                    store.isAutoScrollPinnedToBottom = true
+                    if isStaticESDDFixtureView {
+                        scrollProxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
+                    } else {
+                        scrollToBottom(
+                            scrollProxy: scrollProxy,
+                            forceSettle: true,
+                            preferTrailingAnchor: true
+                        )
+                    }
                 }
 
                 let hasInlineFailedBubble: Bool = {
@@ -3058,6 +3154,7 @@ private struct CascadeAutocompleteOverlay: View {
 /// (never resetting scroll position) and without showing a phantom spinner while loading.
 private struct ChatScrollViewPullToRefreshBridge: UIViewRepresentable {
     let isEnabled: Bool
+    var onAttachScrollView: ((UIScrollView?) -> Void)? = nil
     let action: @MainActor () async -> Void
 
     final class ProbeView: UIView {
@@ -3077,13 +3174,19 @@ private struct ChatScrollViewPullToRefreshBridge: UIViewRepresentable {
     @MainActor
     final class Coordinator: NSObject {
         var isEnabled: Bool
+        var onAttachScrollView: ((UIScrollView?) -> Void)?
         var action: @MainActor () async -> Void
         let refreshControl = UIRefreshControl()
         weak var attachedScrollView: UIScrollView?
         private var refreshTask: Task<Void, Never>?
 
-        init(isEnabled: Bool, action: @escaping @MainActor () async -> Void) {
+        init(
+            isEnabled: Bool,
+            onAttachScrollView: ((UIScrollView?) -> Void)?,
+            action: @escaping @MainActor () async -> Void
+        ) {
             self.isEnabled = isEnabled
+            self.onAttachScrollView = onAttachScrollView
             self.action = action
             super.init()
             refreshControl.addTarget(self, action: #selector(handleValueChanged), for: .valueChanged)
@@ -3092,6 +3195,9 @@ private struct ChatScrollViewPullToRefreshBridge: UIViewRepresentable {
         func sync(from probeView: UIView) {
             if attachedScrollView == nil {
                 attachedScrollView = findEnclosingScrollView(from: probeView)
+                if let scrollView = attachedScrollView {
+                    onAttachScrollView?(scrollView)
+                }
             }
             guard let scrollView = attachedScrollView else { return }
             if isEnabled {
@@ -3115,6 +3221,7 @@ private struct ChatScrollViewPullToRefreshBridge: UIViewRepresentable {
                 attachedScrollView?.refreshControl = nil
             }
             attachedScrollView = nil
+            onAttachScrollView?(nil)
         }
 
         @objc private func handleValueChanged() {
@@ -3148,7 +3255,7 @@ private struct ChatScrollViewPullToRefreshBridge: UIViewRepresentable {
     }
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(isEnabled: isEnabled, action: action)
+        Coordinator(isEnabled: isEnabled, onAttachScrollView: onAttachScrollView, action: action)
     }
 
     func makeUIView(context: Context) -> ProbeView {
@@ -3165,6 +3272,7 @@ private struct ChatScrollViewPullToRefreshBridge: UIViewRepresentable {
 
     func updateUIView(_ uiView: ProbeView, context: Context) {
         context.coordinator.isEnabled = isEnabled
+        context.coordinator.onAttachScrollView = onAttachScrollView
         context.coordinator.action = action
         context.coordinator.sync(from: uiView)
     }
@@ -3177,6 +3285,7 @@ private struct ChatScrollViewPullToRefreshBridge: UIViewRepresentable {
 #else
 private struct ChatScrollViewPullToRefreshBridge: View {
     let isEnabled: Bool
+    var onAttachScrollView: ((AnyObject?) -> Void)? = nil
     let action: @MainActor () async -> Void
 
     var body: some View {
