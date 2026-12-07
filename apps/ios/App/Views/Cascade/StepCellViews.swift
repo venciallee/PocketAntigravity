@@ -1,8 +1,5 @@
 import SwiftUI
 import AntigravityData
-#if canImport(LocalAuthentication)
-import LocalAuthentication
-#endif
 #if canImport(UIKit)
 import UIKit
 #endif
@@ -1187,9 +1184,7 @@ public struct InlineCommandApprovalCardView: View {
         case .denied:
             return lang.t("Command denied", "已拒绝执行")
         case .approvedFaceID:
-            return store.isVerificationMode
-                ? lang.t("Approved with Face ID", "已通过 Face ID 批准")
-                : lang.t("Command approved", "已批准执行")
+            return lang.t("Command approved", "已批准执行")
         case nil:
             return lang.t("Run this command?", "运行此命令？")
         }
@@ -1247,15 +1242,11 @@ public struct InlineCommandApprovalCardView: View {
                 .accessibilityIdentifier("btn-command-deny")
 
                 Button {
-                    if store.isVerificationMode {
-                        authenticateWithFaceIDAndApprove()
-                    } else {
-                        commitDirectApproval()
-                    }
+                    commitDirectApproval()
                 } label: {
                     HStack(spacing: 6) {
-                        Image(systemName: store.isVerificationMode ? "faceid" : "checkmark")
-                            .font(.system(size: store.isVerificationMode ? 15 : 13.5, weight: .bold))
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 13.5, weight: .bold))
                         Text(lang.t("Allow", "允许"))
                             .font(.system(size: 14.5, weight: .semibold))
                     }
@@ -1283,60 +1274,6 @@ public struct InlineCommandApprovalCardView: View {
         if let targetIdx = stepIndex ?? store.pendingWaitingStep?.stepIndex {
             store.resolveWaitingStep(stepIndex: targetIdx, decision: .allowOnce)
         }
-    }
-
-    private func authenticateWithFaceIDAndApprove() {
-        let targetHost = hostName ?? store.activeHost.hostname
-        let promptReason: String = store.isVerificationMode
-            ? lang.t("Approve vegeta load-test command on MacBook Pro", "在 MacBook Pro 上批准 vegeta 压测命令")
-            : lang.t("Approve command on \(targetHost)", "在 \(targetHost) 上批准执行命令")
-        let cancelLabel = lang.t("Cancel", "取消")
-        Task {
-            let outcome = await StepBiometricGate.evaluate(
-                reason: promptReason,
-                cancelTitle: cancelLabel
-            )
-            if outcome == .verified || outcome == .unavailable {
-                commitFaceIDApproval()
-            }
-        }
-    }
-
-    private func commitFaceIDApproval() {
-        resolutionState = .approvedFaceID
-        store.approveWaitingCommandWithFaceID(stepIndex: stepIndex)
-    }
-}
-
-internal enum StepBiometricGate {
-    enum Outcome: Sendable {
-        case verified
-        case unavailable
-        case failedOrCancelled
-    }
-
-    static func evaluate(reason: String, cancelTitle: String? = nil) async -> Outcome {
-        #if canImport(LocalAuthentication)
-        return await withCheckedContinuation { (continuation: CheckedContinuation<Outcome, Never>) in
-            let context = LAContext()
-            if let cancelTitle {
-                context.localizedCancelTitle = cancelTitle
-            }
-            var authError: NSError?
-            guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &authError) else {
-                continuation.resume(returning: .unavailable)
-                return
-            }
-            context.evaluatePolicy(
-                .deviceOwnerAuthenticationWithBiometrics,
-                localizedReason: reason
-            ) { success, _ in
-                continuation.resume(returning: success ? .verified : .failedOrCancelled)
-            }
-        }
-        #else
-        return .unavailable
-        #endif
     }
 }
 
