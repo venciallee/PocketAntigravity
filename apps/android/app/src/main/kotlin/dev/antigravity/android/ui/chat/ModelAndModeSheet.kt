@@ -7,8 +7,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -90,7 +89,6 @@ import androidx.compose.ui.unit.sp
 import dev.antigravity.android.core.ui.components.AntigravityMaterialSheetContainer
 import dev.antigravity.android.core.ui.components.AntigravityMaterialSheetGroupCard
 import dev.antigravity.android.core.ui.motion.AntigravityMotion
-import dev.antigravity.android.core.ui.motion.antigravityTactilePress
 import dev.antigravity.android.core.ui.theme.LocalAntigravityColors
 import dev.antigravity.android.core.ui.theme.LocalAntigravityDesignProfile
 import dev.antigravity.android.core.ui.theme.LocalAppLanguage
@@ -854,7 +852,6 @@ private fun OrchestratorFeatureCard(
 ) {
     val colors = LocalAntigravityColors.current
     val colorScheme = MaterialTheme.colorScheme
-    val designProfile = LocalAntigravityDesignProfile.current
     val interactionSource = remember { MutableInteractionSource() }
     val shape = RoundedCornerShape(18.dp)
 
@@ -878,16 +875,9 @@ private fun OrchestratorFeatureCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .antigravityTactilePress(interactionSource = interactionSource, pressedScale = 0.985f)
             .clip(shape)
             .background(Brush.horizontalGradient(listOf(leadingWash, trailingWash)))
             .border(BorderStroke(1.dp, borderColor), shape)
-            .animateContentSize(
-                animationSpec = spring(
-                    dampingRatio = if (designProfile.usesExpressiveMotion) 0.82f else 0.92f,
-                    stiffness = 420f,
-                ),
-            )
             .clickable(
                 interactionSource = interactionSource,
                 indication = LocalIndication.current,
@@ -895,7 +885,6 @@ private fun OrchestratorFeatureCard(
             )
             .padding(horizontal = 14.dp, vertical = 12.dp)
             .testTag("model-row-orchestrator"),
-        verticalArrangement = Arrangement.spacedBy(if (isSelected && orchestratorModels.size > 1) 12.dp else 0.dp),
     ) {
         Row(
             modifier = Modifier
@@ -950,7 +939,13 @@ private fun OrchestratorFeatureCard(
             )
         }
 
-        if (isSelected && orchestratorModels.size > 1) {
+        AnimatedVisibility(
+            visible = isSelected && orchestratorModels.size > 1,
+            enter = expandVertically(animationSpec = tween(durationMillis = 180)) +
+                fadeIn(animationSpec = tween(durationMillis = 140)),
+            exit = shrinkVertically(animationSpec = tween(durationMillis = 150)) +
+                fadeOut(animationSpec = tween(durationMillis = 110)),
+        ) {
             FlatSegmentedPillStrip(
                 items = orchestratorModels.map { preset ->
                     FlatSegmentItem(
@@ -961,6 +956,7 @@ private fun OrchestratorFeatureCard(
                         onClick = { onSelectModel(preset.modelId) },
                     )
                 },
+                modifier = Modifier.padding(top = 12.dp),
             )
         }
     }
@@ -976,7 +972,6 @@ private fun ModelPickerRow(
 ) {
     val colors = LocalAntigravityColors.current
     val colorScheme = MaterialTheme.colorScheme
-    val designProfile = LocalAntigravityDesignProfile.current
     val lang = LocalAppLanguage.current
     val cleanName = model.canonicalDisplayName
     val supportsEffort = model.supportsEffortAdjustment
@@ -991,6 +986,7 @@ private fun ModelPickerRow(
             colors.isDark -> colorScheme.surfaceContainerHigh
             else -> colorScheme.surfaceContainerLowest
         },
+        animationSpec = tween(durationMillis = 140),
         label = "modelRowSurfaceColor",
     )
     val borderStroke = if (isSelected) {
@@ -1003,23 +999,12 @@ private fun ModelPickerRow(
     }
 
     Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .antigravityTactilePress(
-                interactionSource = interactionSource,
-                pressedScale = if (isSelected) 1.0f else 0.985f,
-            )
-            .animateContentSize(
-                animationSpec = spring(
-                    dampingRatio = if (designProfile.usesExpressiveMotion) 0.82f else 0.92f,
-                    stiffness = 420f,
-                ),
-            ),
+        modifier = Modifier.fillMaxWidth(),
         shape = cardShape,
         color = containerColor,
         border = borderStroke,
         tonalElevation = if (isSelected) 2.dp else 0.dp,
-        shadowElevation = if (isSelected) (if (colors.isDark) 4.dp else 3.dp) else 0.dp,
+        shadowElevation = 0.dp,
     ) {
         Column(
             modifier = Modifier
@@ -1033,7 +1018,6 @@ private fun ModelPickerRow(
                 .defaultMinSize(minHeight = 48.dp)
                 .padding(horizontal = 14.dp, vertical = if (isSelected) 13.dp else 11.dp)
                 .testTag("model-row-${model.modelId}"),
-            verticalArrangement = Arrangement.spacedBy(11.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1110,9 +1094,17 @@ private fun ModelPickerRow(
                 }
             }
 
-            if (isSelected && supportsEffort) {
+            AnimatedVisibility(
+                visible = isSelected && supportsEffort,
+                enter = expandVertically(animationSpec = tween(durationMillis = 180)) +
+                    fadeIn(animationSpec = tween(durationMillis = 140)),
+                exit = shrinkVertically(animationSpec = tween(durationMillis = 150)) +
+                    fadeOut(animationSpec = tween(durationMillis = 110)),
+            ) {
                 Column(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 11.dp),
                     verticalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
                     Row(

@@ -179,7 +179,13 @@ public final class AntigravitySessionStore {
     }
     public var stepsByCascadeId: [String: [CascadeStep]] = [:] {
         didSet {
-            displayItemsCacheByCascadeId.removeAll(keepingCapacity: true)
+            guard !displayItemsCacheByCascadeId.isEmpty else { return }
+            let cachedKeys = Array(displayItemsCacheByCascadeId.keys)
+            for cid in cachedKeys {
+                if stepsByCascadeId[cid] != oldValue[cid] {
+                    displayItemsCacheByCascadeId.removeValue(forKey: cid)
+                }
+            }
         }
     }
     public var pendingSubagentWaitingStepsByCascadeId: [String: [CascadeStep]] = [:]

@@ -26,6 +26,7 @@ public struct AgentsHomeViewController: View {
     private let initialShowGlobalSearch: Bool
     @State private var selectedBranchOption: String = "Repo default"
     @State private var activeHomeSheet: HomeModalSheet?
+    @State private var pendingOpenConversationId: String? = nil
     @State private var hasTriggeredInitialGlobalSearch: Bool = false
     @State private var homeDraftText: String
     @State private var homeCanvasHeight: CGFloat = 480
@@ -540,14 +541,19 @@ public struct AgentsHomeViewController: View {
                 syncSelectedProjectWithLiveStore()
             }
         }
-        .sheet(item: $activeHomeSheet) { modal in
+        .sheet(item: $activeHomeSheet, onDismiss: {
+            if let cid = pendingOpenConversationId {
+                pendingOpenConversationId = nil
+                triggerOpenConversation(cid)
+            }
+        }) { modal in
             switch modal {
             case .globalSearch:
                 GlobalConversationSearchSheet(
                     store: store,
                     onSelectConversation: { cid in
+                        pendingOpenConversationId = cid
                         activeHomeSheet = nil
-                        triggerOpenConversation(cid)
                     },
                     onSelectProject: { slug in
                         activeHomeSheet = nil
@@ -612,8 +618,8 @@ public struct AgentsHomeViewController: View {
                     store: store,
                     waitingConversations: waitingApprovalConversations,
                     onSelectConversation: { cid in
+                        pendingOpenConversationId = cid
                         activeHomeSheet = nil
-                        triggerOpenConversation(cid)
                     },
                     onDismiss: {
                         activeHomeSheet = nil
