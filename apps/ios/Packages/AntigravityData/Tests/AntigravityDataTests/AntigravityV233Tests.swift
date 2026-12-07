@@ -2717,7 +2717,15 @@ final class AntigravityV233Tests: XCTestCase {
         XCTAssertEqual(ResolvedEmbedResource.inferredMimeType(for: "/Users/dev/voice-note.mp3"), "audio/mpeg")
         XCTAssertEqual(ResolvedEmbedResource.inferredMimeType(for: "/Users/dev/unknown.bin"), "text/plain")
         XCTAssertEqual(ResolvedEmbedResource.maxPreviewBytes(for: "/Users/dev/voice-note.mp3"), 16 * 1024 * 1024)
-        XCTAssertEqual(ResolvedEmbedResource.maxPreviewBytes(for: "/Users/dev/main.py"), 4 * 1024 * 1024)
+        XCTAssertEqual(ResolvedEmbedResource.maxPreviewBytes(for: "/Users/dev/main.py"), 2 * 1024 * 1024)
+        // UTF-8 trailing boundary trimming on truncated 2 MB chunks
+        XCTAssertEqual(ResolvedEmbedResource.trimIncompleteTrailingUTF8Count(Data("hello".utf8)), 0)
+        XCTAssertEqual(ResolvedEmbedResource.trimIncompleteTrailingUTF8Count(Data("你好世界".utf8)), 0)
+        let cjkData = Data("你好".utf8) // 6 bytes (3 + 3)
+        XCTAssertEqual(ResolvedEmbedResource.trimIncompleteTrailingUTF8Count(cjkData.prefix(4)), 1)
+        XCTAssertEqual(ResolvedEmbedResource.trimIncompleteTrailingUTF8Count(cjkData.prefix(5)), 2)
+        let emojiData = Data("A🚀".utf8) // 1 + 4 bytes
+        XCTAssertEqual(ResolvedEmbedResource.trimIncompleteTrailingUTF8Count(emojiData.prefix(4)), 3)
         let audio = ResolvedEmbedResource(uri: "file:///Users/dev/voice-note.wav", mimeType: "text/plain", source: .remoteHost)
         XCTAssertTrue(audio.isAudio)
         XCTAssertFalse(audio.isVideo)

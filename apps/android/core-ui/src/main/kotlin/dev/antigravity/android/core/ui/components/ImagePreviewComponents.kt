@@ -98,6 +98,9 @@ import kotlin.math.max
  */
 val LocalEmbedResourceResolver = compositionLocalOf<(suspend (String) -> ResolvedEmbedResource?)?> { null }
 
+/** Loads the next 2 MB byte chunk for a truncated remote text/code resource by byte offset. */
+val LocalEmbedResourceMoreLoader = compositionLocalOf<(suspend (ResolvedEmbedResource) -> ResolvedEmbedResource?)?> { null }
+
 /** Active conversation's workspace URI, so embed headers can show workspace-relative paths. */
 val LocalEmbedWorkspaceUri = compositionLocalOf<String?> { null }
 

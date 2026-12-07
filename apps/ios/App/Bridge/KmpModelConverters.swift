@@ -471,16 +471,23 @@ enum KmpModelConverters {
             default: return .remoteHost
             }
         }()
-        let binaryData: Data? = KmpBridgeHelpers.shared
-            .encodeBytesToBase64(bytes: kmp.binaryData)
-            .flatMap { Data(base64Encoded: $0) }
+        // Avoid expensive Base64 round-trips for large text/code files that already carry decoded `textContent`.
+        let binaryData: Data? = if kmp.textContent != nil, !kmp.isImage, !kmp.isVideo, !kmp.isAudio, !kmp.isPdf, !kmp.isDocument {
+            nil
+        } else {
+            KmpBridgeHelpers.shared
+                .encodeBytesToBase64(bytes: kmp.binaryData)
+                .flatMap { Data(base64Encoded: $0) }
+        }
         return AntigravityData.ResolvedEmbedResource(
             uri: kmp.uri,
             normalizedPath: kmp.normalizedPath,
             mimeType: kmp.mimeType,
             textContent: kmp.textContent,
             binaryData: binaryData,
-            source: source
+            source: source,
+            isTruncated: kmp.isTruncated,
+            nextByteOffset: kmp.nextByteOffset?.int64Value
         )
     }
 

@@ -79,21 +79,42 @@ extension AntigravityRPCClient {
             || lower.hasSuffix("+xml")
     }
 
+    private struct ReadFileChunkResult {
+        let data: Data
+        let isTruncated: Bool
+        let nextByteOffset: Int64?
+    }
+
     private static func buildResolvedEmbedResource(
         uri: String,
         normalizedTarget: String,
         mime: String,
         bytes: Data,
-        source: EmbedResourceSource
+        source: EmbedResourceSource,
+        isTruncated: Bool = false,
+        nextByteOffset: Int64? = nil
     ) -> ResolvedEmbedResource {
-        let text: String? = isTextualEmbedMime(mime) ? ResolvedEmbedResource.decodePreviewText(bytes) : nil
+        let isTextual = isTextualEmbedMime(mime)
+        let trimCount = (isTextual && isTruncated)
+            ? ResolvedEmbedResource.trimIncompleteTrailingUTF8Count(bytes)
+            : 0
+        let cleanBytes: Data = (trimCount > 0 && trimCount < bytes.count)
+            ? bytes.prefix(bytes.count - trimCount)
+            : bytes
+        let adjustedNextOffset: Int64? = (isTruncated && nextByteOffset != nil)
+            ? max(0, nextByteOffset! - Int64(trimCount))
+            : nextByteOffset
+        let effectiveTruncated = isTruncated && (adjustedNextOffset ?? 0) > 0
+        let text: String? = isTextual ? ResolvedEmbedResource.decodePreviewText(cleanBytes) : nil
         return ResolvedEmbedResource(
             uri: uri,
             normalizedPath: normalizedTarget,
             mimeType: mime,
             textContent: text,
-            binaryData: bytes,
-            source: source
+            binaryData: cleanBytes,
+            source: source,
+            isTruncated: effectiveTruncated,
+            nextByteOffset: effectiveTruncated ? adjustedNextOffset : nil
         )
     }
 
@@ -101,10 +122,13 @@ extension AntigravityRPCClient {
         fileUri: String,
         cascadeId: String,
         maxBytes: Int,
-        instanceUuidOverride: String?
-    ) async -> Data? {
+        instanceUuidOverride: String?,
+        startOffset: Int64 = 0
+    ) async -> ReadFileChunkResult? {
         var accumulated = Data()
-        var offset: Int64 = 0
+        let baseOffset = max(0, startOffset)
+        var offset: Int64 = baseOffset
+        var lastTruncated = false
         for _ in 0..<16 {
             if Task.isCancelled { return nil }
             var body: [String: JSONValue] = [
@@ -123,10 +147,10 @@ extension AntigravityRPCClient {
                 instanceUuidOverride: instanceUuidOverride,
                 timeoutInterval: 15.0
             ) else {
-                return accumulated.isEmpty ? nil : accumulated
+                break
             }
             guard let rawContent = res["content"]?.stringValue, !rawContent.isEmpty else {
-                return accumulated.isEmpty ? nil : accumulated
+                break
             }
             let chunk: Data
             if let decoded = Data(base64Encoded: rawContent, options: .ignoreUnknownCharacters), !decoded.isEmpty {
@@ -134,32 +158,41 @@ extension AntigravityRPCClient {
             } else if res["encoding"]?.stringValue?.lowercased() == "utf-8" {
                 chunk = Data(rawContent.utf8)
             } else {
-                return accumulated.isEmpty ? nil : accumulated
+                break
             }
             accumulated.append(chunk)
             let truncated = res["truncated"]?.boolValue ?? false
+            lastTruncated = truncated
+            offset = baseOffset + Int64(accumulated.count)
             if !truncated || accumulated.count >= maxBytes {
                 break
             }
-            offset = Int64(accumulated.count)
         }
-        return accumulated.isEmpty ? nil : accumulated
+        guard !accumulated.isEmpty else { return nil }
+        return ReadFileChunkResult(
+            data: accumulated,
+            isTruncated: lastTruncated,
+            nextByteOffset: lastTruncated ? offset : nil
+        )
     }
 
     private func readDirectCloudFileViaOnePlatform(
         fileUri: String,
         cascadeId: String,
-        maxBytes: Int
-    ) async -> Data? {
+        maxBytes: Int,
+        startOffset: Int64 = 0
+    ) async -> ReadFileChunkResult? {
         guard channel == .cloudRelay, !directOnePlatformCloudUnsupported else { return nil }
         let trimmedCid = cascadeId.trimmingCharacters(in: .whitespacesAndNewlines)
         let candidates = trimmedCid.isEmpty ? [""] : buildDirectCloudConversationCandidates(for: trimmedCid)
         guard !candidates.isEmpty else { return nil }
 
+        let baseOffset = max(0, startOffset)
         for candidate in candidates {
             var accumulated = Data()
-            var offset: Int64 = 0
+            var offset: Int64 = baseOffset
             var foundMatch = false
+            var lastTruncated = false
             for _ in 0..<16 {
                 if Task.isCancelled { return nil }
                 let reqBytes = DirectOnePlatformCodec.encodeReadFileRequest(
@@ -184,22 +217,39 @@ extension AntigravityRPCClient {
                     }
                     let decoded = DirectOnePlatformCodec.decodeReadFileResponse(data)
                     if decoded.content.isEmpty {
-                        return accumulated.isEmpty ? nil : accumulated
+                        return accumulated.isEmpty ? nil : ReadFileChunkResult(
+                            data: accumulated,
+                            isTruncated: lastTruncated,
+                            nextByteOffset: lastTruncated ? offset : nil
+                        )
                     }
                     accumulated.append(decoded.content)
+                    lastTruncated = decoded.truncated
+                    offset = baseOffset + Int64(accumulated.count)
                     if !decoded.truncated || accumulated.count >= maxBytes {
-                        return accumulated
+                        return ReadFileChunkResult(
+                            data: accumulated,
+                            isTruncated: lastTruncated,
+                            nextByteOffset: lastTruncated ? offset : nil
+                        )
                     }
-                    offset = Int64(accumulated.count)
                 case .notFound:
                     break
                 case .unavailable:
-                    return accumulated.isEmpty ? nil : accumulated
+                    return accumulated.isEmpty ? nil : ReadFileChunkResult(
+                        data: accumulated,
+                        isTruncated: lastTruncated,
+                        nextByteOffset: lastTruncated ? offset : nil
+                    )
                 }
                 if !foundMatch { break }
             }
             if !accumulated.isEmpty {
-                return accumulated
+                return ReadFileChunkResult(
+                    data: accumulated,
+                    isTruncated: lastTruncated,
+                    nextByteOffset: lastTruncated ? offset : nil
+                )
             }
         }
         return nil
@@ -212,14 +262,17 @@ extension AntigravityRPCClient {
     public func fetchRemoteArtifactResource(
         uri: String,
         cascadeId: String,
-        instanceUuidOverride: String? = nil
+        instanceUuidOverride: String? = nil,
+        startOffset: Int64 = 0,
+        maxBytesOverride: Int? = nil
     ) async -> ResolvedEmbedResource? {
         let normalizedTarget = ResolvedEmbedResource.normalizePath(uri)
         let targetBaseName = (normalizedTarget as NSString).lastPathComponent.lowercased()
         guard !normalizedTarget.isEmpty else { return nil }
         let fileUri = ResolvedEmbedResource.toFileURIIfLocalPath(uri)
         let mime = ResolvedEmbedResource.inferredMimeType(for: uri)
-        let maxBytes = ResolvedEmbedResource.maxPreviewBytes(for: uri)
+        let maxBytes = max(1, maxBytesOverride ?? ResolvedEmbedResource.maxPreviewBytes(for: uri))
+        let safeOffset = max(0, startOffset)
         let isKnownCloud = channel == .cloudRelay
             && !cascadeId.isEmpty
             && isKnownCloudCascade(cascadeId, isCloudHint: false)
@@ -228,35 +281,65 @@ extension AntigravityRPCClient {
         var triedDirectCloud = false
         if isKnownCloud {
             triedDirectCloud = true
-            if let bytes = await readDirectCloudFileViaOnePlatform(
+            if let chunk = await readDirectCloudFileViaOnePlatform(
                 fileUri: fileUri,
                 cascadeId: cascadeId,
-                maxBytes: maxBytes
+                maxBytes: maxBytes,
+                startOffset: safeOffset
             ) {
                 return Self.buildResolvedEmbedResource(
                     uri: uri,
                     normalizedTarget: normalizedTarget,
                     mime: mime,
-                    bytes: bytes,
-                    source: .remoteHost
+                    bytes: chunk.data,
+                    source: .remoteHost,
+                    isTruncated: chunk.isTruncated,
+                    nextByteOffset: chunk.nextByteOffset
                 )
             }
         }
 
         // 2. Upstream `LanguageServerService/ReadFile` (works over Direct LAN & Official Cloud Relay!)
-        if let bytes = await readDesktopFileViaReadFileRPC(
+        if let chunk = await readDesktopFileViaReadFileRPC(
             fileUri: fileUri,
             cascadeId: cascadeId,
             maxBytes: maxBytes,
-            instanceUuidOverride: instanceUuidOverride
+            instanceUuidOverride: instanceUuidOverride,
+            startOffset: safeOffset
         ) {
             return Self.buildResolvedEmbedResource(
                 uri: uri,
                 normalizedTarget: normalizedTarget,
                 mime: mime,
-                bytes: bytes,
-                source: .remoteHost
+                bytes: chunk.data,
+                source: .remoteHost,
+                isTruncated: chunk.isTruncated,
+                nextByteOffset: chunk.nextByteOffset
             )
+        }
+
+        // Offset-based continuation only works with `ReadFile`; never fall back to offset-unaware endpoints
+        // that would duplicate the start of the file.
+        if safeOffset > 0 {
+            if channel == .cloudRelay && !triedDirectCloud && !cascadeId.isEmpty {
+                if let chunk = await readDirectCloudFileViaOnePlatform(
+                    fileUri: fileUri,
+                    cascadeId: cascadeId,
+                    maxBytes: maxBytes,
+                    startOffset: safeOffset
+                ) {
+                    return Self.buildResolvedEmbedResource(
+                        uri: uri,
+                        normalizedTarget: normalizedTarget,
+                        mime: mime,
+                        bytes: chunk.data,
+                        source: .remoteHost,
+                        isTruncated: chunk.isTruncated,
+                        nextByteOffset: chunk.nextByteOffset
+                    )
+                }
+            }
+            return nil
         }
 
         // 3. Companion Bridge / Direct LAN `ReadArtifactFile` fallback (older bridge versions)
@@ -319,17 +402,20 @@ extension AntigravityRPCClient {
 
         // 5. Fallback Direct Cloud `ReadFile` if conversation may be hosted in Cloud Relay
         if channel == .cloudRelay && !triedDirectCloud && !cascadeId.isEmpty {
-            if let bytes = await readDirectCloudFileViaOnePlatform(
+            if let chunk = await readDirectCloudFileViaOnePlatform(
                 fileUri: fileUri,
                 cascadeId: cascadeId,
-                maxBytes: maxBytes
+                maxBytes: maxBytes,
+                startOffset: safeOffset
             ) {
                 return Self.buildResolvedEmbedResource(
                     uri: uri,
                     normalizedTarget: normalizedTarget,
                     mime: mime,
-                    bytes: bytes,
-                    source: .remoteHost
+                    bytes: chunk.data,
+                    source: .remoteHost,
+                    isTruncated: chunk.isTruncated,
+                    nextByteOffset: chunk.nextByteOffset
                 )
             }
         }

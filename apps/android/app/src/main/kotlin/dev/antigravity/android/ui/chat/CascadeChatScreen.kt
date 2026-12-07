@@ -191,6 +191,7 @@ import dev.antigravity.android.core.ui.components.DiffCounterBadge
 import androidx.compose.runtime.CompositionLocalProvider
 import dev.antigravity.android.core.ui.components.FullScreenImagePreviewDialog
 import dev.antigravity.android.core.ui.components.ImagePreviewItem
+import dev.antigravity.android.core.ui.components.LocalEmbedResourceMoreLoader
 import dev.antigravity.android.core.ui.components.LocalEmbedResourceResolver
 import dev.antigravity.android.core.ui.components.LocalEmbedWorkspaceUri
 import dev.antigravity.android.core.ui.components.MarkdownContentView
@@ -2973,6 +2974,12 @@ fun CascadeChatScreen(
                     }
                     fn
                 }
+                val embedResourceMoreLoader = remember(coordinator, activeCascadeId) {
+                    val fn: suspend (dev.antigravity.shared.model.ResolvedEmbedResource) -> dev.antigravity.shared.model.ResolvedEmbedResource? = { current ->
+                        coordinator.loadMoreEmbedResource(current = current, cascadeId = activeCascadeId)
+                    }
+                    fn
+                }
 
                 val lastUserStepIndex = remember(chatState.activeSteps) {
                     chatState.activeSteps.lastOrNull { it.type == CortexStepType.USER_INPUT }?.stepIndex
@@ -2987,6 +2994,7 @@ fun CascadeChatScreen(
 
                 CompositionLocalProvider(
                     LocalEmbedResourceResolver provides embedResourceResolver,
+                    LocalEmbedResourceMoreLoader provides embedResourceMoreLoader,
                     LocalEmbedWorkspaceUri provides activeSummary?.workspaceUri,
                 ) {
                 LazyColumn(
