@@ -455,15 +455,8 @@ fun CascadeChatScreen(
     val orchState by coordinator.orchestrationStore.state.collectAsState()
     val scope = rememberCoroutineScope()
     val effectiveSendScope = sendScope ?: scope
-    val chatKeyboardController = LocalSoftwareKeyboardController.current
-    val chatFocusManager = LocalFocusManager.current
-
-    DisposableEffect(chatKeyboardController, chatFocusManager) {
-        onDispose {
-            chatKeyboardController?.hide()
-            chatFocusManager.clearFocus()
-        }
-    }
+    // Keyboard dismissal on route exit is centralized in AntigravityAppRoot.navigateBack()/navigateTo()
+    // to avoid redundant Binder IME hide/clearFocus IPCs during back transitions.
 
     val activePendingDraft = if (chatState.activeCascadeId.isBlank()) chatState.pendingDraftConversation else null
     val activeCascadeId = if (activePendingDraft != null) "" else chatState.activeCascadeId.ifBlank { "cas-rate-limiter" }
@@ -1059,11 +1052,7 @@ fun CascadeChatScreen(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                 AntigravityBackButton(
-                    onClick = {
-                        chatKeyboardController?.hide()
-                        chatFocusManager.clearFocus()
-                        onBack()
-                    },
+                    onClick = onBack,
                     modifier = Modifier.testTag("btn-chat-back"),
                 )
 
@@ -2802,8 +2791,8 @@ fun CascadeChatScreen(
                         val isInitialAnchor = anchoredCascadeId != activeCascadeId
                         if (isInitialAnchor || didBackfillHistoryPrepend || (isAutoScrollPinnedToBottom && !isLoadingOlderMessages)) {
                             snapListToBottom(
-                                maxPasses = if (isInitialAnchor || didBackfillHistoryPrepend) 6 else 3,
-                                requiredSettledFrames = if (isInitialAnchor || didBackfillHistoryPrepend) 2 else 1,
+                                maxPasses = if (didBackfillHistoryPrepend) 4 else 3,
+                                requiredSettledFrames = 1,
                             )
                             if (!isAwaitingHistoricalPrefix) {
                                 anchoredCascadeId = activeCascadeId
