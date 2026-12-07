@@ -103,6 +103,7 @@ public enum HostCapability: String, Codable, Sendable, CaseIterable, Hashable {
     case workspaceFileSearch
     case remoteDirectoryBrowser
     case forkConversation
+    case slashCommands
 
     public var displayTitle: String {
         switch self {
@@ -127,6 +128,7 @@ public enum HostCapability: String, Codable, Sendable, CaseIterable, Hashable {
         case .workspaceFileSearch: return "Workspace File Search (@ Mentions)"
         case .remoteDirectoryBrowser: return "Remote Folder Browser"
         case .forkConversation: return "Fork Conversation"
+        case .slashCommands: return "Live Slash Commands"
         }
     }
 
@@ -139,7 +141,8 @@ public enum HostCapability: String, Codable, Sendable, CaseIterable, Hashable {
         case .turnDiff, .gitVcs, .conversationOverview, .sideQuestion,
              .permissionPreset, .customizationsCatalog,
              .fullTextSearch, .backgroundTaskControl, .thinkingEffortExtra,
-             .orchestratorModels, .usageQuota, .workspaceFileSearch, .remoteDirectoryBrowser:
+             .orchestratorModels, .usageQuota, .workspaceFileSearch, .remoteDirectoryBrowser,
+             .slashCommands:
             return AntigravitySemVer(major: 2, minor: 33, patch: 0)
         case .revertToStep:
             return AntigravitySemVer(major: 2, minor: 15, patch: 0)
@@ -189,6 +192,7 @@ public enum HostCapability: String, Codable, Sendable, CaseIterable, Hashable {
         case .workspaceFileSearch: return ["SearchWorkspaceFiles"]
         case .remoteDirectoryBrowser: return ["GetLocalUserInfo", "ReadDir", "StatUri", "CreateDirectory"]
         case .forkConversation: return ["ForkConversation"]
+        case .slashCommands: return ["GetSlashCommands", "GetAllWorkflows", "ListMcpPrompts"]
         case .usageQuota: return ["RetrieveUserQuotaSummary"]
         case .thinkingEffortExtra, .orchestratorModels, .streamChunking:
             return []
@@ -236,6 +240,8 @@ public enum HostCapability: String, Codable, Sendable, CaseIterable, Hashable {
             return .remoteDirectoryBrowser
         case "ForkConversation":
             return .forkConversation
+        case "GetSlashCommands", "GetAllWorkflows", "ListMcpPrompts":
+            return .slashCommands
         case "RetrieveUserQuotaSummary":
             return .usageQuota
         default:

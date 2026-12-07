@@ -34,7 +34,11 @@ import dev.antigravity.shared.model.ProjectRuntimeTarget
 import dev.antigravity.shared.model.ProjectWorkspace
 import dev.antigravity.shared.model.ResolvedEmbedResource
 import dev.antigravity.shared.model.RuleSummary
+import dev.antigravity.shared.model.SemanticIcon
 import dev.antigravity.shared.model.SkillSummary
+import dev.antigravity.shared.model.SlashCommandCategory
+import dev.antigravity.shared.model.SlashCommandExecutionKind
+import dev.antigravity.shared.model.SlashCommandItem
 import dev.antigravity.shared.model.SubagentPayload
 import dev.antigravity.shared.model.ThinkingEffortLevel
 import dev.antigravity.shared.model.UserGreetingFormatter
@@ -2196,6 +2200,173 @@ internal object V233RpcPayloadCodec {
             for (el in filesArr) appendEntry(el, forceRecent = false)
         }
         return out
+    }
+
+    // MARK: - Live Slash Commands (`GetSlashCommands`, `GetAllWorkflows`, `ListMcpPrompts`)
+
+    private val knownCommandsByLowercase: Map<String, SlashCommandItem> by lazy {
+        SlashCommandItem.allCommands.associateBy { it.command.lowercase() }
+    }
+
+    public fun parseGetSlashCommandsResponse(res: JsonObject): List<SlashCommandItem> {
+        val rawCommands = res.arr("commands") ?: return emptyList()
+        val out = mutableListOf<SlashCommandItem>()
+        val seen = mutableSetOf<String>()
+        for (entry in rawCommands) {
+            val obj = entry as? JsonObject ?: continue
+            val info = obj.obj("info") ?: obj
+            val rawName = nonEmpty(info.str("name")) ?: nonEmpty(obj.str("name")) ?: continue
+            val cleanName = rawName.removePrefix("/").trim()
+            if (cleanName.isEmpty()) continue
+            val cmd = "/$cleanName"
+            if (!seen.add(cmd.lowercase())) continue
+
+            val known = knownCommandsByLowercase[cmd.lowercase()]
+            val typeStr = info.str("type")?.uppercase().orEmpty()
+            val typeInt = info.int("type")
+            val isSkill = typeStr.contains("SKILL") || typeInt == 2
+            val defPath = nonEmpty(info.str("definitionPath")) ?: nonEmpty(info.str("definition_path")).orEmpty()
+            val isBuiltInPath = defPath.contains("/builtin/", ignoreCase = true)
+            val pluginName = nonEmpty(info.obj("plugin")?.str("name"))
+                ?: nonEmpty(info.obj("plugin")?.str("displayName"))
+                ?: nonEmpty(info.obj("plugin")?.str("display_name"))
+            val displayTitle = nonEmpty(info.str("displayName"))
+                ?: nonEmpty(info.str("display_name"))
+                ?: nonEmpty(obj.str("title"))
+                ?: known?.title
+                ?: cleanName
+            val summary = nonEmpty(obj.str("description"))
+                ?: known?.summary
+                ?: (if (isSkill) "Skill" else "Slash command")
+            val scopeLabel = when {
+                pluginName != null -> pluginName
+                isBuiltInPath -> "Built-in"
+                isSkill -> known?.scopeLabel ?: "Skill"
+                else -> known?.scopeLabel
+            }
+            val icon = known?.icon ?: if (isSkill) SemanticIcon.COMMAND_CUSTOM_SKILL else SemanticIcon.COMMAND_WORKFLOW
+            val category = when {
+                isSkill -> SlashCommandCategory.CUSTOM_SKILL
+                known != null -> known.category
+                else -> SlashCommandCategory.APP_AND_CLI
+            }
+            out.add(
+                SlashCommandItem(
+                    command = cmd,
+                    title = displayTitle,
+                    summary = summary,
+                    icon = icon,
+                    category = category,
+                    availableInRemoteAgent = known?.availableInRemoteAgent ?: true,
+                    requiresPaidPlan = known?.requiresPaidPlan ?: false,
+                    aliases = known?.aliases ?: emptyList(),
+                    executionKind = known?.executionKind ?: SlashCommandExecutionKind.PROMPT_PREFIX,
+                    availableInNewConversation = known?.availableInNewConversation ?: true,
+                    scopeLabel = scopeLabel,
+                    isBuiltInSkill = isSkill && (isBuiltInPath || known?.isBuiltInSkill == true),
+                ),
+            )
+        }
+        return out
+    }
+
+    public fun parseGetAllWorkflowsResponse(res: JsonObject): List<SlashCommandItem> {
+        val rawWorkflows = res.arr("workflows") ?: return emptyList()
+        val out = mutableListOf<SlashCommandItem>()
+        val seen = mutableSetOf<String>()
+        for (entry in rawWorkflows) {
+            val obj = entry as? JsonObject ?: continue
+            val disabled = obj.bool("disableSlashCommand") ?: obj.bool("disable_slash_command") ?: false
+            if (disabled) continue
+            val rawName = nonEmpty(obj.str("name")) ?: continue
+            val cleanName = rawName.removePrefix("/").trim()
+            if (cleanName.isEmpty()) continue
+            val cmd = "/$cleanName"
+            if (!seen.add(cmd.lowercase())) continue
+
+            val known = knownCommandsByLowercase[cmd.lowercase()]
+            val isBuiltin = obj.bool("isBuiltin") ?: obj.bool("is_builtin") ?: false
+            val pluginName = nonEmpty(obj.str("pluginName")) ?: nonEmpty(obj.str("plugin_name"))
+            val displayTitle = nonEmpty(obj.str("displayName"))
+                ?: nonEmpty(obj.str("display_name"))
+                ?: known?.title
+                ?: cleanName
+            val summary = nonEmpty(obj.str("description"))
+                ?: known?.summary
+                ?: "Workflow"
+            val scopeLabel = pluginName ?: if (isBuiltin) "Built-in" else "Workflow"
+            out.add(
+                SlashCommandItem(
+                    command = cmd,
+                    title = displayTitle,
+                    summary = summary,
+                    icon = known?.icon ?: SemanticIcon.COMMAND_WORKFLOW,
+                    category = known?.category ?: SlashCommandCategory.APP_AND_CLI,
+                    availableInRemoteAgent = known?.availableInRemoteAgent ?: true,
+                    requiresPaidPlan = known?.requiresPaidPlan ?: false,
+                    aliases = known?.aliases ?: emptyList(),
+                    executionKind = SlashCommandExecutionKind.PROMPT_PREFIX,
+                    availableInNewConversation = known?.availableInNewConversation ?: true,
+                    scopeLabel = scopeLabel,
+                    isBuiltInSkill = false,
+                ),
+            )
+        }
+        return out
+    }
+
+    public fun parseListMcpPromptsResponse(res: JsonObject): List<SlashCommandItem> {
+        val rawPrompts = res.arr("prompts") ?: return emptyList()
+        val out = mutableListOf<SlashCommandItem>()
+        val seen = mutableSetOf<String>()
+        for (entry in rawPrompts) {
+            val obj = entry as? JsonObject ?: continue
+            val rawName = nonEmpty(obj.str("name")) ?: continue
+            val cleanName = rawName.removePrefix("/").trim()
+            if (cleanName.isEmpty()) continue
+            val serverName = nonEmpty(obj.str("serverName")) ?: nonEmpty(obj.str("server_name")).orEmpty()
+            val primaryCmd = "/$cleanName"
+            val cmd = if (seen.add(primaryCmd.lowercase())) {
+                primaryCmd
+            } else if (serverName.isNotEmpty() && seen.add("/$serverName:$cleanName".lowercase())) {
+                "/$serverName:$cleanName"
+            } else {
+                continue
+            }
+            val displayTitle = nonEmpty(obj.str("title")) ?: cleanName
+            val summary = nonEmpty(obj.str("description"))
+                ?: if (serverName.isNotEmpty()) "MCP prompt from $serverName" else "MCP prompt"
+            out.add(
+                SlashCommandItem(
+                    command = cmd,
+                    title = displayTitle,
+                    summary = summary,
+                    icon = SemanticIcon.COMMAND_PLUGIN,
+                    category = SlashCommandCategory.APP_AND_CLI,
+                    availableInRemoteAgent = true,
+                    executionKind = SlashCommandExecutionKind.PROMPT_PREFIX,
+                    availableInNewConversation = true,
+                    scopeLabel = serverName.ifEmpty { "MCP" },
+                    isBuiltInSkill = false,
+                ),
+            )
+        }
+        return out
+    }
+
+    public fun mergeLiveSlashCommands(
+        slashCommands: List<SlashCommandItem>,
+        workflows: List<SlashCommandItem>,
+        mcpPrompts: List<SlashCommandItem>,
+    ): List<SlashCommandItem> {
+        val merged = mutableListOf<SlashCommandItem>()
+        val seen = mutableSetOf<String>()
+        for (item in slashCommands + workflows + mcpPrompts) {
+            if (seen.add(item.command.lowercase())) {
+                merged.add(item)
+            }
+        }
+        return merged
     }
 
     // MARK: - Internal JSON & Path Helpers

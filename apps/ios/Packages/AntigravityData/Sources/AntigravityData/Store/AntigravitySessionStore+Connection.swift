@@ -2619,6 +2619,9 @@ extension AntigravitySessionStore {
                 if self?.userDisplayName == nil {
                     await self?.refreshUserProfile()
                 }
+                if self?.liveSlashCommands == nil {
+                    await self?.refreshSlashCommands()
+                }
             }
         }
     }

@@ -3271,6 +3271,80 @@ final class AntigravityV233Tests: XCTestCase {
         XCTAssertEqual(store.pendingOutboxCount, 0)
         XCTAssertTrue(store.retryingOutboxByCascadeId.isEmpty)
     }
+
+    func testParseAndMergeLiveSlashCommandsExcludesDisabledWorkflowsAndUnverifiedHardcodedEntries() {
+        let slashResp: [String: JSONValue] = [
+            "commands": .array([
+                .object([
+                    "info": .object([
+                        "name": .string("plan"),
+                        "type": .string("SLASH_COMMAND_TYPE_SYSTEM"),
+                        "displayName": .string("Implementation Plan")
+                    ]),
+                    "description": .string("Server plan description")
+                ]),
+                .object([
+                    "info": .object([
+                        "name": .string("custom-lint"),
+                        "type": .string("SLASH_COMMAND_TYPE_SKILL"),
+                        "definitionPath": .string("/workspace/.agents/skills/custom-lint/SKILL.md")
+                    ]),
+                    "description": .string("Run custom linter")
+                ])
+            ])
+        ]
+        let workflowsResp: [String: JSONValue] = [
+            "workflows": .array([
+                .object([
+                    "name": .string("deploy-check"),
+                    "description": .string("Verify release checklist"),
+                    "disableSlashCommand": .bool(false)
+                ]),
+                .object([
+                    "name": .string("hidden-workflow"),
+                    "description": .string("Should not appear"),
+                    "disableSlashCommand": .bool(true)
+                ])
+            ])
+        ]
+        let mcpResp: [String: JSONValue] = [
+            "prompts": .array([
+                .object([
+                    "serverName": .string("github"),
+                    "name": .string("pr-summary"),
+                    "title": .string("PR Summary"),
+                    "description": .string("Summarize open PR")
+                ])
+            ])
+        ]
+
+        let liveMerged = AntigravityRPCClient.mergeLiveSlashCommands(
+            slashCommands: AntigravityRPCClient.parseGetSlashCommandsResponse(slashResp),
+            workflows: AntigravityRPCClient.parseGetAllWorkflowsResponse(workflowsResp),
+            mcpPrompts: AntigravityRPCClient.parseListMcpPromptsResponse(mcpResp)
+        )
+        XCTAssertEqual(liveMerged.map(\.command), ["/plan", "/custom-lint", "/deploy-check", "/pr-summary"])
+
+        let filtered = SlashCommandItem.filterForDraft(
+            "/",
+            isRemoteAgent: false,
+            customSkills: [],
+            isNewConversation: false,
+            liveCommands: liveMerged
+        )
+        let commands = filtered.map(\.command)
+        XCTAssertTrue(commands.contains("/plan"))
+        XCTAssertTrue(commands.contains("/custom-lint"))
+        XCTAssertTrue(commands.contains("/deploy-check"))
+        XCTAssertTrue(commands.contains("/pr-summary"))
+        XCTAssertTrue(commands.contains("/new"))
+        XCTAssertTrue(commands.contains("/model"))
+        XCTAssertTrue(commands.contains("/permissions"))
+        // Unverified hardcoded commands must NOT be injected when live Desktop commands are hydrated.
+        XCTAssertFalse(commands.contains("/boost"))
+        XCTAssertFalse(commands.contains("/swarm"))
+        XCTAssertFalse(commands.contains("/teamwork"))
+    }
 }
 
 private final class PluginSyncMockURLProtocol: URLProtocol {

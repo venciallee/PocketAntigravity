@@ -228,6 +228,11 @@ public enum class HostCapability(
         displayTitle = "Fork Conversation",
         minimumRecommendedVersion = AntigravitySemVer(2, 38, 0),
         rpcMethods = listOf("ForkConversation"),
+    ),
+    SLASH_COMMANDS(
+        displayTitle = "Live Slash Commands",
+        minimumRecommendedVersion = AntigravitySemVer(2, 33, 0),
+        rpcMethods = listOf("GetSlashCommands", "GetAllWorkflows", "ListMcpPrompts"),
     );
 
     public companion object {

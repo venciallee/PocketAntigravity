@@ -12,6 +12,7 @@ import dev.antigravity.shared.model.LiveModelCatalogResult
 import dev.antigravity.shared.model.ModelUsageQuota
 import dev.antigravity.shared.model.PermissionPresetWriteResult
 import dev.antigravity.shared.model.PermissionRuleEntry
+import dev.antigravity.shared.model.SlashCommandItem
 import dev.antigravity.shared.model.SyncedPermissionSettingsSnapshot
 import dev.antigravity.shared.model.ThinkingEffortLevel
 import dev.antigravity.shared.platform.InMemoryPreferencesStore
@@ -72,6 +73,7 @@ public data class SettingsState(
     public val customizationsScopeKey: String? = null,
     public val isRefreshingCustomizations: Boolean = false,
     public val hasLiveCustomizationsCatalog: Boolean = false,
+    public val liveSlashCommands: List<SlashCommandItem>? = null,
     public val appearance: AppAppearancePreferences = AppAppearancePreferences(),
     public val isRefreshingModels: Boolean = false,
     public val hasLiveModelCatalog: Boolean = false,
@@ -752,6 +754,10 @@ public class SettingsAndCustomizationStore(
         }
     }
 
+    public fun setLiveSlashCommands(commands: List<SlashCommandItem>?) {
+        _state.update { prev -> prev.copy(liveSlashCommands = commands) }
+    }
+
     public fun resetCustomizations() {
         _state.update { prev ->
             prev.copy(
@@ -762,6 +768,7 @@ public class SettingsAndCustomizationStore(
                 customizationsScopeKey = null,
                 isRefreshingCustomizations = false,
                 hasLiveCustomizationsCatalog = false,
+                liveSlashCommands = null,
             )
         }
     }

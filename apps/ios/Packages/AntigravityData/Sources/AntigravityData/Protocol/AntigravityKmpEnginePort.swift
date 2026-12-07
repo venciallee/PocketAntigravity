@@ -502,6 +502,13 @@ public protocol AntigravityKmpEnginePort: Sendable {
         instanceUuidOverride: String?
     ) async throws -> CustomizationsCatalog
 
+    /// Fetches live Desktop slash commands via KMP (`GetSlashCommands` + `GetAllWorkflows` + `ListMcpPrompts`).
+    func fetchSlashCommands(
+        workspaceUris: [String],
+        cascadeId: String?,
+        instanceUuidOverride: String?
+    ) async throws -> [SlashCommandItem]?
+
     /// Toggles an installed plugin's enabled state on hosts supporting `TogglePlugin`.
     func togglePlugin(
         pluginId: String,
@@ -594,6 +601,13 @@ public extension AntigravityKmpEnginePort {
         instanceUuidOverride: String?
     ) async throws -> CustomizationsCatalog {
         CustomizationsCatalog.empty
+    }
+    func fetchSlashCommands(
+        workspaceUris: [String],
+        cascadeId: String?,
+        instanceUuidOverride: String?
+    ) async throws -> [SlashCommandItem]? {
+        nil
     }
     func togglePlugin(
         pluginId: String,

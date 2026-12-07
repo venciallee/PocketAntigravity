@@ -2045,4 +2045,278 @@ extension AntigravityRPCClient {
         return out
     }
 
+    // MARK: - Live Slash Commands (`GetSlashCommands`, `GetAllWorkflows`, `ListMcpPrompts`)
+
+    private static let knownSlashCommandsByLowercase: [String: SlashCommandItem] = {
+        Dictionary(uniqueKeysWithValues: SlashCommandItem.allCommands.map { ($0.command.lowercased(), $0) })
+    }()
+
+    /// Fetches live Desktop slash commands by merging upstream `GetSlashCommands`,
+    /// `GetAllWorkflows`, and `ListMcpPrompts` (matching Antigravity Browser 2.38.0).
+    /// Returns `nil` when all three RPCs fail or are unsupported on an older host.
+    public func fetchSlashCommands(
+        workspaceUris: [String] = [],
+        cascadeId: String? = nil,
+        instanceUuidOverride: String? = nil
+    ) async throws -> [SlashCommandItem]? {
+        let cleanedWorkspaceUris = Array(
+            Set(
+                workspaceUris
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty && !AntigravityCloudDetector.isCloudWorkspaceURI($0) }
+            )
+        ).sorted()
+        let cleanCascadeId = cascadeId?.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        var slashReqBody: [String: JSONValue] = [:]
+        if let cleanCascadeId, !cleanCascadeId.isEmpty {
+            slashReqBody["cascadeId"] = .string(cleanCascadeId)
+        }
+        if !cleanedWorkspaceUris.isEmpty {
+            slashReqBody["workspaceUris"] = .array(cleanedWorkspaceUris.map { .string($0) })
+        }
+        let workflowsReqBody: [String: JSONValue] = cleanedWorkspaceUris.isEmpty
+            ? [:]
+            : ["workspaceUris": .array(cleanedWorkspaceUris.map { .string($0) })]
+
+        async let slashResult: [SlashCommandItem]? = {
+            do {
+                let resp = try await callUnaryJSON(
+                    method: "GetSlashCommands",
+                    body: slashReqBody,
+                    instanceUuidOverride: instanceUuidOverride,
+                    allowCrossHostFailover: false,
+                    timeoutInterval: 6.0
+                )
+                return Self.parseGetSlashCommandsResponse(resp)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let auth as AntigravityRPCError {
+                if case .unauthorized = auth { throw auth }
+                return nil
+            } catch {
+                return nil
+            }
+        }()
+
+        async let workflowsResult: [SlashCommandItem]? = {
+            do {
+                let resp = try await callUnaryJSON(
+                    method: "GetAllWorkflows",
+                    body: workflowsReqBody,
+                    instanceUuidOverride: instanceUuidOverride,
+                    allowCrossHostFailover: false,
+                    timeoutInterval: 6.0
+                )
+                return Self.parseGetAllWorkflowsResponse(resp)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let auth as AntigravityRPCError {
+                if case .unauthorized = auth { throw auth }
+                return nil
+            } catch {
+                return nil
+            }
+        }()
+
+        async let mcpResult: [SlashCommandItem]? = {
+            do {
+                let resp = try await callUnaryJSON(
+                    method: "ListMcpPrompts",
+                    body: [:],
+                    instanceUuidOverride: instanceUuidOverride,
+                    allowCrossHostFailover: false,
+                    timeoutInterval: 6.0
+                )
+                return Self.parseListMcpPromptsResponse(resp)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let auth as AntigravityRPCError {
+                if case .unauthorized = auth { throw auth }
+                return nil
+            } catch {
+                return nil
+            }
+        }()
+
+        let (slash, workflows, mcp) = try await (slashResult, workflowsResult, mcpResult)
+        if slash == nil && workflows == nil && mcp == nil {
+            return nil
+        }
+        return Self.mergeLiveSlashCommands(
+            slashCommands: slash ?? [],
+            workflows: workflows ?? [],
+            mcpPrompts: mcp ?? []
+        )
+    }
+
+    public static func parseGetSlashCommandsResponse(_ res: [String: JSONValue]) -> [SlashCommandItem] {
+        guard let rawCommands = res["commands"]?.arrayValue else { return [] }
+        var out: [SlashCommandItem] = []
+        var seen = Set<String>()
+        for entry in rawCommands {
+            guard let obj = entry.objectValue else { continue }
+            let info = obj["info"]?.objectValue ?? obj
+            guard let rawName = nonEmptyString(info["name"]?.stringValue) ?? nonEmptyString(obj["name"]?.stringValue) else {
+                continue
+            }
+            let cleanName = rawName.hasPrefix("/") ? String(rawName.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines) : rawName
+            guard !cleanName.isEmpty else { continue }
+            let cmd = "/\(cleanName)"
+            guard seen.insert(cmd.lowercased()).inserted else { continue }
+
+            let known = knownSlashCommandsByLowercase[cmd.lowercased()]
+            let typeStr = (info["type"]?.stringValue ?? "").uppercased()
+            let typeInt = info["type"]?.intValue
+            let isSkill = typeStr.contains("SKILL") || typeInt == 2
+            let defPath = nonEmptyString(info["definitionPath"]?.stringValue)
+                ?? nonEmptyString(info["definition_path"]?.stringValue)
+                ?? ""
+            let isBuiltInPath = defPath.localizedCaseInsensitiveContains("/builtin/")
+            let pluginObj = info["plugin"]?.objectValue
+            let pluginName = nonEmptyString(pluginObj?["name"]?.stringValue)
+                ?? nonEmptyString(pluginObj?["displayName"]?.stringValue)
+                ?? nonEmptyString(pluginObj?["display_name"]?.stringValue)
+            let displayTitle = nonEmptyString(info["displayName"]?.stringValue)
+                ?? nonEmptyString(info["display_name"]?.stringValue)
+                ?? nonEmptyString(obj["title"]?.stringValue)
+                ?? known?.title
+                ?? cleanName
+            let summary = nonEmptyString(obj["description"]?.stringValue)
+                ?? known?.summary
+                ?? (isSkill ? "Skill" : "Slash command")
+            let scopeLabel: String? = {
+                if let pluginName { return pluginName }
+                if isBuiltInPath { return "Built-in" }
+                if isSkill { return known?.scopeLabel ?? "Skill" }
+                return known?.scopeLabel
+            }()
+            let icon: SemanticIcon = known?.icon ?? (isSkill ? .commandCustomSkill : .commandWorkflow)
+            let category: SlashCommandCategory = {
+                if isSkill { return .customSkill }
+                if let known { return known.category }
+                return .appAndCLI
+            }()
+            out.append(
+                SlashCommandItem(
+                    command: cmd,
+                    title: displayTitle,
+                    summary: summary,
+                    icon: icon,
+                    category: category,
+                    availableInRemoteAgent: known?.availableInRemoteAgent ?? true,
+                    requiresPaidPlan: known?.requiresPaidPlan ?? false,
+                    aliases: known?.aliases ?? [],
+                    executionKind: known?.executionKind ?? .promptPrefix,
+                    availableInNewConversation: known?.availableInNewConversation ?? true,
+                    scopeLabel: scopeLabel,
+                    isBuiltInSkill: isSkill && (isBuiltInPath || known?.isBuiltInSkill == true)
+                )
+            )
+        }
+        return out
+    }
+
+    public static func parseGetAllWorkflowsResponse(_ res: [String: JSONValue]) -> [SlashCommandItem] {
+        guard let rawWorkflows = res["workflows"]?.arrayValue else { return [] }
+        var out: [SlashCommandItem] = []
+        var seen = Set<String>()
+        for entry in rawWorkflows {
+            guard let obj = entry.objectValue else { continue }
+            let disabled = obj["disableSlashCommand"]?.boolValue ?? obj["disable_slash_command"]?.boolValue ?? false
+            if disabled { continue }
+            guard let rawName = nonEmptyString(obj["name"]?.stringValue) else { continue }
+            let cleanName = rawName.hasPrefix("/") ? String(rawName.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines) : rawName
+            guard !cleanName.isEmpty else { continue }
+            let cmd = "/\(cleanName)"
+            guard seen.insert(cmd.lowercased()).inserted else { continue }
+
+            let known = knownSlashCommandsByLowercase[cmd.lowercased()]
+            let isBuiltin = obj["isBuiltin"]?.boolValue ?? obj["is_builtin"]?.boolValue ?? false
+            let pluginName = nonEmptyString(obj["pluginName"]?.stringValue) ?? nonEmptyString(obj["plugin_name"]?.stringValue)
+            let displayTitle = nonEmptyString(obj["displayName"]?.stringValue)
+                ?? nonEmptyString(obj["display_name"]?.stringValue)
+                ?? known?.title
+                ?? cleanName
+            let summary = nonEmptyString(obj["description"]?.stringValue)
+                ?? known?.summary
+                ?? "Workflow"
+            let scopeLabel = pluginName ?? (isBuiltin ? "Built-in" : "Workflow")
+            out.append(
+                SlashCommandItem(
+                    command: cmd,
+                    title: displayTitle,
+                    summary: summary,
+                    icon: known?.icon ?? .commandWorkflow,
+                    category: known?.category ?? .appAndCLI,
+                    availableInRemoteAgent: known?.availableInRemoteAgent ?? true,
+                    requiresPaidPlan: known?.requiresPaidPlan ?? false,
+                    aliases: known?.aliases ?? [],
+                    executionKind: .promptPrefix,
+                    availableInNewConversation: known?.availableInNewConversation ?? true,
+                    scopeLabel: scopeLabel,
+                    isBuiltInSkill: false
+                )
+            )
+        }
+        return out
+    }
+
+    public static func parseListMcpPromptsResponse(_ res: [String: JSONValue]) -> [SlashCommandItem] {
+        guard let rawPrompts = res["prompts"]?.arrayValue else { return [] }
+        var out: [SlashCommandItem] = []
+        var seen = Set<String>()
+        for entry in rawPrompts {
+            guard let obj = entry.objectValue,
+                  let rawName = nonEmptyString(obj["name"]?.stringValue) else { continue }
+            let cleanName = rawName.hasPrefix("/") ? String(rawName.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines) : rawName
+            guard !cleanName.isEmpty else { continue }
+            let serverName = nonEmptyString(obj["serverName"]?.stringValue)
+                ?? nonEmptyString(obj["server_name"]?.stringValue)
+                ?? ""
+            let primaryCmd = "/\(cleanName)"
+            let cmd: String
+            if seen.insert(primaryCmd.lowercased()).inserted {
+                cmd = primaryCmd
+            } else if !serverName.isEmpty && seen.insert("/\(serverName):\(cleanName)".lowercased()).inserted {
+                cmd = "/\(serverName):\(cleanName)"
+            } else {
+                continue
+            }
+            let displayTitle = nonEmptyString(obj["title"]?.stringValue) ?? cleanName
+            let summary = nonEmptyString(obj["description"]?.stringValue)
+                ?? (serverName.isEmpty ? "MCP prompt" : "MCP prompt from \(serverName)")
+            out.append(
+                SlashCommandItem(
+                    command: cmd,
+                    title: displayTitle,
+                    summary: summary,
+                    icon: .commandPlugin,
+                    category: .appAndCLI,
+                    availableInRemoteAgent: true,
+                    executionKind: .promptPrefix,
+                    availableInNewConversation: true,
+                    scopeLabel: serverName.isEmpty ? "MCP" : serverName,
+                    isBuiltInSkill: false
+                )
+            )
+        }
+        return out
+    }
+
+    public static func mergeLiveSlashCommands(
+        slashCommands: [SlashCommandItem],
+        workflows: [SlashCommandItem],
+        mcpPrompts: [SlashCommandItem]
+    ) -> [SlashCommandItem] {
+        var merged: [SlashCommandItem] = []
+        var seen = Set<String>()
+        for item in slashCommands + workflows + mcpPrompts {
+            if seen.insert(item.command.lowercased()).inserted {
+                merged.append(item)
+            }
+        }
+        return merged
+    }
+
 }

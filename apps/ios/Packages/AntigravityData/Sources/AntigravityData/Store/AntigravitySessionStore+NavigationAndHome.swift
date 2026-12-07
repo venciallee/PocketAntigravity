@@ -2711,7 +2711,8 @@ extension AntigravitySessionStore {
             draft,
             isRemoteAgent: isRemote,
             customSkills: effectiveCustomSkillsForSlashMenu,
-            isNewConversation: isNewConversation
+            isNewConversation: isNewConversation,
+            liveCommands: (isRemote || isVerificationMode) ? nil : liveSlashCommands
         )
     }
 

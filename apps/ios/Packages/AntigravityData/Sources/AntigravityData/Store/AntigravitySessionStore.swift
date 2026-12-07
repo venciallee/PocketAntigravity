@@ -52,7 +52,6 @@ public enum AntigravityModalSheet: Identifiable, Sendable, Equatable {
     case conversationOverview
     case sideQuestion
     case swarmBoard(stepIndex: Int)
-    case voiceMode
     case richArtifactViewer(artifactPath: String)
     case fileDiffPreview(filePath: String, stepIndex: Int?)
     case customizationsSettings
@@ -75,7 +74,6 @@ public enum AntigravityModalSheet: Identifiable, Sendable, Equatable {
         case .conversationOverview: return "conversation-overview"
         case .sideQuestion: return "side-question"
         case .swarmBoard(let idx): return "swarm-board-\(idx)"
-        case .voiceMode: return "voice-mode"
         case .richArtifactViewer(let path): return "rich-artifact-\(path)"
         case .fileDiffPreview(let path, let stepIndex): return "file-diff-\(path)-\(stepIndex ?? -1)"
         case .customizationsSettings: return "customizations-settings"
@@ -435,7 +433,6 @@ public final class AntigravitySessionStore {
     internal var externallyOpenedPullRequestKeys: Set<String> = []
     public var sideQuestionThread: SideQuestionThread = SideQuestionThread()
     public var queuedMessages: [QueuedMessageItem] = []
-    public var voiceModeState: VoiceModeState = VoiceModeState()
     public var customizations: CustomizationsCatalog = CustomizationsCatalog.empty
     public var customizationsLoadPhase: CustomizationsLoadPhase = .idle
     public var customizationsErrorMessage: String? = nil
@@ -446,6 +443,11 @@ public final class AntigravitySessionStore {
     /// True once `customizations` has been hydrated from a real host fetch
     /// (prevents offline ESDD fixture skills from polluting live hosts' `/` slash menu).
     public var hasLiveCustomizationsCatalog: Bool = false
+    /// Live Desktop slash commands fetched from upstream `GetSlashCommands`, `GetAllWorkflows`,
+    /// and `ListMcpPrompts` (`nil` until hydrated or when offline / Cloud).
+    public var liveSlashCommands: [SlashCommandItem]? = nil
+    internal var lastSlashCommandsFetchDate: Date? = nil
+    internal var lastSlashCommandsScopeKey: String? = nil
     public var appearancePreferences: AppAppearancePreferences = AppAppearancePreferences()
     public var diffCompareMode: DiffCompareMode = .turn
     public var gitCommitDraft: GitCommitDraft = GitCommitDraft()

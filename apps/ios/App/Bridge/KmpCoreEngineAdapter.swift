@@ -860,6 +860,58 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
         }
     }
 
+    public func fetchSlashCommands(
+        workspaceUris: [String],
+        cascadeId: String?,
+        instanceUuidOverride: String?
+    ) async throws -> [AntigravityData.SlashCommandItem]? {
+        do {
+            let items = try await coordinator.refreshSlashCommands(
+                workspaceUris: workspaceUris,
+                cascadeId: cascadeId,
+                instanceUuidOverride: instanceUuidOverride,
+                force: true
+            )
+            guard let items else { return nil }
+            let knownByLower = Dictionary(
+                uniqueKeysWithValues: AntigravityData.SlashCommandItem.allCommands.map { ($0.command.lowercased(), $0) }
+            )
+            return items.map { item in
+                let lower = item.command.lowercased()
+                let known = knownByLower[lower]
+                let category: AntigravityData.SlashCommandCategory = {
+                    switch item.category {
+                    case .featured: return .featured
+                    case .appOnly: return .appOnly
+                    case .customSkill: return .customSkill
+                    default: return .appAndCLI
+                    }
+                }()
+                let execKind: AntigravityData.SlashCommandExecutionKind = (item.executionKind == .clientAction)
+                    ? .clientAction
+                    : .promptPrefix
+                let icon: AntigravityData.SemanticIcon = known?.icon
+                    ?? (category == .customSkill ? .commandCustomSkill : .commandWorkflow)
+                return AntigravityData.SlashCommandItem(
+                    command: item.command,
+                    title: item.title,
+                    summary: item.summary,
+                    icon: icon,
+                    category: category,
+                    availableInRemoteAgent: item.availableInRemoteAgent,
+                    requiresPaidPlan: item.requiresPaidPlan,
+                    aliases: item.aliases,
+                    executionKind: execKind,
+                    availableInNewConversation: item.availableInNewConversation,
+                    scopeLabel: item.scopeLabel,
+                    isBuiltInSkill: item.isBuiltInSkill
+                )
+            }
+        } catch {
+            throw KmpModelConverters.mapKmpError(error)
+        }
+    }
+
     public func searchWorkspaceFiles(
         query: String,
         workspaceUri: String?,

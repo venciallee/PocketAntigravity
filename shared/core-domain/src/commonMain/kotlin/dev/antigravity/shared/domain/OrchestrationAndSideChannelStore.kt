@@ -29,8 +29,6 @@ public data class OrchestrationState(
     public val swarmBoard: SwarmBoardPayload? = null,
     public val swarmMemberFilter: String? = null,
     public val queuedMessages: List<QueuedMessageItem> = emptyList(),
-    public val voiceState: VoiceModeState = VoiceModeState(),
-    public val voiceTranscriptTurns: List<VoiceTranscriptTurn> = emptyList(),
     public val voicePlaybackSpeed: Double = 1.0,
     public val lastVoiceCallSummary: VoiceCallTranscriptSummary? = null,
     public val lastCapabilityError: String? = null,
@@ -73,8 +71,6 @@ public class OrchestrationAndSideChannelStore(
                 swarmMemberFilter = null,
                 sideQuestionThread = sideQuestionThread,
                 queuedMessages = queuedMessages,
-                voiceState = VoiceModeState(),
-                voiceTranscriptTurns = emptyList(),
                 voicePlaybackSpeed = 1.0,
                 lastVoiceCallSummary = null,
                 lastCapabilityError = null,
@@ -398,91 +394,6 @@ public class OrchestrationAndSideChannelStore(
         _state.update { prev ->
             prev.copy(queuedMessages = prev.queuedMessages.filterNot { it.id == id })
         }
-    }
-
-    public fun startVoiceMode() {
-        _state.update { prev ->
-            prev.copy(
-                voiceState = prev.voiceState.copy(
-                    isActive = true,
-                    isMuted = false,
-                    liveTranscript = "",
-                    statusLabel = "Listening · Gemini Live",
-                ),
-                voiceTranscriptTurns = emptyList(),
-            )
-        }
-    }
-
-    public fun toggleVoiceMute() {
-        _state.update { prev ->
-            val nextMuted = !prev.voiceState.isMuted
-            prev.copy(
-                voiceState = prev.voiceState.copy(
-                    isMuted = nextMuted,
-                    statusLabel = if (nextMuted) "Muted" else "Listening · Gemini Live",
-                ),
-            )
-        }
-    }
-
-    public fun setVoiceOption(voiceName: String) {
-        _state.update { prev ->
-            prev.copy(voiceState = prev.voiceState.copy(selectedVoice = voiceName))
-        }
-    }
-
-    public fun setVoicePlaybackSpeed(speed: Double) {
-        _state.update { prev ->
-            prev.copy(voicePlaybackSpeed = speed.coerceIn(0.5, 2.0))
-        }
-    }
-
-    public fun appendVoiceTurn(isUser: Boolean, text: String) {
-        val trimmed = text.trim()
-        if (trimmed.isEmpty()) return
-        val turn = VoiceTranscriptTurn(
-            id = "voice-turn-${currentTimeMillis()}-${Random.nextInt(100, 999)}",
-            isUser = isUser,
-            text = trimmed,
-        )
-        _state.update { prev ->
-            prev.copy(
-                voiceTranscriptTurns = prev.voiceTranscriptTurns + turn,
-                voiceState = prev.voiceState.copy(liveTranscript = trimmed),
-            )
-        }
-    }
-
-    public fun endVoiceMode(): VoiceCallTranscriptSummary? {
-        val current = _state.value
-        val turns = current.voiceTranscriptTurns
-        val summary = if (current.voiceState.isActive || turns.isNotEmpty()) {
-            val summaryText = turns.joinToString(" · ") { turn ->
-                "${if (turn.isUser) "You" else "Agent"}: ${turn.text}"
-            }.ifEmpty { "Voice session completed." }
-            val seconds = (turns.size * 15).coerceIn(12, 59)
-            VoiceCallTranscriptSummary(
-                id = "voice-summary-${currentTimeMillis()}-${Random.nextInt(100, 999)}",
-                durationLabel = "0:$seconds",
-                voiceName = current.voiceState.selectedVoice,
-                summaryText = summaryText,
-                turns = turns,
-            )
-        } else {
-            null
-        }
-        _state.update { prev ->
-            prev.copy(
-                voiceState = prev.voiceState.copy(
-                    isActive = false,
-                    isMuted = false,
-                    statusLabel = "Ready",
-                ),
-                lastVoiceCallSummary = summary ?: prev.lastVoiceCallSummary,
-            )
-        }
-        return summary
     }
 
     public fun clearCapabilityError() {

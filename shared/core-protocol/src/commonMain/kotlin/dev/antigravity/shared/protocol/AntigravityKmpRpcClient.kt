@@ -48,6 +48,7 @@ import dev.antigravity.shared.model.RevertCodeActionType
 import dev.antigravity.shared.model.RevertFilePreview
 import dev.antigravity.shared.model.RevertPreviewResult
 import dev.antigravity.shared.model.SidecarManageAction
+import dev.antigravity.shared.model.SlashCommandItem
 import dev.antigravity.shared.model.SyncedPermissionSettingsSnapshot
 import dev.antigravity.shared.model.ThinkingEffortLevel
 import dev.antigravity.shared.model.WorkspaceInfo
@@ -12509,6 +12510,113 @@ public class AntigravityKmpRpcClient(
         } catch (fallbackErr: Throwable) {
             throw (getAllPluginsError ?: fallbackErr)
         }
+    }
+
+    /**
+     * Fetches live Desktop slash commands by merging upstream `GetSlashCommands`,
+     * `GetAllWorkflows`, and `ListMcpPrompts` (matching Antigravity Browser 2.38.0).
+     * Returns `null` if all three RPCs fail or are unsupported on an older host so callers
+     * can retain a clean fallback.
+     */
+    @Throws(Throwable::class)
+    public suspend fun fetchSlashCommands(
+        workspaceUris: List<String> = emptyList(),
+        cascadeId: String? = null,
+        instanceUuidOverride: String? = null,
+    ): List<SlashCommandItem>? {
+        val cleanedWorkspaceUris = workspaceUris
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !AntigravityCloudDetector.isCloudWorkspaceUri(it) }
+            .distinct()
+            .sorted()
+        val cleanCascadeId = cascadeId?.trim()?.takeIf { it.isNotEmpty() }
+
+        val slashReqBody = buildJsonObject {
+            if (cleanCascadeId != null) put("cascadeId", cleanCascadeId)
+            if (cleanedWorkspaceUris.isNotEmpty()) {
+                put(
+                    "workspaceUris",
+                    buildJsonArray { cleanedWorkspaceUris.forEach { add(JsonPrimitive(it)) } },
+                )
+            }
+        }
+        val workflowsReqBody = if (cleanedWorkspaceUris.isEmpty()) {
+            JsonObject(emptyMap())
+        } else {
+            buildJsonObject {
+                put(
+                    "workspaceUris",
+                    buildJsonArray { cleanedWorkspaceUris.forEach { add(JsonPrimitive(it)) } },
+                )
+            }
+        }
+
+        val (slashRes, workflowsRes, mcpRes) = coroutineScope {
+            val slashDeferred = async {
+                try {
+                    val resp = callUnaryJson(
+                        method = "GetSlashCommands",
+                        body = slashReqBody,
+                        instanceUuidOverride = instanceUuidOverride,
+                        allowCrossHostFailover = false,
+                        perCallTimeoutMs = 6_000L,
+                    )
+                    V233RpcPayloadCodec.parseGetSlashCommandsResponse(resp)
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (u: AntigravityRpcError.Unauthorized) {
+                    throw u
+                } catch (_: Throwable) {
+                    null
+                }
+            }
+            val workflowsDeferred = async {
+                try {
+                    val resp = callUnaryJson(
+                        method = "GetAllWorkflows",
+                        body = workflowsReqBody,
+                        instanceUuidOverride = instanceUuidOverride,
+                        allowCrossHostFailover = false,
+                        perCallTimeoutMs = 6_000L,
+                    )
+                    V233RpcPayloadCodec.parseGetAllWorkflowsResponse(resp)
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (u: AntigravityRpcError.Unauthorized) {
+                    throw u
+                } catch (_: Throwable) {
+                    null
+                }
+            }
+            val mcpDeferred = async {
+                try {
+                    val resp = callUnaryJson(
+                        method = "ListMcpPrompts",
+                        body = JsonObject(emptyMap()),
+                        instanceUuidOverride = instanceUuidOverride,
+                        allowCrossHostFailover = false,
+                        perCallTimeoutMs = 6_000L,
+                    )
+                    V233RpcPayloadCodec.parseListMcpPromptsResponse(resp)
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (u: AntigravityRpcError.Unauthorized) {
+                    throw u
+                } catch (_: Throwable) {
+                    null
+                }
+            }
+            Triple(slashDeferred.await(), workflowsDeferred.await(), mcpDeferred.await())
+        }
+
+        if (slashRes == null && workflowsRes == null && mcpRes == null) {
+            return null
+        }
+        return V233RpcPayloadCodec.mergeLiveSlashCommands(
+            slashCommands = slashRes.orEmpty(),
+            workflows = workflowsRes.orEmpty(),
+            mcpPrompts = mcpRes.orEmpty(),
+        )
     }
 
     @Throws(Throwable::class)
