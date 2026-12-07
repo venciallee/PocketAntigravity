@@ -105,11 +105,10 @@ public struct AutomationsViewController: View {
                     .tracking(-0.5)
                     .foregroundStyle(AntigravityTheme.textPrimary)
 
-                quickCreateCapsuleBar
-
                 if isLiveMode {
                     liveAutomationsBody
                 } else {
+                    quickCreateCapsuleBar
                     scheduledSection
                     alwaysOnSection
                     pausedSection
@@ -154,7 +153,7 @@ public struct AutomationsViewController: View {
             AutomationEditorSheetView(
                 store: store,
                 editingItem: editingAutomation,
-                initialPromptSeed: editingAutomation == nil ? quickPromptText : "",
+                initialPromptSeed: "",
                 onRequestSignIn: {
                     isShowingEditorSheet = false
                     isShowingGoogleSignIn = true
@@ -294,9 +293,7 @@ public struct AutomationsViewController: View {
                     }
                     Divider()
                     Button {
-                        let seed = quickPromptText
-                        quickPromptText = ""
-                        store.openAutomationPromptDraft(prompt: seed)
+                        store.openAutomationPromptDraft(prompt: "")
                     } label: {
                         Label(lang.t("Create with Prompt", "用提示词创建"), systemImage: "sparkles")
                     }
@@ -748,9 +745,7 @@ public struct AutomationsViewController: View {
 
                     HStack(spacing: 10) {
                         Button {
-                            let seed = quickPromptText
-                            quickPromptText = ""
-                            store.openAutomationPromptDraft(prompt: seed)
+                            store.openAutomationPromptDraft(prompt: "")
                         } label: {
                             HStack(spacing: 6) {
                                 Image(systemName: "sparkles")
@@ -822,9 +817,7 @@ public struct AutomationsViewController: View {
         } else {
             HStack(spacing: 10) {
                 Button {
-                    let seed = quickPromptText
-                    quickPromptText = ""
-                    store.openAutomationPromptDraft(prompt: seed)
+                    store.openAutomationPromptDraft(prompt: "")
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "sparkles")
@@ -1596,11 +1589,6 @@ public struct AutomationsViewController: View {
 
     private func createInlineAutomation() {
         let trimmed = quickPromptText.trimmingCharacters(in: .whitespacesAndNewlines)
-        if isLiveMode {
-            quickPromptText = ""
-            store.openAutomationPromptDraft(prompt: trimmed)
-            return
-        }
         let title = trimmed.isEmpty ? "Weekday morning summary" : trimmed
         let newCard = ScheduledAutomationCardModel(
             id: "auto-\(scheduledAutomations.count + 1)",
