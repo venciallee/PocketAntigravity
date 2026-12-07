@@ -2635,6 +2635,13 @@ fun CascadeChatScreen(
                 val isContentOccludedBelowComposer by rememberIsLazyListContentOccludedBelow(listState)
                 val isUserDragging by listState.interactionSource.collectIsDraggedAsState()
                 var programmaticScrollDepth by remember(activeCascadeId, listState) { mutableIntStateOf(0) }
+                var scrollToBottomJob by remember(activeCascadeId, listState) { mutableStateOf<Job?>(null) }
+                LaunchedEffect(isUserDragging) {
+                    if (isUserDragging) {
+                        scrollToBottomJob?.cancel()
+                        scrollToBottomJob = null
+                    }
+                }
                 val occlusionThresholdPx = with(LocalDensity.current) {
                     AntigravityScrollOcclusionMetrics.DefaultOcclusionThreshold.roundToPx()
                 }
@@ -2802,7 +2809,7 @@ fun CascadeChatScreen(
                                 anchoredCascadeId = activeCascadeId
                             }
                         }
-                        if (!hasSettledInitialScroll && !chatState.isLoadingSteps && !isAwaitingHistoricalPrefix) {
+                        if (!hasSettledInitialScroll && !chatState.isLoadingSteps && (!isAwaitingHistoricalPrefix || renderedItems.isNotEmpty())) {
                             hasSettledInitialScroll = true
                         }
                     }
@@ -3266,12 +3273,13 @@ fun CascadeChatScreen(
                 }
 
                 AntigravityScrollToBottomOverlay(
-                    visible = (coordinator.isVerificationMode || hasSettledInitialScroll) &&
+                    visible = (coordinator.isVerificationMode || hasSettledInitialScroll || !isAutoScrollPinnedToBottom) &&
                         isContentOccludedBelowComposer &&
                         renderedItems.isNotEmpty(),
                     onClick = {
                         isAutoScrollPinnedToBottom = true
-                        scope.launch {
+                        scrollToBottomJob?.cancel()
+                        scrollToBottomJob = scope.launch {
                             programmaticScrollDepth += 1
                             try {
                                 listState.animateScrollToBottom()

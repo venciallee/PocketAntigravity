@@ -40,6 +40,7 @@ public struct AgentsHomeViewController: View {
         case newProject
         case contextMenu
         case googleSignIn
+        case pendingApprovals
 
         var id: String { rawValue }
     }
@@ -279,14 +280,16 @@ public struct AgentsHomeViewController: View {
         #endif
     }
 
-    private var waitingApprovalConversation: CascadeSummary? {
-        if !usesLiveStoreData {
-            return store.summaries.first(where: { $0.cascadeId == "cas-rate-limiter" })
-                ?? store.summaries.first(where: { $0.status == .waiting })
+    private var waitingApprovalConversations: [CascadeSummary] {
+        store.summaries.filter {
+            !$0.isArchived
+                && !store.isUnsentLocalNewConversation($0.cascadeId)
+                && ($0.status == .waiting
+                    || $0.status == .blocked
+                    || !($0.pendingInteractionTitle?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+                    || !$0.pendingWaitingSteps.isEmpty)
+                && (!usesLiveStoreData || store.summaryMatchesHostScope($0))
         }
-        return store.summaries.first(where: {
-            $0.status == .waiting && !$0.isArchived && store.summaryMatchesHostScope($0)
-        })
     }
 
     private var selectableProjects: [ProjectWorkspace] {
@@ -642,8 +645,9 @@ public struct AgentsHomeViewController: View {
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 10) {
-                if !isAutocompleteOpen, let waiting = waitingApprovalConversation {
-                    needsApprovalBanner(waiting)
+                let pendingApprovals = waitingApprovalConversations
+                if !isAutocompleteOpen, !pendingApprovals.isEmpty {
+                    needsApprovalBanner(pendingApprovals)
                 }
 
                 homeComposerContainer
@@ -768,6 +772,20 @@ public struct AgentsHomeViewController: View {
                         activeHomeSheet = nil
                     }
                 )
+
+            case .pendingApprovals:
+                HomePendingApprovalsSheet(
+                    store: store,
+                    waitingConversations: waitingApprovalConversations,
+                    onSelectConversation: { cid in
+                        activeHomeSheet = nil
+                        triggerOpenConversation(cid)
+                    },
+                    onDismiss: {
+                        activeHomeSheet = nil
+                    }
+                )
+                .antigravityLiquidGlassSheet(detents: [.medium, .large], dragIndicator: .visible)
             }
         }
     }
@@ -991,11 +1009,20 @@ public struct AgentsHomeViewController: View {
         }
     }
 
-    // MARK: - Waiting Approval Banner (`Main.png`)
+    // MARK: - Waiting Approval Banner (Zero-Shadow Liquid Glass Pill)
 
-    private func needsApprovalBanner(_ summary: CascadeSummary) -> some View {
-        Button {
-            triggerOpenConversation(summary.cascadeId)
+    private func needsApprovalBanner(_ summaries: [CascadeSummary]) -> some View {
+        let first = summaries[0]
+        let count = summaries.count
+        let isMultiple = count > 1
+        return Button {
+            AntigravityHaptics.selection()
+            if isMultiple {
+                dismissHomeKeyboard()
+                activeHomeSheet = .pendingApprovals
+            } else {
+                triggerOpenConversation(first.cascadeId)
+            }
         } label: {
             HStack(spacing: 9) {
                 Circle()
@@ -1004,33 +1031,39 @@ public struct AgentsHomeViewController: View {
 
                 HStack(spacing: 0) {
                     Text(lang.t("Needs approval", "需要审批"))
-                        .font(.system(size: 14.5, weight: .semibold))
+                        .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(AntigravityTheme.statusWaiting)
-                    Text(" · \(store.displayTitle(for: summary))")
-                        .font(.system(size: 14.5, weight: .regular))
+                    Text(" · \(store.displayTitle(for: first))")
+                        .font(.system(size: 14, weight: .regular))
                         .foregroundStyle(AntigravityTheme.textPrimary)
                         .lineLimit(1)
                         .truncationMode(.tail)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
 
-                Spacer(minLength: 4)
+                if isMultiple {
+                    Text("\(count)")
+                        .font(.system(size: 12, weight: .bold).monospacedDigit())
+                        .foregroundStyle(AntigravityTheme.statusWaiting)
+                        .padding(.horizontal, 7.5)
+                        .padding(.vertical, 2.5)
+                        .background(
+                            Capsule()
+                                .fill(AntigravityTheme.statusWaiting.opacity(0.14))
+                        )
+                        .accessibilityIdentifier("banner-needs-approval-count")
+                }
 
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 12.5, weight: .semibold))
+                Image(systemName: isMultiple ? "chevron.up" : "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(AntigravityTheme.textSecondary)
             }
             .padding(.horizontal, 15)
-            .frame(maxWidth: .infinity, minHeight: 48)
-            .background(
-                RoundedRectangle(cornerRadius: 15, style: .continuous)
-                    .fill(AntigravityTheme.surfaceAmberTint)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 15, style: .continuous)
-                    .strokeBorder(AntigravityTheme.statusWaiting.opacity(0.28), lineWidth: 1)
-            )
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .antigravityFlatLiquidGlass(in: Capsule(), isInteractive: true)
+            .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(AntigravityTactileButtonStyle(pressedScale: 0.975))
         .accessibilityIdentifier("banner-needs-approval")
     }
 
@@ -3365,6 +3398,298 @@ public struct AgentsSidebarDrawerPanelView: View {
                 store.isSidebarPresented = false
             }
         }
+    }
+}
+
+// MARK: - Home Pending Approvals Sheet (iOS 26 Liquid Glass / iOS 18 Material)
+
+private struct HomePendingApprovalsSheet: View {
+    @Bindable var store: AntigravitySessionStore
+    let waitingConversations: [CascadeSummary]
+    var onSelectConversation: (String) -> Void
+    var onDismiss: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var resolvingCascadeIds: Set<String> = []
+    @State private var isApprovingAll: Bool = false
+
+    private var lang: AppLanguage {
+        store.appearancePreferences.language
+    }
+
+    private var directApprovableConversations: [CascadeSummary] {
+        waitingConversations.filter { !store.isWaitingConversationQuestionOnly($0) }
+    }
+
+    private func approveOrDeny(_ summary: CascadeSummary, allow: Bool) {
+        guard !resolvingCascadeIds.contains(summary.cascadeId), !isApprovingAll else { return }
+        if allow {
+            AntigravityHaptics.lightImpact()
+        } else {
+            AntigravityHaptics.softImpact()
+        }
+        resolvingCascadeIds.insert(summary.cascadeId)
+        Task { @MainActor in
+            let resolved = await store.resolveWaitingApprovalForConversation(summary.cascadeId, allow: allow)
+            resolvingCascadeIds.remove(summary.cascadeId)
+            if !resolved && store.isWaitingConversationQuestionOnly(summary) {
+                onSelectConversation(summary.cascadeId)
+            }
+        }
+    }
+
+    private func approveAll() {
+        let targets = directApprovableConversations
+        guard !targets.isEmpty, !isApprovingAll else { return }
+        AntigravityHaptics.lightImpact()
+        isApprovingAll = true
+        Task { @MainActor in
+            for summary in targets {
+                resolvingCascadeIds.insert(summary.cascadeId)
+                _ = await store.resolveWaitingApprovalForConversation(summary.cascadeId, allow: true)
+                resolvingCascadeIds.remove(summary.cascadeId)
+            }
+            isApprovingAll = false
+        }
+    }
+
+    var body: some View {
+        let directCount = directApprovableConversations.count
+        VStack(spacing: 0) {
+            // Header: Title + Count Badge + Approve All + Close
+            HStack(spacing: 8) {
+                Text(lang.t("Needs approval", "待审批"))
+                    .font(.system(size: 18, weight: .bold))
+                    .foregroundStyle(AntigravityTheme.inkReading)
+
+                Text("\(waitingConversations.count)")
+                    .font(.system(size: 12, weight: .bold).monospacedDigit())
+                    .foregroundStyle(AntigravityTheme.statusWaiting)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 2.5)
+                    .background(
+                        Capsule()
+                            .fill(AntigravityTheme.statusWaiting.opacity(0.14))
+                    )
+                    .accessibilityIdentifier("approvals-sheet-count")
+
+                Spacer(minLength: 6)
+
+                if directCount > 0 {
+                    Button {
+                        approveAll()
+                    } label: {
+                        HStack(spacing: 5) {
+                            if isApprovingAll {
+                                ProgressView()
+                                    .controlSize(.mini)
+                                    .tint(AntigravityTheme.inkOnAmberCTA)
+                            } else {
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 11.5, weight: .bold))
+                            }
+                            Text(lang.t("Approve All", "全部批准"))
+                                .font(.system(size: 13, weight: .semibold))
+                        }
+                        .foregroundStyle(AntigravityTheme.inkOnAmberCTA)
+                        .padding(.horizontal, 13)
+                        .frame(height: 34)
+                        .background(AntigravityTheme.statusWaiting, in: Capsule())
+                    }
+                    .buttonStyle(AntigravityTactileButtonStyle(pressedScale: 0.96))
+                    .disabled(isApprovingAll || !resolvingCascadeIds.isEmpty)
+                    .accessibilityIdentifier("btn-approve-all")
+                }
+
+                AntigravityGlassIconButton(
+                    systemImage: "xmark",
+                    diameter: 32,
+                    iconSize: 12.5,
+                    iconWeight: .bold,
+                    iconTint: AntigravityTheme.inkSecondary,
+                    accessibilityLabel: lang.t("Close approvals", "关闭审批列表"),
+                    accessibilityIdentifier: "btn-close-approvals-sheet",
+                    action: onDismiss
+                )
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 18)
+            .padding(.bottom, 12)
+
+            if waitingConversations.isEmpty {
+                VStack(spacing: 10) {
+                    Spacer(minLength: 24)
+                    Image(systemName: "checkmark.circle")
+                        .font(.system(size: 28, weight: .light))
+                        .foregroundStyle(AntigravityTheme.statusDone)
+                    Text(lang.t("All approvals handled", "已全部审批完成"))
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(AntigravityTheme.inkSecondary)
+                    Spacer()
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView(.vertical, showsIndicators: false) {
+                    LazyVStack(spacing: 10) {
+                        ForEach(waitingConversations) { summary in
+                            approvalItemCard(summary)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 2)
+                    .padding(.bottom, 28)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .antigravitySoftVerticalScrollEdges()
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .antigravityLiquidGlassSheetSurface(isNativeSheet: true)
+        .onChange(of: waitingConversations.isEmpty) { _, isEmpty in
+            if isEmpty {
+                onDismiss()
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("home-pending-approvals-sheet")
+    }
+
+    private func approvalItemCard(_ summary: CascadeSummary) -> some View {
+        let isQuestionOnly = store.isWaitingConversationQuestionOnly(summary)
+        let isResolving = resolvingCascadeIds.contains(summary.cascadeId)
+        let isCloud = store.isSummaryCloudRuntime(summary)
+        let projectLabel = AntigravityCloudDetector.displayProjectLabel(
+            summary.projectSlug,
+            fallback: lang.t(AntigravityCloudDetector.noProjectDisplayName, "最近")
+        )
+        let envLabel = isCloud ? lang.t("Cloud", "云端") : lang.t("Local", "本地")
+        let actionPreview = store.waitingApprovalPreview(for: summary)
+            ?? (isQuestionOnly
+                ? lang.t("Needs your reply", "需要你的回复")
+                : lang.t("Waiting for your approval", "等待你的审批"))
+
+        return VStack(alignment: .leading, spacing: 10) {
+            Button {
+                AntigravityHaptics.selection()
+                onSelectConversation(summary.cascadeId)
+            } label: {
+                HStack(alignment: .top, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(spacing: 7) {
+                            Circle()
+                                .fill(AntigravityTheme.statusWaiting)
+                                .frame(width: 7.5, height: 7.5)
+                            Text(store.displayTitle(for: summary))
+                                .font(.system(size: 14.5, weight: .semibold))
+                                .foregroundStyle(AntigravityTheme.inkReading)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+
+                        Text("\(projectLabel) · \(envLabel)")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(isCloud ? AntigravityTheme.accentPeriwinkle : AntigravityTheme.inkSecondary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 2.5)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(isCloud
+                                        ? AntigravityTheme.accentPeriwinkle.opacity(0.12)
+                                        : (colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.055)))
+                            )
+                    }
+
+                    Spacer(minLength: 6)
+
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(AntigravityTheme.inkMuted)
+                        .padding(.top, 3)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("approval-item-open-\(summary.cascadeId)")
+
+            Divider()
+                .overlay(AntigravityTheme.subtleDivider)
+
+            HStack(spacing: 8) {
+                Text(actionPreview)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(AntigravityTheme.inkSecondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                if isQuestionOnly {
+                    Button {
+                        AntigravityHaptics.selection()
+                        onSelectConversation(summary.cascadeId)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(lang.t("Reply", "去回复"))
+                                .font(.system(size: 12.5, weight: .semibold))
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 10.5, weight: .bold))
+                        }
+                        .foregroundStyle(AntigravityTheme.inkOnPrimaryCTA)
+                        .padding(.horizontal, 12)
+                        .frame(height: 32)
+                        .background(AntigravityTheme.accentPeriwinkle, in: Capsule())
+                    }
+                    .buttonStyle(AntigravityTactileButtonStyle(pressedScale: 0.96))
+                    .accessibilityIdentifier("btn-approval-item-reply-\(summary.cascadeId)")
+                } else {
+                    HStack(spacing: 7) {
+                        Button {
+                            approveOrDeny(summary, allow: false)
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 11.5, weight: .bold))
+                                .foregroundStyle(AntigravityTheme.inkSecondary)
+                                .frame(width: 32, height: 32)
+                                .background(
+                                    Circle()
+                                        .fill(colorScheme == .dark ? Color.white.opacity(0.09) : Color.black.opacity(0.06))
+                                )
+                        }
+                        .buttonStyle(AntigravityTactileButtonStyle(pressedScale: 0.94))
+                        .disabled(isResolving || isApprovingAll)
+                        .accessibilityLabel(lang.t("Deny", "拒绝"))
+                        .accessibilityIdentifier("btn-approval-item-deny-\(summary.cascadeId)")
+
+                        Button {
+                            approveOrDeny(summary, allow: true)
+                        } label: {
+                            HStack(spacing: 4) {
+                                if isResolving {
+                                    ProgressView()
+                                        .controlSize(.mini)
+                                        .tint(AntigravityTheme.inkOnAmberCTA)
+                                } else {
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 11, weight: .bold))
+                                }
+                                Text(lang.t("Approve", "批准"))
+                                    .font(.system(size: 12.5, weight: .semibold))
+                            }
+                            .foregroundStyle(AntigravityTheme.inkOnAmberCTA)
+                            .padding(.horizontal, 12)
+                            .frame(height: 32)
+                            .background(AntigravityTheme.statusWaiting, in: Capsule())
+                        }
+                        .buttonStyle(AntigravityTactileButtonStyle(pressedScale: 0.96))
+                        .disabled(isResolving || isApprovingAll)
+                        .accessibilityIdentifier("btn-approval-item-approve-\(summary.cascadeId)")
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .antigravityGlassSheetCard(cornerRadius: 18)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("approval-item-card-\(summary.cascadeId)")
     }
 }
 

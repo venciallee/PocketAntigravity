@@ -4937,9 +4937,13 @@ class AndroidInteractiveE2eTest {
         composeRule.waitForIdle()
         assertEquals(0, composeRule.onAllNodesWithTag("model-picker-sheet").fetchSemanticsNodes().size)
 
-        // 5. Navigate into Cascade Chat -> composer-pill-model opens the exact same Claude-style bottom sheet
+        // 5. Navigate into Cascade Chat (multiple approvals open the sheet first; tap cas-rate-limiter)
         composeRule.onNodeWithTag("home-needs-approval-banner").performClick()
         composeRule.waitForIdle()
+        if (composeRule.onAllNodesWithTag("home-pending-approvals-sheet").fetchSemanticsNodes().isNotEmpty()) {
+            composeRule.onNodeWithTag("home-approval-item-cas-rate-limiter").performClick()
+            composeRule.waitForIdle()
+        }
         composeRule.onNodeWithTag("composer-pill-model").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("model-picker-sheet").assertIsDisplayed()
@@ -7505,6 +7509,10 @@ class AndroidInteractiveE2eTest {
         // 2. Navigate to Chat composer: same generous input tap zone + tight non-stretched model pill hitbox
         composeRule.onNodeWithTag("home-needs-approval-banner").performClick()
         composeRule.waitForIdle()
+        if (composeRule.onAllNodesWithTag("home-pending-approvals-sheet").fetchSemanticsNodes().isNotEmpty()) {
+            composeRule.onNodeWithTag("home-approval-item-cas-rate-limiter").performClick()
+            composeRule.waitForIdle()
+        }
 
         val chatInputBounds = composeRule.onNodeWithTag("composer-text-input").getUnclippedBoundsInRoot()
         val chatModelBounds = composeRule.onNodeWithTag("composer-pill-model").getUnclippedBoundsInRoot()
@@ -9190,5 +9198,48 @@ class AndroidInteractiveE2eTest {
         } finally {
             kotlinx.coroutines.runBlocking { coordinator.close() }
         }
+    }
+
+    @Test
+    fun homeNeedsApprovalFoldedPillOpensSheetSupportsPerItemAndApproveAll() {
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        composeRule.setContent {
+            AntigravityAppRoot(
+                coordinator = coordinator,
+                initialVerifyScene = EsddVerifySceneCase.AGENTS_HOME,
+            )
+        }
+        composeRule.waitForIdle()
+
+        // Multiple waiting approvals collapse into a single pill with a count badge (2)
+        composeRule.onNodeWithTag("home-needs-approval-banner").assertIsDisplayed()
+        composeRule.onNodeWithTag("home-needs-approval-count", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("2", useUnmergedTree = true).assertIsDisplayed()
+
+        // Tapping opens the Home pending approvals sheet with Approve All and both items
+        composeRule.onNodeWithTag("home-needs-approval-banner").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("home-pending-approvals-sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-approve-all-home").assertIsDisplayed()
+        composeRule.onNodeWithTag("home-approval-item-cas-rate-limiter").assertIsDisplayed()
+        composeRule.onNodeWithTag("home-approval-item-cas-flaky-settlement").assertIsDisplayed()
+
+        // Deny a single item in-place without leaving the sheet
+        composeRule.onNodeWithTag("btn-approval-deny-cas-flaky-settlement").performClick()
+        composeRule.waitForIdle()
+        assertEquals(
+            0,
+            composeRule.onAllNodesWithTag("home-approval-item-cas-flaky-settlement").fetchSemanticsNodes().size,
+        )
+        composeRule.onNodeWithTag("home-approval-item-cas-rate-limiter").assertIsDisplayed()
+
+        // Approve All resolves the remaining item and auto-dismisses the sheet
+        composeRule.onNodeWithTag("btn-approve-all-home").performClick()
+        composeRule.waitForIdle()
+        assertEquals(
+            0,
+            composeRule.onAllNodesWithTag("home-pending-approvals-sheet").fetchSemanticsNodes().size,
+        )
+        kotlinx.coroutines.runBlocking { coordinator.close() }
     }
 }

@@ -411,6 +411,22 @@ public extension View {
         modifier(AntigravityLiquidGlassPopoverModifier(cornerRadius: cornerRadius))
     }
 
+    /// Applies native iOS 26 Liquid Glass (`glassEffect`) with a crisp zero-shadow frosted fallback
+    /// on iOS 18–25 and solid hairline fallback when Reduce Transparency is enabled.
+    func antigravityFlatLiquidGlass<S: InsettableShape>(
+        in shape: S,
+        isInteractive: Bool = true,
+        tint: Color? = nil
+    ) -> some View {
+        modifier(
+            AntigravityFlatLiquidGlassModifier(
+                shape: shape,
+                isInteractive: isInteractive,
+                tint: tint
+            )
+        )
+    }
+
     /// Applies native iOS 26 soft vertical scroll-edge blur beneath floating Liquid Glass headers/footers.
     @ViewBuilder
     func antigravitySoftVerticalScrollEdges() -> some View {
@@ -423,5 +439,73 @@ public extension View {
         #else
         self
         #endif
+    }
+}
+
+/// Zero-shadow Liquid Glass surface modifier for lightweight floating pills (such as the Home
+/// `Needs approval` banner) that sit directly above flat hairline cards.
+public struct AntigravityFlatLiquidGlassModifier<GlassShape: InsettableShape>: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    public var shape: GlassShape
+    public var isInteractive: Bool
+    public var tint: Color?
+
+    public init(shape: GlassShape, isInteractive: Bool = true, tint: Color? = nil) {
+        self.shape = shape
+        self.isInteractive = isInteractive
+        self.tint = tint
+    }
+
+    public func body(content: Content) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *), !reduceTransparency {
+            let resolvedTint: Color? = tint ?? (
+                colorScheme == .dark
+                    ? Color(red: 0.10, green: 0.10, blue: 0.12, opacity: 0.52)
+                    : Color.white.opacity(0.35)
+            )
+            if let resolvedTint {
+                content
+                    .glassEffect(
+                        isInteractive ? .regular.tint(resolvedTint).interactive() : .regular.tint(resolvedTint),
+                        in: shape
+                    )
+            } else {
+                content
+                    .glassEffect(isInteractive ? .regular.interactive() : .regular, in: shape)
+            }
+        } else {
+            fallbackSurface(content)
+        }
+        #else
+        fallbackSurface(content)
+        #endif
+    }
+
+    @ViewBuilder
+    private func fallbackSurface(_ content: Content) -> some View {
+        if reduceTransparency {
+            content
+                .background(shape.fill(AntigravityTheme.surfaceCard))
+                .overlay(shape.strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1))
+        } else {
+            let tintOverlay: Color = tint ?? (
+                colorScheme == .dark
+                    ? AntigravityTheme.surfaceElevated.opacity(0.68)
+                    : Color.white.opacity(0.62)
+            )
+            let hairline: Color = colorScheme == .dark
+                ? Color.white.opacity(0.14)
+                : Color.black.opacity(0.08)
+            content
+                .background(
+                    shape
+                        .fill(.ultraThinMaterial)
+                        .overlay(shape.fill(tintOverlay))
+                )
+                .overlay(shape.strokeBorder(hairline, lineWidth: 1))
+        }
     }
 }

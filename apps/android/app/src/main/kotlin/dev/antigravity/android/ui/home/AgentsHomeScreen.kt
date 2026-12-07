@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
@@ -66,6 +67,7 @@ import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOff
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.PushPin
@@ -235,6 +237,7 @@ fun AgentsHomeScreen(
     var projectMenuExpanded by remember { mutableStateOf(false) }
     var branchMenuExpanded by remember { mutableStateOf(false) }
     var isSearchOpen by rememberSaveable(initialSearchOpen) { mutableStateOf(initialSearchOpen) }
+    var isApprovalsSheetOpen by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var overrideDraftText by rememberSaveable(composerDraftOverride) {
         mutableStateOf(composerDraftOverride ?: "")
@@ -418,13 +421,9 @@ fun AgentsHomeScreen(
         }
     }
 
-    val needsApprovalSummary = remember(scopedSummaries, coordinator.isVerificationMode) {
-        scopedSummaries.firstOrNull {
+    val waitingApprovalSummaries = remember(scopedSummaries) {
+        scopedSummaries.filter {
             !it.isArchived && (it.pendingInteractionTitle != null || it.status == CortexStepStatus.WAITING || it.status == CortexStepStatus.BLOCKED)
-        } ?: if (coordinator.isVerificationMode) {
-            scopedSummaries.firstOrNull { it.cascadeId == "cas-rate-limiter" }
-        } else {
-            null
         }
     }
 
@@ -1214,27 +1213,39 @@ fun AgentsHomeScreen(
                             }
                         }
 
-                        // Needs approval banner directly above composer (hidden while `/` or `@` popup is open)
-                        if (homeSlashMatches.isEmpty() && homeMentionContext == null && showNeedsApprovalBanner && needsApprovalSummary != null) {
-                            val needsApprovalText = tr("Needs approval", "等待审批")
+                        // Needs approval floating capsule directly above composer (hidden while `/` or `@` popup is open)
+                        val firstWaitingSummary = waitingApprovalSummaries.firstOrNull()
+                        if (homeSlashMatches.isEmpty() && homeMentionContext == null && showNeedsApprovalBanner && firstWaitingSummary != null) {
+                            val approvalCount = waitingApprovalSummaries.size
+                            val hasMultipleApprovals = approvalCount > 1
+                            val needsApprovalText = tr("Needs approval", "待审批")
                             Surface(
-                                onClick = { onOpenConversation(needsApprovalSummary.cascadeId) },
+                                onClick = {
+                                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                    if (hasMultipleApprovals) {
+                                        isApprovalsSheetOpen = true
+                                    } else {
+                                        onOpenConversation(firstWaitingSummary.cascadeId)
+                                    }
+                                },
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 16.dp)
-                                    .padding(bottom = 14.dp)
-                                    .defaultMinSize(minHeight = 52.dp)
+                                    .padding(bottom = 12.dp)
+                                    .defaultMinSize(minHeight = 44.dp)
                                     .testTag("home-needs-approval-banner"),
-                                shape = RoundedCornerShape(18.dp),
-                                color = colors.surfaceAmberTint,
-                                border = BorderStroke(1.dp, colors.statusWaiting.copy(alpha = 0.22f)),
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                tonalElevation = 0.dp,
+                                shadowElevation = 0.dp,
+                                border = BorderStroke(1.dp, colors.cardBorder.copy(alpha = 0.72f)),
                             ) {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(9.dp),
                                 ) {
                                     StatusDot(
                                         color = colors.statusWaiting,
@@ -1254,21 +1265,52 @@ fun AgentsHomeScreen(
                                             withStyle(SpanStyle(color = colors.inkSecondary)) {
                                                 append(" · ")
                                             }
-                                            withStyle(SpanStyle(color = colors.inkReading)) {
-                                                append(coordinator.displayTitleForSummary(needsApprovalSummary))
+                                            withStyle(
+                                                SpanStyle(
+                                                    color = colors.inkReading,
+                                                    fontWeight = FontWeight.Medium,
+                                                ),
+                                            ) {
+                                                append(coordinator.displayTitleForSummary(firstWaitingSummary))
                                             }
                                         },
-                                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp),
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f),
                                     )
-                                    Icon(
-                                        imageVector = Icons.Rounded.ChevronRight,
-                                        contentDescription = tr("Open approval", "打开审批"),
-                                        tint = colors.inkLabel,
-                                        modifier = Modifier.size(20.dp),
-                                    )
+                                    if (hasMultipleApprovals) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = colors.statusWaiting.copy(alpha = 0.16f),
+                                            tonalElevation = 0.dp,
+                                            shadowElevation = 0.dp,
+                                            modifier = Modifier.testTag("home-needs-approval-count"),
+                                        ) {
+                                            Text(
+                                                text = "$approvalCount",
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                ),
+                                                color = colors.statusWaiting,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                            )
+                                        }
+                                        Icon(
+                                            imageVector = Icons.Rounded.KeyboardArrowUp,
+                                            contentDescription = tr("Show all approvals", "查看全部审批"),
+                                            tint = colors.inkSecondary,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Rounded.ChevronRight,
+                                            contentDescription = tr("Open approval", "打开审批"),
+                                            tint = colors.inkSecondary,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -2116,6 +2158,18 @@ fun AgentsHomeScreen(
             )
         }
 
+        if (isApprovalsSheetOpen) {
+            HomePendingApprovalsSheet(
+                coordinator = coordinator,
+                summaries = waitingApprovalSummaries,
+                onOpenConversation = { cascadeId ->
+                    isApprovalsSheetOpen = false
+                    onOpenConversation(cascadeId)
+                },
+                onDismiss = { isApprovalsSheetOpen = false },
+            )
+        }
+
         if (isSearchOpen) {
             GlobalSearchModalSheet(
                 coordinator = coordinator,
@@ -2128,6 +2182,393 @@ fun AgentsHomeScreen(
                 },
                 onDismiss = { isSearchOpen = false },
             )
+        }
+    }
+}
+
+@Composable
+private fun HomePendingApprovalsSheet(
+    coordinator: AntigravityCoreCoordinator,
+    summaries: List<CascadeSummary>,
+    onOpenConversation: (String) -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.antigravityColors
+    val colorScheme = MaterialTheme.colorScheme
+    val chatState by coordinator.chatState.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
+    val view = LocalView.current
+    var resolvingIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var isApprovingAll by remember { mutableStateOf(false) }
+
+    LaunchedEffect(summaries.size) {
+        if (summaries.isEmpty()) {
+            onDismiss()
+        }
+    }
+
+    val directApprovableSummaries = remember(summaries, chatState.stepsByCascadeId) {
+        summaries.filter { !coordinator.isWaitingConversationQuestionOnly(it) }
+    }
+
+    AntigravityMaterialSheetContainer(
+        onDismiss = onDismiss,
+        modifier = modifier,
+        sheetModifier = Modifier
+            .heightIn(max = 560.dp)
+            .testTag("home-pending-approvals-sheet"),
+        scrimTestTag = "home-pending-approvals-scrim",
+        shadowElevation = 0.dp,
+    ) {
+        // Sheet header: title + count + Approve All + Close
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 20.dp, end = 12.dp, top = 4.dp, bottom = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            StatusDot(
+                color = colors.statusWaiting,
+                size = 9.dp,
+                glow = false,
+            )
+            Text(
+                text = tr("Needs approval", "待审批"),
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold,
+                ),
+                color = colorScheme.onSurface,
+            )
+            Surface(
+                shape = CircleShape,
+                color = colors.statusWaiting.copy(alpha = 0.16f),
+                tonalElevation = 0.dp,
+                shadowElevation = 0.dp,
+            ) {
+                Text(
+                    text = "${summaries.size}",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    ),
+                    color = colors.statusWaiting,
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                )
+            }
+            Spacer(modifier = Modifier.weight(1f))
+            if (directApprovableSummaries.isNotEmpty()) {
+                Surface(
+                    onClick = {
+                        if (isApprovingAll) return@Surface
+                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        isApprovingAll = true
+                        val targets = directApprovableSummaries.map { it.cascadeId }
+                        scope.launch {
+                            try {
+                                for (cascadeId in targets) {
+                                    resolvingIds = resolvingIds + cascadeId
+                                    try {
+                                        coordinator.resolveHomeApproval(cascadeId = cascadeId, allow = true)
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (_: Throwable) {
+                                        // Continue resolving remaining approvals; failed item stays visible.
+                                    } finally {
+                                        resolvingIds = resolvingIds - cascadeId
+                                    }
+                                }
+                            } finally {
+                                isApprovingAll = false
+                            }
+                        }
+                    },
+                    enabled = !isApprovingAll,
+                    shape = CircleShape,
+                    color = colors.statusWaiting,
+                    tonalElevation = 0.dp,
+                    shadowElevation = 0.dp,
+                    modifier = Modifier.testTag("btn-approve-all-home"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        if (isApprovingAll) {
+                            CircularProgressIndicator(
+                                strokeWidth = 1.8.dp,
+                                color = Color.White,
+                                modifier = Modifier.size(13.dp),
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+                        Text(
+                            text = tr("Approve All", "全部批准"),
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            color = Color.White,
+                        )
+                    }
+                }
+            }
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .size(36.dp)
+                    .testTag("btn-close-approvals-sheet"),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = tr("Close", "关闭"),
+                    tint = colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+
+        HorizontalDivider(color = colors.subtleDivider)
+
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f, fill = false),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            items(summaries, key = { it.cascadeId }) { summary ->
+                val isQuestionOnly = coordinator.isWaitingConversationQuestionOnly(summary)
+                val isResolving = summary.cascadeId in resolvingIds || (isApprovingAll && !isQuestionOnly)
+                val previewText = coordinator.waitingApprovalPreview(summary).orEmpty()
+                val displayTitle = coordinator.displayTitleForSummary(summary)
+                val projectLabel = AntigravityCloudDetector.displayProjectLabel(
+                    rawSlug = summary.projectSlug,
+                    fallback = tr("Recent", "最近"),
+                )
+
+                Surface(
+                    onClick = { onOpenConversation(summary.cascadeId) },
+                    shape = RoundedCornerShape(18.dp),
+                    color = colorScheme.surfaceContainer,
+                    tonalElevation = 0.dp,
+                    shadowElevation = 0.dp,
+                    border = BorderStroke(1.dp, colors.cardBorder.copy(alpha = 0.72f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("home-approval-item-${summary.cascadeId}"),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Text(
+                                    text = displayTitle,
+                                    style = MaterialTheme.typography.bodyLarge.copy(
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
+                                    color = colors.inkReading,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = if (summary.isCloud) Icons.Rounded.Cloud else Icons.Rounded.Folder,
+                                        contentDescription = null,
+                                        tint = if (summary.isCloud) colors.accentPeriwinkle else colors.inkMuted,
+                                        modifier = Modifier.size(12.dp),
+                                    )
+                                    Text(
+                                        text = projectLabel,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                                        color = colors.inkSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            Icon(
+                                imageVector = Icons.Rounded.ChevronRight,
+                                contentDescription = tr("Open conversation", "打开会话"),
+                                tint = colors.inkMuted,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+
+                        if (previewText.isNotBlank()) {
+                            Text(
+                                text = previewText,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontSize = 13.sp,
+                                    lineHeight = 18.sp,
+                                ),
+                                color = colors.inkSecondary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.End,
+                        ) {
+                            if (isQuestionOnly) {
+                                Surface(
+                                    onClick = { onOpenConversation(summary.cascadeId) },
+                                    shape = CircleShape,
+                                    color = colors.accentPeriwinkle.copy(alpha = 0.14f),
+                                    tonalElevation = 0.dp,
+                                    shadowElevation = 0.dp,
+                                    modifier = Modifier.testTag("btn-approval-reply-${summary.cascadeId}"),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Text(
+                                            text = tr("Reply", "去回复"),
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontSize = 12.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                            ),
+                                            color = colors.accentPeriwinkle,
+                                        )
+                                        Icon(
+                                            imageVector = Icons.Rounded.ChevronRight,
+                                            contentDescription = null,
+                                            tint = colors.accentPeriwinkle,
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                    }
+                                }
+                            } else {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Surface(
+                                        onClick = {
+                                            if (isResolving) return@Surface
+                                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                            resolvingIds = resolvingIds + summary.cascadeId
+                                            scope.launch {
+                                                try {
+                                                    coordinator.resolveHomeApproval(cascadeId = summary.cascadeId, allow = false)
+                                                } catch (e: CancellationException) {
+                                                    throw e
+                                                } catch (_: Throwable) {
+                                                    // Keep item visible on RPC failure.
+                                                } finally {
+                                                    resolvingIds = resolvingIds - summary.cascadeId
+                                                }
+                                            }
+                                        },
+                                        enabled = !isResolving,
+                                        shape = CircleShape,
+                                        color = colors.surfaceElevated,
+                                        tonalElevation = 0.dp,
+                                        shadowElevation = 0.dp,
+                                        border = BorderStroke(1.dp, colors.cardBorder),
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .testTag("btn-approval-deny-${summary.cascadeId}"),
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Close,
+                                                contentDescription = tr("Deny", "拒绝"),
+                                                tint = colors.inkSecondary,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
+                                    }
+                                    Surface(
+                                        onClick = {
+                                            if (isResolving) return@Surface
+                                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                            resolvingIds = resolvingIds + summary.cascadeId
+                                            scope.launch {
+                                                try {
+                                                    coordinator.resolveHomeApproval(cascadeId = summary.cascadeId, allow = true)
+                                                } catch (e: CancellationException) {
+                                                    throw e
+                                                } catch (_: Throwable) {
+                                                    // Keep item visible on RPC failure.
+                                                } finally {
+                                                    resolvingIds = resolvingIds - summary.cascadeId
+                                                }
+                                            }
+                                        },
+                                        enabled = !isResolving,
+                                        shape = CircleShape,
+                                        color = colors.statusWaiting,
+                                        tonalElevation = 0.dp,
+                                        shadowElevation = 0.dp,
+                                        modifier = Modifier
+                                            .defaultMinSize(minHeight = 34.dp)
+                                            .testTag("btn-approval-approve-${summary.cascadeId}"),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        ) {
+                                            if (isResolving) {
+                                                CircularProgressIndicator(
+                                                    strokeWidth = 1.8.dp,
+                                                    color = Color.White,
+                                                    modifier = Modifier.size(13.dp),
+                                                )
+                                            } else {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Check,
+                                                    contentDescription = null,
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(14.dp),
+                                                )
+                                            }
+                                            Text(
+                                                text = tr("Approve", "批准"),
+                                                style = MaterialTheme.typography.labelMedium.copy(
+                                                    fontSize = 12.5.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                ),
+                                                color = Color.White,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

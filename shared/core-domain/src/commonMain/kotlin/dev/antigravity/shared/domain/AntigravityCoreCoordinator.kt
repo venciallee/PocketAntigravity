@@ -4413,6 +4413,108 @@ public class AntigravityCoreCoordinator(
         return dispatched
     }
 
+    public fun waitingStepForConversation(cascadeId: String): CascadeStep? {
+        if (cascadeId.isBlank()) return null
+        val subagent = chatStore.state.value.pendingSubagentWaitingStepsByCascadeId[cascadeId]
+            ?.lastOrNull { it.isWaitingForUser }
+        if (subagent != null) return subagent
+        val steps = chatStore.state.value.stepsByCascadeId[cascadeId].orEmpty()
+        steps.lastOrNull { it.isWaitingForUser && it.effectiveRequestedInteraction != null }?.let { return it }
+        steps.lastOrNull { it.isWaitingForUser }?.let { return it }
+        val summary = syncState.value.summaries.firstOrNull {
+            it.cascadeId == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, cascadeId)
+        }
+        return summary?.pendingWaitingSteps?.lastOrNull { it.isWaitingForUser }
+    }
+
+    public fun isWaitingConversationQuestionOnly(summary: CascadeSummary): Boolean {
+        val kind = waitingStepForConversation(summary.cascadeId)?.effectiveRequestedInteraction?.kind
+            ?: return false
+        return kind == dev.antigravity.shared.model.RequestedInteraction.MemberKind.ASK_QUESTION ||
+            kind == dev.antigravity.shared.model.RequestedInteraction.MemberKind.ELICITATION
+    }
+
+    public fun waitingApprovalPreview(summary: CascadeSummary): String? {
+        waitingStepForConversation(summary.cascadeId)?.let { step ->
+            WaitingInteractionPreviewFormatter.formatPreview(step)?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+        }
+        return summary.pendingInteractionTitle?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
+    /**
+     * Resolves a pending approval for [cascadeId] directly from the Home screen without navigating
+     * into the conversation. Returns `true` when approved/denied, or `false` when the pending
+     * interaction requires manual reply (e.g. `ASK_QUESTION`) or could not be resolved.
+     */
+    @Throws(Throwable::class)
+    public suspend fun resolveHomeApproval(
+        cascadeId: String,
+        allow: Boolean,
+    ): Boolean {
+        val targetCid = cascadeId.trim()
+        if (targetCid.isEmpty()) return false
+        val summary = syncState.value.summaries.firstOrNull {
+            it.cascadeId == targetCid || AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, targetCid)
+        }
+        val resolvedCid = summary?.cascadeId ?: targetCid
+        val existingStep = waitingStepForConversation(resolvedCid)
+        val existingKind = existingStep?.effectiveRequestedInteraction?.kind
+        if (existingKind == dev.antigravity.shared.model.RequestedInteraction.MemberKind.ASK_QUESTION ||
+            existingKind == dev.antigravity.shared.model.RequestedInteraction.MemberKind.ELICITATION
+        ) {
+            return false
+        }
+        if (isVerificationMode || connectionStore.activeClient() == null) {
+            val stepIdx = existingStep?.stepIndex ?: (summary?.currentStepIndex ?: 0)
+            chatStore.resolveWaitingInteractionLocally(resolvedCid, stepIndex = stepIdx, approved = allow)
+            if (summary != null) {
+                conversationSyncStore.upsertSummary(
+                    summary.copy(
+                        status = if (allow) CortexStepStatus.DONE else CortexStepStatus.CANCELLED,
+                        statusSubtitle = if (allow) "Approved" else "Denied · Awaiting instructions",
+                        pendingInteractionTitle = null,
+                        pendingWaitingSteps = emptyList(),
+                        blockedSubagentCount = 0,
+                        updatedAtEpochMs = currentTimeMillis(),
+                    ),
+                )
+            }
+            return true
+        }
+        val resolvedStep = existingStep ?: run {
+            val isCloud = isSummaryCloudRuntime(resolvedCid, summary)
+            val refreshed = try {
+                forceSyncSteps(
+                    cascadeId = resolvedCid,
+                    knownStepCount = summary?.stepCount ?: 0,
+                    isCloud = isCloud,
+                    instanceUuidOverride = summary?.originInstanceUuid,
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                emptyList()
+            }
+            refreshed.lastOrNull { it.isWaitingForUser && it.effectiveRequestedInteraction != null }
+                ?: refreshed.lastOrNull { it.isWaitingForUser }
+        } ?: return false
+        val kind = resolvedStep.effectiveRequestedInteraction?.kind
+        if (kind == dev.antigravity.shared.model.RequestedInteraction.MemberKind.ASK_QUESTION ||
+            kind == dev.antigravity.shared.model.RequestedInteraction.MemberKind.ELICITATION
+        ) {
+            return false
+        }
+        resolveWaitingInteraction(
+            cascadeId = resolvedCid,
+            stepIndex = resolvedStep.stepIndex,
+            decision = if (allow) InteractionDecision.AllowOnce else InteractionDecision.Reject,
+            workspaceUri = summary?.workspaceUri,
+            instanceUuidOverride = summary?.originInstanceUuid,
+            stepOverride = resolvedStep,
+        )
+        return true
+    }
+
     @Throws(Throwable::class)
     public suspend fun cancelActiveTurn(
         cascadeId: String,
