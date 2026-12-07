@@ -338,15 +338,22 @@ extension AntigravityRPCClient {
             let isElicitation = (reqInt["askQuestion"] == nil && reqInt["ask_question"] == nil && reqInt["elicitation"] != nil)
             let primaryQ = qaInt["questions"]?.arrayValue?.first?.objectValue ?? qaInt
             let rawOptions = primaryQ["options"]?.arrayValue ?? []
-            let options: [String] = rawOptions.compactMap { item in
-                if let s = nonEmptyString(item.stringValue) { return s }
-                if let o = item.objectValue {
-                    return nonEmptyString(o["label"]?.stringValue)
+            var options: [String] = []
+            var optIdByLabel: [String: String] = [:]
+            for item in rawOptions {
+                if let s = nonEmptyString(item.stringValue) {
+                    options.append(s)
+                } else if let o = item.objectValue {
+                    let optId = nonEmptyString(o["id"]?.stringValue) ?? nonEmptyString(o["value"]?.stringValue)
+                    let optText = nonEmptyString(o["label"]?.stringValue)
                         ?? nonEmptyString(o["text"]?.stringValue)
                         ?? nonEmptyString(o["title"]?.stringValue)
-                        ?? nonEmptyString(o["value"]?.stringValue)
+                    guard let label = optText ?? optId else { continue }
+                    options.append(label)
+                    if let optId {
+                        optIdByLabel[label] = optId
+                    }
                 }
-                return nil
             }
             let questionText = nonEmptyString(primaryQ["question"]?.stringValue)
                 ?? nonEmptyString(qaInt["question"]?.stringValue)
@@ -358,7 +365,8 @@ extension AntigravityRPCClient {
                 askQuestion: AskQuestionInteractionSpec(
                     question: questionText,
                     options: options,
-                    isMultiSelect: primaryQ["isMultiSelect"]?.boolValue ?? qaInt["isMultiSelect"]?.boolValue ?? false
+                    isMultiSelect: primaryQ["isMultiSelect"]?.boolValue ?? qaInt["isMultiSelect"]?.boolValue ?? false,
+                    optionIdByLabel: optIdByLabel
                 ),
                 rawMemberKey: isElicitation ? "elicitation" : "askQuestion",
                 rawSummary: questionText

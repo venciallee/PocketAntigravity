@@ -521,7 +521,8 @@ enum KmpModelConverters {
                 AntigravityData.AskQuestionInteractionSpec(
                     question: qa.question,
                     options: qa.options,
-                    isMultiSelect: qa.isMultiSelect
+                    isMultiSelect: qa.isMultiSelect,
+                    optionIdByLabel: qa.optionIdByLabel
                 )
             },
             executeUrl: kmp.executeUrl.map { eu in
@@ -769,7 +770,8 @@ enum KmpModelConverters {
             permShellName: req?.permission?.shellName,
             sourceCascadeId: step.sourceCascadeId,
             subagentRole: step.subagentRole,
-            subagentTypeName: step.subagentTypeName
+            subagentTypeName: step.subagentTypeName,
+            askQuestionOptionIdByLabel: req?.askQuestion?.optionIdByLabel ?? [:]
         )
     }
 

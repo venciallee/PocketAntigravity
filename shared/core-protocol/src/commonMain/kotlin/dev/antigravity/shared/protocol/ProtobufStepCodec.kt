@@ -2044,13 +2044,22 @@ public object ProtobufStepCodec {
                     val entryBytes = extractMessageField(nested, 1)
                     val entryQuestion = entryBytes?.let { nonEmpty(extractStringField(it, 1)) }
                     val spec = if (entryBytes != null && entryQuestion != null) {
-                        val opts = extractRepeatedMessageField(entryBytes, 2).mapNotNull { optBytes ->
-                            nonEmpty(extractStringField(optBytes, 2)) ?: nonEmpty(extractStringField(optBytes, 1))
+                        val opts = mutableListOf<String>()
+                        val optIdByLabel = linkedMapOf<String, String>()
+                        for (optBytes in extractRepeatedMessageField(entryBytes, 2)) {
+                            val optId = nonEmpty(extractStringField(optBytes, 1))
+                            val optText = nonEmpty(extractStringField(optBytes, 2))
+                            val label = optText ?: optId ?: continue
+                            opts.add(label)
+                            if (optId != null) {
+                                optIdByLabel[label] = optId
+                            }
                         }
                         AskQuestionInteractionSpec(
                             question = entryQuestion,
                             options = opts,
                             isMultiSelect = (extractVarintField(entryBytes, 3) ?: 0UL) != 0UL,
+                            optionIdByLabel = optIdByLabel,
                         )
                     } else {
                         AskQuestionInteractionSpec(

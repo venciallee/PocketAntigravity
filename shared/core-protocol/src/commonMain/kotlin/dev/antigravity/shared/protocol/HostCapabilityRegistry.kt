@@ -641,6 +641,24 @@ public object ProtocolCompatibilityEngine {
     }
 
     /**
+     * Returns `true` when `HandleCascadeUserInteraction` fails because the waiting step's input gate
+     * is no longer registered on `language_server` (e.g. HTTP 500
+     * `[2,"input not registered for step 4 (error ID: ...)"]`) because the turn already advanced,
+     * timed out, or was resolved on another client.
+     */
+    public fun isInteractionInputNotRegisteredResponse(body: String): Boolean {
+        val lower = body.lowercase()
+        return lower.contains("input not registered")
+    }
+
+    public fun isInteractionInputNotRegisteredError(error: Throwable): Boolean {
+        if (error is AntigravityRpcError.HttpError) {
+            return isInteractionInputNotRegisteredResponse(error.body)
+        }
+        return isInteractionInputNotRegisteredResponse(error.message.orEmpty())
+    }
+
+    /**
      * Returns `true` when a Google Cloud Relay `ProxyCommand` error indicates the target Desktop
      * instance is no longer registered or reachable (for example, Boq HTTP 400
      * `[9,"instance not registered",[["type.googleapis.com/google.rpc.ErrorInfo",...]]]`).

@@ -2088,7 +2088,8 @@ public struct CascadeStepCellView: View {
     }
 
     private var stepBodyContent: some View {
-        let effectiveWaitingReq = step.isWaitingForUser ? step.effectiveRequestedInteraction : nil
+        let isActiveWaiting = step.isWaitingForUser && !CascadeStep.isSupersededWaitingStep(step, in: store.activeSteps)
+        let effectiveWaitingReq = isActiveWaiting ? step.effectiveRequestedInteraction : nil
         return VStack(alignment: .leading, spacing: 8) {
             switch step.type {
             case .userInput:

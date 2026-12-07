@@ -275,6 +275,7 @@ public object KmpBridgeHelpers {
         sourceCascadeId: String? = null,
         subagentRole: String? = null,
         subagentTypeName: String? = null,
+        askQuestionOptionIdByLabel: Map<String, String> = emptyMap(),
     ): CascadeStep {
         val rcPayload = if (!runCommandLine.isNullOrEmpty() || !runCommandProposed.isNullOrEmpty()) {
             RunCommandPayload(
@@ -319,6 +320,7 @@ public object KmpBridgeHelpers {
                         question = it,
                         options = askQuestionOptions,
                         isMultiSelect = askQuestionMultiSelect,
+                        optionIdByLabel = askQuestionOptionIdByLabel,
                     )
                 },
                 executeUrl = executeUrl?.let {

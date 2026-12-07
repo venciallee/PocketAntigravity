@@ -146,6 +146,7 @@ public data class AskQuestionInteractionSpec(
     public val question: String,
     public val options: List<String>,
     public val isMultiSelect: Boolean = false,
+    public val optionIdByLabel: Map<String, String> = emptyMap(),
 )
 
 @Serializable

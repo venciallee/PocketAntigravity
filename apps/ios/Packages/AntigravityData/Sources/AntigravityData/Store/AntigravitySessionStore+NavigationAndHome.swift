@@ -973,7 +973,7 @@ extension AntigravitySessionStore {
     public func pendingWaitingSteps(for cascadeId: String) -> [CascadeStep] {
         var out: [CascadeStep] = []
         var seen = Set<String>()
-        for step in (stepsByCascadeId[cascadeId] ?? []) where step.isWaitingForUser {
+        for step in CascadeStep.activeMainWaitingSteps(in: stepsByCascadeId[cascadeId] ?? []) {
             if seen.insert(step.waitingInteractionKey).inserted {
                 out.append(step)
             }

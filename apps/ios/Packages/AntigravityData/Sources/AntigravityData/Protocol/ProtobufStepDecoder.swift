@@ -1891,12 +1891,24 @@ public enum ProtobufStepCodec {
                 let spec: AskQuestionInteractionSpec
                 if let entryData = extractMessageField(nested, targetField: 1),
                    let entryQuestion = nonEmpty(extractStringField(entryData, targetField: 1)) {
-                    let opts = extractRepeatedMessageField(entryData, targetField: 2).compactMap { optData in
-                        nonEmpty(extractStringField(optData, targetField: 2))
-                            ?? nonEmpty(extractStringField(optData, targetField: 1))
+                    var opts: [String] = []
+                    var optIdByLabel: [String: String] = [:]
+                    for optData in extractRepeatedMessageField(entryData, targetField: 2) {
+                        let optId = nonEmpty(extractStringField(optData, targetField: 1))
+                        let optText = nonEmpty(extractStringField(optData, targetField: 2))
+                        guard let label = optText ?? optId else { continue }
+                        opts.append(label)
+                        if let optId {
+                            optIdByLabel[label] = optId
+                        }
                     }
                     let multi = (extractVarintField(entryData, targetField: 3) ?? 0) != 0
-                    spec = AskQuestionInteractionSpec(question: entryQuestion, options: opts, isMultiSelect: multi)
+                    spec = AskQuestionInteractionSpec(
+                        question: entryQuestion,
+                        options: opts,
+                        isMultiSelect: multi,
+                        optionIdByLabel: optIdByLabel
+                    )
                 } else {
                     let q = extractStringField(nested, targetField: 1) ?? "Clarification needed"
                     let opts = extractRepeatedStringField(nested, targetField: 2)

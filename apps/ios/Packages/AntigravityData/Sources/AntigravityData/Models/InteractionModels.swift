@@ -246,11 +246,33 @@ public struct AskQuestionInteractionSpec: Codable, Sendable, Equatable {
     public var question: String
     public var options: [String]
     public var isMultiSelect: Bool
+    public var optionIdByLabel: [String: String]
 
-    public init(question: String, options: [String], isMultiSelect: Bool = false) {
+    public init(
+        question: String,
+        options: [String],
+        isMultiSelect: Bool = false,
+        optionIdByLabel: [String: String] = [:]
+    ) {
         self.question = question
         self.options = options
         self.isMultiSelect = isMultiSelect
+        self.optionIdByLabel = optionIdByLabel
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case question
+        case options
+        case isMultiSelect
+        case optionIdByLabel
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.question = try c.decode(String.self, forKey: .question)
+        self.options = try c.decode([String].self, forKey: .options)
+        self.isMultiSelect = try c.decodeIfPresent(Bool.self, forKey: .isMultiSelect) ?? false
+        self.optionIdByLabel = try c.decodeIfPresent([String: String].self, forKey: .optionIdByLabel) ?? [:]
     }
 }
 

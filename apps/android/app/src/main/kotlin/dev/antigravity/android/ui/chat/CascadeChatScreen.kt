@@ -669,8 +669,7 @@ fun CascadeChatScreen(
         activeSummary?.pendingWaitingSteps,
         activeCascadeId,
     ) {
-        val mainKeys = chatState.activeSteps
-            .filter { it.isWaitingForUser }
+        val mainKeys = CascadeStep.activeMainWaitingSteps(chatState.activeSteps)
             .mapTo(HashSet()) { it.waitingInteractionKey }
         val fromChat = chatState.pendingSubagentWaitingStepsByCascadeId[activeCascadeId].orEmpty()
         val fromSummary = activeSummary?.pendingWaitingSteps.orEmpty()
@@ -680,7 +679,7 @@ fun CascadeChatScreen(
     }
     val pendingWaitingStep = remember(chatState.activeSteps, pendingSubagentWaitingSteps) {
         pendingSubagentWaitingSteps.lastOrNull()
-            ?: chatState.activeSteps.lastOrNull { it.isWaitingForUser }
+            ?: CascadeStep.activeMainWaitingSteps(chatState.activeSteps).lastOrNull()
     }
 
     var approvalCommandDetailPreview by remember(activeCascadeId) {
@@ -3129,6 +3128,7 @@ fun CascadeChatScreen(
                                         (step.isErrorMessageStep || step.status == CortexStepStatus.ERROR) &&
                                         CascadeStep.canRetryErrorStep(chatState.activeSteps, step.stepIndex),
                                     isVerificationMode = coordinator.isVerificationMode,
+                                    isSupersededWaiting = CascadeStep.isSupersededWaitingStep(step, chatState.activeSteps),
                                     isDockedLiveApproval = !coordinator.isVerificationMode &&
                                         pendingWaitingStep?.stepIndex == step.stepIndex &&
                                         step.effectiveRequestedInteraction?.let { req ->
@@ -3974,12 +3974,14 @@ private fun CascadeStepItemView(
     retryingStatus: OutboxRetryStatus? = null,
     onRetryFailedSend: () -> Unit = {},
     onDismissFailedSend: () -> Unit = {},
+    isSupersededWaiting: Boolean = false,
 ) {
-    val effectiveInteraction = step.effectiveRequestedInteraction
+    val isActiveWaiting = step.isWaitingForUser && !isSupersededWaiting
+    val effectiveInteraction = if (isActiveWaiting) step.effectiveRequestedInteraction else null
     when {
         // 0. Live active waiting step whose approval card is docked directly above the composer:
         // render a calm transcript status line matching Antigravity Browser (zero duplicate cards).
-        isDockedLiveApproval && step.isWaitingForUser && effectiveInteraction != null -> {
+        isDockedLiveApproval && isActiveWaiting && effectiveInteraction != null -> {
             val colors = LocalAntigravityColors.current
             val activityTitle = effectiveInteraction.permission?.actionDescription?.trim()?.takeIf { it.isNotEmpty() }
                 ?: step.displayToolSummary?.trim()?.takeIf { it.isNotEmpty() }
@@ -4013,7 +4015,7 @@ private fun CascadeStepItemView(
         // except when upstream 2.38 requests a scoped PERMISSION interaction such as unsandboxed/command)
         (step.type == CortexStepType.RUN_COMMAND &&
             (step.runCommand != null || effectiveInteraction?.kind == RequestedInteraction.MemberKind.RUN_COMMAND) &&
-            !(step.isWaitingForUser && effectiveInteraction?.kind == RequestedInteraction.MemberKind.PERMISSION)) -> {
+            !(isActiveWaiting && effectiveInteraction?.kind == RequestedInteraction.MemberKind.PERMISSION)) -> {
             CommandApprovalCard(
                 step = step,
                 isVerificationMode = isVerificationMode,
@@ -4024,7 +4026,7 @@ private fun CascadeStepItemView(
 
         // 2. Unified Inline Approval Gate (covers ALL waiting steps: PERMISSION incl. command/unsandboxed,
         // FILE_PERMISSION, MCP, BROWSER/URL, WORKFLOW_SCRIPT, DEPLOY, and unrecognized future schemas)
-        step.isWaitingForUser && effectiveInteraction != null -> {
+        isActiveWaiting && effectiveInteraction != null -> {
             GenericFallbackInteractionCard(
                 step = step,
                 requested = effectiveInteraction,

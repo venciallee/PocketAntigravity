@@ -62,6 +62,7 @@ import dev.antigravity.android.core.ui.theme.LocalAntigravityColors
 import dev.antigravity.android.core.ui.theme.LocalAppLanguage
 import dev.antigravity.android.core.ui.theme.tr
 import dev.antigravity.shared.domain.AntigravityCoreCoordinator
+import dev.antigravity.shared.model.InteractionDecision
 import dev.antigravity.shared.model.StructuredQuestionStepItem
 import kotlinx.coroutines.launch
 
@@ -433,7 +434,29 @@ fun StructuredQuestionScreen(
                                 if (!isLastStep) {
                                     coordinator.chatStore.setActiveQuestionStepIndex(activeIdx + 1)
                                 } else {
+                                    val waiting = chatState.activePendingWaitingStep
+                                    val combinedOptions = questions.flatMap { q ->
+                                        q.options.filter { it in q.selectedOptions }.ifEmpty { q.selectedOptions.sorted() }
+                                    }
+                                    val combinedWriteIn = questions
+                                        .map { it.customWriteIn.trim() }
+                                        .filter { it.isNotEmpty() }
+                                        .joinToString("; ")
+                                        .takeIf { it.isNotEmpty() }
                                     scope.launch {
+                                        if (!coordinator.isVerificationMode && waiting != null) {
+                                            runCatching {
+                                                coordinator.resolveWaitingInteraction(
+                                                    cascadeId = chatState.activeCascadeId,
+                                                    stepIndex = waiting.stepIndex,
+                                                    decision = InteractionDecision.AnswerQuestion(
+                                                        selectedOptions = combinedOptions,
+                                                        customWriteIn = combinedWriteIn,
+                                                    ),
+                                                    stepOverride = waiting,
+                                                )
+                                            }
+                                        }
                                         submittedBanner = lang.t(
                                             "Decisions submitted to Gemini 4 Neon",
                                             "已将选择提交给 Gemini 4 Neon",
