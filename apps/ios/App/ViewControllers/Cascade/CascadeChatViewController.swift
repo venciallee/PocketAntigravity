@@ -3049,7 +3049,7 @@ private struct CascadeScrollToBottomOverlayHost: ViewModifier {
             isVisible: isEligible && overlayState.isContentOccludedBelowComposer,
             accessibilityLabel: accessibilityLabel,
             isAnimated: isAnimated,
-            action: action
+            onScrollToBottom: action
         )
     }
 }
