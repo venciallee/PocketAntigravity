@@ -866,6 +866,8 @@ public final class AntigravitySessionStore {
     internal var kmpTrackedFailedSendCascadeIds: Set<String> = []
     internal var kmpPendingOutboxCount: Int = 0
     internal var liveStepPersistDebounceTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored internal var liveStepPersistInFlightTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored internal var liveStepPersistGenerationByCascadeId: [String: UInt64] = [:]
     @ObservationIgnored internal var lastStepsPersistedAtByCascadeId: [String: Date] = [:]
     @ObservationIgnored internal var lastPersistedStepCountByCascadeId: [String: Int] = [:]
     internal var rpcClient: AntigravityRPCClient?
@@ -1993,13 +1995,52 @@ public final class AntigravitySessionStore {
             }
         }
         guard !targets.isEmpty else { return }
-        let storeRef = projectionStore
         let now = Date()
         for cid in targets {
             guard let steps = stepsByCascadeId[cid], !steps.isEmpty else { continue }
             markStepsPersistedToDisk(steps, for: cid, at: now)
-            Task {
-                await storeRef.saveProjectedSteps(steps, for: cid)
+            enqueueSerializedStepsPersist(steps, for: cid)
+        }
+    }
+
+    /// Serializes live step disk writes per `cascadeId` with a monotonic generation counter so a slower
+    /// `.utility` frame can never overtake and overwrite a newer background flush in `LocalProjectionStore`.
+    private func enqueueSerializedStepsPersist(_ steps: [CascadeStep], for cascadeId: String) {
+        guard !cascadeId.isEmpty, !steps.isEmpty else { return }
+        let generation = (liveStepPersistGenerationByCascadeId[cascadeId] ?? 0) &+ 1
+        liveStepPersistGenerationByCascadeId[cascadeId] = generation
+        let previousTask = liveStepPersistInFlightTasks[cascadeId]
+        previousTask?.cancel()
+        let storeRef = projectionStore
+        let task = Task.detached(priority: .utility) { [weak self] in
+            await previousTask?.value
+            guard !Task.isCancelled else { return }
+            let isLatest = await MainActor.run { [weak self] in
+                self?.liveStepPersistGenerationByCascadeId[cascadeId] == generation
+            }
+            guard isLatest, !Task.isCancelled else { return }
+            let canonical = CascadeStep.canonicalizeSteps(steps)
+            guard (canonical.first?.stepIndex ?? 0) == 0 else { return }
+            await storeRef.saveProjectedSteps(canonical, for: cascadeId)
+            await MainActor.run { [weak self] in
+                guard let self, self.liveStepPersistGenerationByCascadeId[cascadeId] == generation else { return }
+                self.liveStepPersistInFlightTasks.removeValue(forKey: cascadeId)
+            }
+        }
+        liveStepPersistInFlightTasks[cascadeId] = task
+    }
+
+    internal func waitForPendingStepsPersistenceForTesting(for cascadeId: String? = nil) async {
+        if let cascadeId {
+            while let task = liveStepPersistInFlightTasks[cascadeId] {
+                await task.value
+            }
+            return
+        }
+        while !liveStepPersistInFlightTasks.isEmpty {
+            let tasks = Array(liveStepPersistInFlightTasks.values)
+            for task in tasks {
+                await task.value
             }
         }
     }
@@ -2019,28 +2060,20 @@ public final class AntigravitySessionStore {
             || prevCount == nil
             || prevCount != steps.count
             || (prevTime.map { now.timeIntervalSince($0) >= 2.0 } ?? true)
-        let storeRef = projectionStore
         if shouldFlushNow {
             markStepsPersistedToDisk(steps, for: cascadeId, at: now)
             liveStepPersistDebounceTasks.removeValue(forKey: cascadeId)
-            Task.detached(priority: .utility) {
-                let canonical = CascadeStep.canonicalizeSteps(steps)
-                guard (canonical.first?.stepIndex ?? 0) == 0 else { return }
-                await storeRef.saveProjectedSteps(canonical, for: cascadeId)
-            }
+            enqueueSerializedStepsPersist(steps, for: cascadeId)
             return
         }
         liveStepPersistDebounceTasks[cascadeId] = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 1_000_000_000)
             guard !Task.isCancelled else { return }
-            let canonical = await Task.detached(priority: .utility) {
-                CascadeStep.canonicalizeSteps(steps)
-            }.value
-            guard !Task.isCancelled, (canonical.first?.stepIndex ?? 0) == 0 else { return }
-            await storeRef.saveProjectedSteps(canonical, for: cascadeId)
-            await MainActor.run {
-                self?.markStepsPersistedToDisk(steps, for: cascadeId)
-                _ = self?.liveStepPersistDebounceTasks.removeValue(forKey: cascadeId)
+            await MainActor.run { [weak self] in
+                guard let self, !Task.isCancelled else { return }
+                self.markStepsPersistedToDisk(steps, for: cascadeId)
+                _ = self.liveStepPersistDebounceTasks.removeValue(forKey: cascadeId)
+                self.enqueueSerializedStepsPersist(steps, for: cascadeId)
             }
         }
     }

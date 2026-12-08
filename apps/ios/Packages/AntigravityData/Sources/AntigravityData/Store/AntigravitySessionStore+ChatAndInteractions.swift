@@ -1271,6 +1271,8 @@ extension AntigravitySessionStore {
             knownCloudCascadeIds.insert(newId)
         }
         liveStepPersistDebounceTasks.removeValue(forKey: oldId)?.cancel()
+        liveStepPersistInFlightTasks.removeValue(forKey: oldId)?.cancel()
+        liveStepPersistGenerationByCascadeId.removeValue(forKey: oldId)
         lastStepsPersistedAtByCascadeId.removeValue(forKey: oldId)
         lastPersistedStepCountByCascadeId.removeValue(forKey: oldId)
 

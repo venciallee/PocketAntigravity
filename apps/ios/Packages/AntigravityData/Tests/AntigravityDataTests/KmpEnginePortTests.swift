@@ -3091,10 +3091,11 @@ final class KmpEnginePortTests: XCTestCase {
                 isSnapshotComplete: false
             )
         )
-        // Immediately suspend for background (previously cancelled & dropped `step1More`!)
+        // Immediately suspend for background (previously cancelled & dropped `step1More`, or allowed the
+        // earlier `.utility` immediate-persist task to overtake and overwrite the flushed delta on disk!)
         store.suspendNetworkingForBackground()
 
-        try await Task.sleep(nanoseconds: 150_000_000)
+        await store.waitForPendingStepsPersistenceForTesting(for: cid)
 
         let coldReader = LocalProjectionStore(storageDirectory: tempDir)
         let savedOnDisk = await coldReader.loadProjectedSteps(cascadeId: cid)
@@ -3104,6 +3105,56 @@ final class KmpEnginePortTests: XCTestCase {
             "Initial streaming tokens... plus latest delta before background!",
             "suspendNetworkingForBackground must flush pending debounced streaming steps to disk"
         )
+
+        // Rapid burst regression: repeated immediate frame + debounced delta + background flush must never
+        // regress disk state to an older frame regardless of scheduler ordering.
+        for iteration in 1...10 {
+            let step1BurstOld = CascadeStep(
+                cascadeId: cid,
+                stepIndex: 1,
+                type: .plannerResponse,
+                status: .inProgress,
+                createdAt: Date(),
+                plannerResponse: PlannerResponsePayload(response: "Burst \(iteration) partial")
+            )
+            let step1BurstLatest = CascadeStep(
+                cascadeId: cid,
+                stepIndex: 1,
+                type: .plannerResponse,
+                status: .inProgress,
+                createdAt: Date(),
+                plannerResponse: PlannerResponsePayload(response: "Burst \(iteration) final delta")
+            )
+            store.isNetworkingSuspended = false
+            store.lastStepsPersistedAtByCascadeId[cid] = .distantPast
+            store.applyKmpLiveChatUpdate(
+                KmpLiveChatUpdate(
+                    cascadeId: cid,
+                    steps: [step0, step1BurstOld],
+                    totalLength: 2,
+                    runStatus: "CASCADE_RUN_STATUS_RUNNING",
+                    isSnapshotComplete: false
+                )
+            )
+            store.applyKmpLiveChatUpdate(
+                KmpLiveChatUpdate(
+                    cascadeId: cid,
+                    steps: [step0, step1BurstLatest],
+                    totalLength: 2,
+                    runStatus: "CASCADE_RUN_STATUS_RUNNING",
+                    isSnapshotComplete: false
+                )
+            )
+            store.suspendNetworkingForBackground()
+            await store.waitForPendingStepsPersistenceForTesting(for: cid)
+            let burstReader = LocalProjectionStore(storageDirectory: tempDir)
+            let burstDisk = await burstReader.loadProjectedSteps(cascadeId: cid)
+            XCTAssertEqual(
+                burstDisk.last?.plannerResponse?.response,
+                "Burst \(iteration) final delta",
+                "Older utility persist task must never overwrite newer background flush (iteration \(iteration))"
+            )
+        }
 
         // Clear in-memory `stepsByCascadeId` and verify `selectCascade` hydrates synchronously from read mirror
         store.stepsByCascadeId.removeAll()
