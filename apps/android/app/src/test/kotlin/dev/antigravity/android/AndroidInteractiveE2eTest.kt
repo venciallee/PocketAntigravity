@@ -9397,6 +9397,356 @@ class AndroidInteractiveE2eTest {
     }
 
     @Test
+    fun sendWhileScrolledUpInLongOffloadedChatLandsFlushAtBottom() {
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        try {
+            val macHost = dev.antigravity.shared.domain.EsddVerificationFixtures.macHost
+            coordinator.connectionStore.seedVerificationConnection(
+                activeHost = macHost,
+                knownHosts = listOf(macHost),
+                statusText = "Connected · MacBook Pro · 24ms",
+            )
+            coordinator.isVerificationMode = false
+            val cid = "long-offload-send-scroll-e2e-1"
+            val initialSteps = (0 until 60).map { idx ->
+                if (idx % 2 == 0) {
+                    CascadeStep(
+                        cascadeId = cid,
+                        stepIndex = idx,
+                        type = CortexStepType.USER_INPUT,
+                        status = CortexStepStatus.DONE,
+                        userInput = "Initial prompt #$idx",
+                    )
+                } else {
+                    CascadeStep(
+                        cascadeId = cid,
+                        stepIndex = idx,
+                        type = CortexStepType.PLANNER_RESPONSE,
+                        status = CortexStepStatus.DONE,
+                        plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(
+                            response = "Initial assistant reply #$idx spanning enough height to make the list scrollable.",
+                        ),
+                    )
+                }
+            }
+            coordinator.chatStore.seedFixtureSteps(
+                stepsByCascade = mapOf(cid to initialSteps),
+                questions = emptyList(),
+            )
+            coordinator.chatStore.setActiveCascade(cid, markLoadingIfEmpty = false)
+            coordinator.chatStore.setDraftInputText("")
+            coordinator.workspaceStore.clearComposerChips()
+
+            composeRule.setContent {
+                dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                    dev.antigravity.android.ui.chat.CascadeChatScreen(
+                        coordinator = coordinator,
+                        onBack = {},
+                        onOpenDiffReview = {},
+                        onOpenPlanReview = {},
+                        onOpenAddContext = {},
+                        onOpenModelAndMode = {},
+                        onOpenOverview = {},
+                        onOpenSideQuestion = {},
+                        onOpenSwarmBoard = {},
+                        onOpenVoiceMode = {},
+                        onBiometricPrompt = { _, onSuccess -> onSuccess() },
+                    )
+                }
+            }
+            composeRule.waitForIdle()
+
+            // Expand rendered window past 120 items so shouldOffloadRowFlatten == true (Dispatchers.Default).
+            val extendedSteps = initialSteps + (60 until 130).map { idx ->
+                if (idx % 2 == 0) {
+                    CascadeStep(
+                        cascadeId = cid,
+                        stepIndex = idx,
+                        type = CortexStepType.USER_INPUT,
+                        status = CortexStepStatus.DONE,
+                        userInput = "Extended prompt #$idx",
+                    )
+                } else {
+                    CascadeStep(
+                        cascadeId = cid,
+                        stepIndex = idx,
+                        type = CortexStepType.PLANNER_RESPONSE,
+                        status = CortexStepStatus.DONE,
+                        plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(
+                            response = "Extended assistant reply #$idx for async row flatten verification.",
+                        ),
+                    )
+                }
+            }
+            coordinator.chatStore.applyLiveSteps(cid, extendedSteps)
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodesWithText("Extended assistant reply #129", substring = true, useUnmergedTree = true)
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.waitForIdle()
+
+            // Scroll far up so auto-scroll unpins and btn-scroll-to-bottom appears.
+            composeRule.onNodeWithTag("chat-steps-list").performScrollToIndex(2)
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("btn-scroll-to-bottom").assertIsDisplayed()
+
+            // Send a message while scrolled up in a >120-item offloaded chat.
+            val sentPrompt = "Verify offloaded >120-item chat lands flush at bottom"
+            composeRule.onNodeWithTag("composer-text-input").performTextInput(sentPrompt)
+            composeRule.onNodeWithTag("composer-btn-send").performClick()
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodesWithText(sentPrompt, useUnmergedTree = true)
+                    .fetchSemanticsNodes().isNotEmpty() &&
+                    composeRule.onAllNodesWithTag("btn-scroll-to-bottom")
+                        .fetchSemanticsNodes().isEmpty()
+            }
+            composeRule.waitForIdle()
+
+            composeRule.onNodeWithText(sentPrompt, useUnmergedTree = true).assertIsDisplayed()
+            assertEquals(
+                "Sending while scrolled up in >120-item offloaded chat must land flush at bottom",
+                0,
+                composeRule.onAllNodesWithTag("btn-scroll-to-bottom").fetchSemanticsNodes().size,
+            )
+        } finally {
+            kotlinx.coroutines.runBlocking { coordinator.close() }
+        }
+    }
+
+    @Test
+    fun midTurnQueuedSendWhileScrolledUpShowsTrayAndScrollsToBottom() {
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        try {
+            val macHost = dev.antigravity.shared.domain.EsddVerificationFixtures.macHost
+            coordinator.connectionStore.seedVerificationConnection(
+                activeHost = macHost,
+                knownHosts = listOf(macHost),
+                statusText = "Connected · MacBook Pro · 24ms",
+            )
+            coordinator.isVerificationMode = false
+            val cid = "midturn-queue-scroll-e2e-1"
+            val streamingSteps = (0 until 29).map { idx ->
+                if (idx % 2 == 0) {
+                    CascadeStep(
+                        cascadeId = cid,
+                        stepIndex = idx,
+                        type = CortexStepType.USER_INPUT,
+                        status = CortexStepStatus.DONE,
+                        userInput = "Streaming turn prompt #$idx",
+                    )
+                } else {
+                    CascadeStep(
+                        cascadeId = cid,
+                        stepIndex = idx,
+                        type = CortexStepType.PLANNER_RESPONSE,
+                        status = CortexStepStatus.DONE,
+                        plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(
+                            response = "Streaming turn reply #$idx with enough vertical content to exceed one screen.",
+                        ),
+                    )
+                }
+            } + CascadeStep(
+                cascadeId = cid,
+                stepIndex = 29,
+                type = CortexStepType.PLANNER_RESPONSE,
+                status = CortexStepStatus.IN_PROGRESS,
+                plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(
+                    response = "Currently streaming active response #29…",
+                ),
+            )
+            coordinator.chatStore.seedFixtureSteps(
+                stepsByCascade = mapOf(cid to streamingSteps),
+                questions = emptyList(),
+            )
+            coordinator.chatStore.setActiveCascade(cid, markLoadingIfEmpty = false)
+            coordinator.chatStore.setDraftInputText("")
+            coordinator.workspaceStore.clearComposerChips()
+
+            composeRule.setContent {
+                dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                    dev.antigravity.android.ui.chat.CascadeChatScreen(
+                        coordinator = coordinator,
+                        onBack = {},
+                        onOpenDiffReview = {},
+                        onOpenPlanReview = {},
+                        onOpenAddContext = {},
+                        onOpenModelAndMode = {},
+                        onOpenOverview = {},
+                        onOpenSideQuestion = {},
+                        onOpenSwarmBoard = {},
+                        onOpenVoiceMode = {},
+                        onBiometricPrompt = { _, onSuccess -> onSuccess() },
+                    )
+                }
+            }
+            composeRule.waitForIdle()
+
+            // Scroll up while the agent is actively streaming.
+            composeRule.onNodeWithTag("chat-steps-list").performScrollToIndex(0)
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("btn-scroll-to-bottom").assertIsDisplayed()
+
+            // Send a mid-turn follow-up (default WHEN_IDLE queues it into QueuedMessagesTray).
+            val queuedPrompt = "Queued follow-up while scrolled up"
+            composeRule.onNodeWithTag("composer-text-input").performTextInput(queuedPrompt)
+            composeRule.onNodeWithTag("composer-btn-send").performClick()
+            composeRule.waitForIdle()
+
+            composeRule.onNodeWithTag("composer-queued-messages-strip").assertIsDisplayed()
+            composeRule.onNodeWithTag("btn-queued-bubble").assertIsDisplayed()
+            assertEquals(
+                "Mid-turn queued send must re-pin and scroll timeline flush to bottom",
+                0,
+                composeRule.onAllNodesWithTag("btn-scroll-to-bottom").fetchSemanticsNodes().size,
+            )
+            composeRule.onNodeWithText(
+                "Currently streaming active response #29…",
+                useUnmergedTree = true,
+            ).assertIsDisplayed()
+        } finally {
+            kotlinx.coroutines.runBlocking { coordinator.close() }
+        }
+    }
+
+    @Test
+    fun tallMultilineSentMessageWithWorkingFooterLandsFlushAtBottom() {
+        val engine = MockEngine { request ->
+            val path = request.url.encodedPath
+            val jsonHeaders = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json")
+            when {
+                path.endsWith("/GetWorkspaceInfos") -> respond(
+                    content = """{"workspaceInfos":[]}""",
+                    status = HttpStatusCode.OK,
+                    headers = jsonHeaders,
+                )
+                path.endsWith("/GetAllCascadeTrajectories") -> respond(
+                    content = """{"trajectorySummaries":{}}""",
+                    status = HttpStatusCode.OK,
+                    headers = jsonHeaders,
+                )
+                else -> respond(
+                    content = "{}",
+                    status = HttpStatusCode.OK,
+                    headers = jsonHeaders,
+                )
+            }
+        }
+        val coordinator = AntigravityCoreCoordinator(
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+            enablePostConnectHydration = false,
+            clientFactory = { host, csrf, cookie, authUser, resolvedUuid, relayApiKey, tlsConfig ->
+                dev.antigravity.shared.protocol.AntigravityKmpRpcClient(
+                    host = host,
+                    csrfToken = csrf,
+                    sessionCookie = cookie,
+                    authUser = authUser,
+                    resolvedInstanceUuid = resolvedUuid,
+                    relayApiKey = relayApiKey,
+                    tlsConfig = tlsConfig,
+                    httpClientOverride = HttpClient(engine),
+                )
+            },
+        )
+        try {
+            kotlinx.coroutines.runBlocking {
+                coordinator.connectDirectLan(
+                    endpointUrlString = "http://127.0.0.1:42100",
+                    csrfToken = "csrf-tall-scroll-test",
+                    startSummaryStream = false,
+                )
+            }
+            coordinator.isVerificationMode = false
+            val cid = "tall-multiline-working-scroll-e2e-1"
+            val initialSteps = (0 until 24).map { idx ->
+                if (idx % 2 == 0) {
+                    CascadeStep(
+                        cascadeId = cid,
+                        stepIndex = idx,
+                        type = CortexStepType.USER_INPUT,
+                        status = CortexStepStatus.DONE,
+                        userInput = "History turn #$idx",
+                    )
+                } else {
+                    CascadeStep(
+                        cascadeId = cid,
+                        stepIndex = idx,
+                        type = CortexStepType.PLANNER_RESPONSE,
+                        status = CortexStepStatus.DONE,
+                        plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(
+                            response = "History response #$idx providing vertical scroll extent above the composer.",
+                        ),
+                    )
+                }
+            }
+            coordinator.chatStore.seedFixtureSteps(
+                stepsByCascade = mapOf(cid to initialSteps),
+                questions = emptyList(),
+            )
+            coordinator.chatStore.setActiveCascade(cid, markLoadingIfEmpty = false)
+            coordinator.chatStore.setDraftInputText("")
+            coordinator.workspaceStore.clearComposerChips()
+
+            composeRule.setContent {
+                dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                    dev.antigravity.android.ui.chat.CascadeChatScreen(
+                        coordinator = coordinator,
+                        onBack = {},
+                        onOpenDiffReview = {},
+                        onOpenPlanReview = {},
+                        onOpenAddContext = {},
+                        onOpenModelAndMode = {},
+                        onOpenOverview = {},
+                        onOpenSideQuestion = {},
+                        onOpenSwarmBoard = {},
+                        onOpenVoiceMode = {},
+                        onBiometricPrompt = { _, onSuccess -> onSuccess() },
+                    )
+                }
+            }
+            composeRule.waitForIdle()
+
+            // Scroll up first so auto-scroll unpins and btn-scroll-to-bottom is visible.
+            composeRule.onNodeWithTag("chat-steps-list").performScrollToIndex(0)
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("btn-scroll-to-bottom").assertIsDisplayed()
+
+            val tallMultilinePrompt = listOf(
+                "Line 1: Verify flush bottom alignment for tall user messages",
+                "Line 2: Keep composer occlusion at zero pixels",
+                "Line 3: Ensure Working footer stays completely unclipped",
+                "Line 4: Avoid stopping 16dp short of the bottom edge",
+                "Line 5: Handle multi-paragraph prompt expansion cleanly",
+                "Line 6: Final line marker END-OF-TALL-PROMPT",
+            ).joinToString("\n")
+            composeRule.onNodeWithTag("composer-text-input").performTextInput(tallMultilinePrompt)
+            composeRule.onNodeWithTag("composer-btn-send").performClick()
+            composeRule.waitForIdle()
+
+            composeRule.onNodeWithText("END-OF-TALL-PROMPT", substring = true, useUnmergedTree = true)
+                .assertIsDisplayed()
+            composeRule.onNodeWithTag("chat-inline-working-indicator").assertIsDisplayed()
+            assertEquals(
+                "Tall multi-line sent message + Working footer must settle flush at bottom",
+                0,
+                composeRule.onAllNodesWithTag("btn-scroll-to-bottom").fetchSemanticsNodes().size,
+            )
+
+            // Verify Working footer bottom edge is not clipped beneath the list viewport (<= 1px tolerance).
+            val listBottom = composeRule.onNodeWithTag("chat-steps-list")
+                .fetchSemanticsNode().boundsInRoot.bottom
+            val workingBottom = composeRule.onNodeWithTag("chat-inline-working-indicator")
+                .fetchSemanticsNode().boundsInRoot.bottom
+            assertTrue(
+                "Expected Working footer bottom ($workingBottom) <= list viewport bottom ($listBottom + 1f)",
+                workingBottom <= listBottom + 1f,
+            )
+        } finally {
+            kotlinx.coroutines.runBlocking { coordinator.close() }
+        }
+    }
+
+    @Test
     fun tappingSwarmUiMarkdownLinkShowsDesktopOnlyPromptDialog() {
         composeRule.setContent {
             dev.antigravity.android.core.ui.theme.AntigravityTheme {

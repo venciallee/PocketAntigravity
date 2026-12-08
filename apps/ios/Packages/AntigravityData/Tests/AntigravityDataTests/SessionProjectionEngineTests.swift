@@ -106,4 +106,215 @@ final class SessionProjectionEngineTests: XCTestCase {
         XCTAssertGreaterThan(matchProj.epoch, emptyProj.epoch)
         XCTAssertEqual(matchProj.matches.map(\.cascadeId), ["cas-17"])
     }
+
+    @MainActor
+    private func makeLiveTestStore() -> AntigravitySessionStore {
+        let host = RemoteHostInstance(
+            instanceId: "test-host-1",
+            hostname: "Dev Mac",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/test-host-1")!,
+            isOnline: true
+        )
+        return AntigravitySessionStore(activeHost: host, createInitialRPCClient: false)
+    }
+
+    @MainActor
+    func testLargeHistoryLiveSendKeepsDisplayItemsNonEmptyAndMonotonicRevision() async {
+        let store = makeLiveTestStore()
+        let cid = "cas-large-live-send"
+        let steps: [CascadeStep] = (0..<50).map { idx in
+            CascadeStep(
+                cascadeId: cid,
+                stepIndex: idx,
+                type: idx.isMultiple(of: 2) ? .userInput : .plannerResponse,
+                status: .done,
+                userInput: idx.isMultiple(of: 2) ? "Prompt \(idx)" : nil,
+                plannerResponse: idx.isMultiple(of: 2) ? nil : PlannerResponsePayload(response: "Reply \(idx)")
+            )
+        }
+        store.isVerificationMode = false
+        store.hasPairedBackend = true
+        store.isLiveBackendConnected = false
+        store.isNetworkingSuspended = true
+        store.summaries = [
+            CascadeSummary(
+                cascadeId: cid,
+                title: "Large History Chat",
+                projectSlug: "sample-svc",
+                workspaceUri: "file:///Users/dev/sample-svc",
+                status: .done,
+                stepCount: steps.count,
+                updatedAt: Date(),
+                statusSubtitle: "Done"
+            )
+        ]
+        store.activeCascadeId = cid
+        store.stepsByCascadeId[cid] = steps
+        store.displayItemsCacheByCascadeId[cid] = CascadeDisplayItem.buildDisplayItems(from: steps)
+        // Start with a high revision (> SessionProjectionEngine's initial counter) to verify monotonicity.
+        store.displayItemsRevisionByCascadeId[cid] = 10
+        store.isAutoScrollPinnedToBottom = false
+
+        let initialNonce = store.userScrollToBottomNonce
+        let initialRevision = store.displayItemsRevisionByCascadeId[cid] ?? 0
+        store.composerDraftText = "Follow-up prompt on large history"
+
+        let sent = store.sendCurrentDraft()
+        XCTAssertTrue(sent)
+
+        // Frame 0 invariant: displayItems never flashes empty and already ends with the optimistic user step.
+        let immediateItems = store.displayItems
+        XCTAssertFalse(immediateItems.isEmpty)
+        if case .single(let lastStep) = immediateItems.last {
+            XCTAssertEqual(lastStep.type, .userInput)
+            XCTAssertEqual(lastStep.userInput, "Follow-up prompt on large history")
+        } else {
+            XCTFail("Expected trailing optimistic .single(userStep), got \(String(describing: immediateItems.last))")
+        }
+        XCTAssertTrue(store.isAutoScrollPinnedToBottom)
+        XCTAssertEqual(store.userScrollToBottomNonce, initialNonce + 1)
+
+        let syncRevision = store.displayItemsRevisionByCascadeId[cid] ?? 0
+        XCTAssertGreaterThan(syncRevision, initialRevision)
+
+        // Wait for the off-main projection scheduled by stepsByCascadeId.didSet to publish.
+        await store.activeDisplayProjectionTasks[cid]?.value
+
+        let postProjectionItems = store.displayItems
+        XCTAssertFalse(postProjectionItems.isEmpty)
+        if case .single(let lastStep) = postProjectionItems.last {
+            XCTAssertEqual(lastStep.type, .userInput)
+            XCTAssertEqual(lastStep.userInput, "Follow-up prompt on large history")
+        } else {
+            XCTFail("Expected trailing user step after off-main projection")
+        }
+        let postProjectionRevision = store.displayItemsRevisionByCascadeId[cid] ?? 0
+        XCTAssertGreaterThan(postProjectionRevision, syncRevision)
+    }
+
+    @MainActor
+    func testLargeHistoryApplyKmpLiveChatUpdateKeepsDisplayItemsNonEmptyWhileReprojecting() async {
+        let store = makeLiveTestStore()
+        let cid = "cas-large-live-stream"
+        let baseSteps: [CascadeStep] = (0..<50).map { idx in
+            CascadeStep(
+                cascadeId: cid,
+                stepIndex: idx,
+                type: idx.isMultiple(of: 2) ? .userInput : .plannerResponse,
+                status: .done,
+                userInput: idx.isMultiple(of: 2) ? "Prompt \(idx)" : nil,
+                plannerResponse: idx.isMultiple(of: 2) ? nil : PlannerResponsePayload(response: "Reply \(idx)")
+            )
+        }
+        store.isVerificationMode = false
+        store.hasPairedBackend = true
+        store.isLiveBackendConnected = true
+        store.isNetworkingSuspended = true
+        store.summaries = [
+            CascadeSummary(
+                cascadeId: cid,
+                title: "Large Stream Chat",
+                projectSlug: "sample-svc",
+                workspaceUri: "file:///Users/dev/sample-svc",
+                status: .inProgress,
+                stepCount: baseSteps.count,
+                updatedAt: Date(),
+                statusSubtitle: "Running"
+            )
+        ]
+        store.activeCascadeId = cid
+        store.stepsByCascadeId[cid] = baseSteps
+        store.displayItemsCacheByCascadeId[cid] = CascadeDisplayItem.buildDisplayItems(from: baseSteps)
+        store.displayItemsRevisionByCascadeId[cid] = 5
+
+        let initialRevision = store.displayItemsRevisionByCascadeId[cid] ?? 0
+        let streamingStep = CascadeStep(
+            cascadeId: cid,
+            stepIndex: 50,
+            type: .plannerResponse,
+            status: .inProgress,
+            plannerResponse: PlannerResponsePayload(response: "Streaming chunk...")
+        )
+        let updatedSteps = baseSteps + [streamingStep]
+
+        store.applyKmpLiveChatUpdate(
+            KmpLiveChatUpdate(
+                cascadeId: cid,
+                steps: updatedSteps,
+                totalLength: updatedSteps.count,
+                runStatus: "CASCADE_RUN_STATUS_RUNNING",
+                isSnapshotComplete: false
+            )
+        )
+
+        // Synchronously while off-main projection is running, displayItems must remain non-empty.
+        XCTAssertFalse(store.displayItems.isEmpty)
+        let syncRevision = store.displayItemsRevisionByCascadeId[cid] ?? 0
+        XCTAssertGreaterThan(syncRevision, initialRevision)
+
+        await store.activeDisplayProjectionTasks[cid]?.value
+
+        let finalItems = store.displayItems
+        XCTAssertFalse(finalItems.isEmpty)
+        if case .single(let lastStep) = finalItems.last {
+            XCTAssertEqual(lastStep.stepIndex, 50)
+            XCTAssertEqual(lastStep.plannerResponse?.response, "Streaming chunk...")
+        } else {
+            XCTFail("Expected trailing streaming plannerResponse after reprojection")
+        }
+        let finalRevision = store.displayItemsRevisionByCascadeId[cid] ?? 0
+        XCTAssertGreaterThan(finalRevision, syncRevision)
+    }
+
+    @MainActor
+    func testLiveMidTurnWhenIdleQueueSendRepinsAutoScrollAndBumpsNonce() {
+        let store = makeLiveTestStore()
+        let cid = "cas-mid-turn-when-idle"
+        let steps = [
+            CascadeStep(
+                cascadeId: cid,
+                stepIndex: 0,
+                type: .userInput,
+                status: .done,
+                userInput: "Start task"
+            ),
+            CascadeStep(
+                cascadeId: cid,
+                stepIndex: 1,
+                type: .plannerResponse,
+                status: .inProgress,
+                plannerResponse: PlannerResponsePayload(response: "Working...")
+            ),
+        ]
+        store.isVerificationMode = false
+        store.hasPairedBackend = true
+        store.isLiveBackendConnected = true
+        store.isNetworkingSuspended = true
+        store.summaries = [
+            CascadeSummary(
+                cascadeId: cid,
+                title: "Mid-turn Queue Chat",
+                projectSlug: "sample-svc",
+                workspaceUri: "file:///Users/dev/sample-svc",
+                status: .inProgress,
+                stepCount: steps.count,
+                updatedAt: Date(),
+                statusSubtitle: "Running"
+            )
+        ]
+        store.activeCascadeId = cid
+        store.stepsByCascadeId[cid] = steps
+        store.appearancePreferences.queuedMessageDeliveryStrategy = .whenIdle
+        store.isAutoScrollPinnedToBottom = false
+
+        let initialNonce = store.userScrollToBottomNonce
+        store.composerDraftText = "Queue this while scrolled up"
+
+        let sent = store.sendCurrentDraft()
+        XCTAssertTrue(sent)
+        XCTAssertTrue(store.isAutoScrollPinnedToBottom)
+        XCTAssertEqual(store.userScrollToBottomNonce, initialNonce + 1)
+        XCTAssertTrue(store.composerDraftText.isEmpty)
+    }
 }

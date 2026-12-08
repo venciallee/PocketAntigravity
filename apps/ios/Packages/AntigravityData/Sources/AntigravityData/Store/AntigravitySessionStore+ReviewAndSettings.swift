@@ -1171,7 +1171,17 @@ extension AntigravitySessionStore {
         if let idx = current.firstIndex(where: { $0.stepIndex == stepIndex }) {
             current[idx] = repaired
             stepsByCascadeId[cid] = current
-            displayItemsCacheByCascadeId[cid] = nil
+            if !isVerificationMode && current.count > 40 && displayItemsCacheByCascadeId[cid] != nil {
+                scheduleOffMainChatProjection(
+                    cascadeId: cid,
+                    steps: current,
+                    includeEmbedHarvest: false,
+                    applyStepsToStore: false
+                )
+            } else {
+                displayItemsCacheByCascadeId[cid] = nil
+                displayItemsRevisionByCascadeId[cid] = (displayItemsRevisionByCascadeId[cid] ?? 0) &+ 1
+            }
         }
         return repaired
     }

@@ -3780,7 +3780,10 @@ public class AntigravityCoreCoordinator(
             optimisticSendActiveUntilMsByCascadeId.update { it + (cascadeId to (currentTimeMillis() + optimisticWindowMs)) }
             conversationSyncStore.protectSummaryTemporarily(cascadeId, ttlMs = optimisticWindowMs)
         }
-        val client = awaitActiveClientIfConnecting()
+        val immediateClient = connectionStore.activeClient()
+        val shouldAwaitClient = immediateClient == null &&
+            !isVerificationMode &&
+            connectionStore.state.value.isConnecting
         val isReachable = connectionStore.state.value.isDeviceNetworkReachable
         val matchedModel = settingsStore.state.value.models.firstOrNull { it.containsModelId(modelId) }
         val resolvedModelId = matchedModel?.resolvedModelId(effort) ?: modelId
@@ -3792,8 +3795,8 @@ public class AntigravityCoreCoordinator(
         } else {
             null
         }
-        val outcome = chatStore.sendMessage(
-            client = client,
+        val outcome = chatStore.sendMessageWithDeferredClient(
+            client = immediateClient,
             cascadeId = cascadeId,
             message = message,
             workspaceUri = workspaceUri,
@@ -3848,6 +3851,8 @@ public class AntigravityCoreCoordinator(
                 startLiveChatStream(readyCid)
             },
             clientMessageId = clientMessageId,
+            resolveClient = if (shouldAwaitClient) ({ awaitActiveClientIfConnecting() }) else null,
+            isDeviceNetworkReachableProvider = { connectionStore.state.value.isDeviceNetworkReachable },
         )
         withContext(workDispatcher) {
             applySendMessageOutcome(
