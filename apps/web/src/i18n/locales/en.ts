@@ -5,6 +5,9 @@ export const en: TranslationSchema = {
     siteTitle: 'PocketIon — Native mobile app for Antigravity',
     siteDescription:
       'Your personal dev agent · works with Antigravity. Unofficial open-source native iOS, Apple Watch & Android app for Google Antigravity Remote Control.',
+    blogTitle: 'Blog — PocketIon',
+    blogDescription:
+      'Product stories, architecture notes, and technical deep-dives behind PocketIon for Antigravity.',
     changelogTitle: 'Changelog — PocketIon',
     changelogDescription:
       'Version history, release notes, and feature screenshots for PocketIon across iOS, Apple Watch, and Android.',
@@ -17,6 +20,7 @@ export const en: TranslationSchema = {
   },
   nav: {
     home: 'Home',
+    blog: 'Blog',
     changelog: 'Changelog',
     privacy: 'Privacy',
     support: 'Support',
@@ -189,10 +193,28 @@ export const en: TranslationSchema = {
     noticeBadge: 'MIT License · App Store 5.2.2 Notice',
     noticeTitle: 'Independent Client & Trademark Notice',
   },
+  blog: {
+    pill: 'Product & Engineering Notes',
+    title: 'PocketIon Blog',
+    subtitle:
+      'Notes on product design, engineering trade-offs, and bringing AI coding naturally to your phone and wrist.',
+    readTime: '{min} min read',
+    readArticle: 'Read article',
+    backToBlog: 'Back to all posts',
+    moreComingDesc:
+      "More deep-dives on PocketIon's product design, architecture, and Personal Dev Agent are on the way. Stay tuned.",
+    moreComingTag: '+ More posts coming soon',
+    notFoundTitle: 'Post not found',
+    notFoundDesc: 'The article you are looking for does not exist or has moved.',
+    closingTitle: 'PocketIon is 100% Open Source (MIT)',
+    closingDesc: 'Inspect every line of code, share feedback, or follow along for launch day.',
+    viewOnGithub: 'View on GitHub',
+  },
   footer: {
     tagline: '© 2026 PocketIon · MIT Licensed · Make Things Simple and Safe',
     disclaimer:
       'PocketIon is an independent, unofficial open-source companion app and is not affiliated with, endorsed by, or sponsored by Google LLC. "Google" and "Antigravity" are trademarks of Google LLC.',
+    blog: 'Blog',
     changelog: 'Changelog',
     privacy: 'Privacy',
     support: 'Support',

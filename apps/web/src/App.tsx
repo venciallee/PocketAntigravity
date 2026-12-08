@@ -2,7 +2,10 @@ import { useEffect, useState } from 'react';
 import { Footer } from './components/Footer';
 import { SITE_LINKS } from './config/links';
 import { Navbar } from './components/Navbar';
+import { getBlogPostBySlug } from './data/blog';
 import { I18nProvider, useI18n } from './i18n';
+import { BlogIndexPage } from './pages/BlogIndexPage';
+import { BlogPostPage } from './pages/BlogPostPage';
 import { ChangelogPage } from './pages/ChangelogPage';
 import { HomePage } from './pages/HomePage';
 import { PrivacyPage } from './pages/PrivacyPage';
@@ -12,6 +15,8 @@ import { ThemeProvider } from './theme';
 function normalizePath(pathname: string): string {
   const clean = pathname.replace(/\/+$/, '') || '/';
   if (
+    clean === '/blog' ||
+    clean.startsWith('/blog/') ||
     clean === '/changelog' ||
     clean === '/privacy' ||
     clean === '/support' ||
@@ -23,7 +28,7 @@ function normalizePath(pathname: string): string {
 }
 
 function AppShell() {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const [path, setPath] = useState<string>(() =>
     typeof window !== 'undefined' ? normalizePath(window.location.pathname) : '/',
   );
@@ -54,7 +59,23 @@ function AppShell() {
     let description = t.meta.siteDescription;
     let canonicalPath = '/';
 
-    if (path === '/changelog') {
+    if (path === '/blog') {
+      title = t.meta.blogTitle;
+      description = t.meta.blogDescription;
+      canonicalPath = '/blog';
+    } else if (path.startsWith('/blog/')) {
+      const slug = path.slice('/blog/'.length);
+      const post = getBlogPostBySlug(slug);
+      if (post) {
+        title = `${post.title[locale]} — PocketIon`;
+        description = post.subtitle[locale] || t.meta.blogDescription;
+        canonicalPath = `/blog/${post.slug}`;
+      } else {
+        title = t.meta.blogTitle;
+        description = t.meta.blogDescription;
+        canonicalPath = '/blog';
+      }
+    } else if (path === '/changelog') {
       title = t.meta.changelogTitle;
       description = t.meta.changelogDescription;
       canonicalPath = '/changelog';
@@ -85,7 +106,7 @@ function AppShell() {
 
     const canonicalEl = document.querySelector<HTMLLinkElement>('link[rel="canonical"]');
     if (canonicalEl) canonicalEl.setAttribute('href', canonicalUrl);
-  }, [path, t]);
+  }, [locale, path, t]);
 
   useEffect(() => {
     if (path === '/terms') {
@@ -97,11 +118,17 @@ function AppShell() {
     return undefined;
   }, [path]);
 
+  const blogSlug = path.startsWith('/blog/') ? path.slice('/blog/'.length) : null;
+
   return (
     <div className="flex min-h-screen flex-col text-brand-ink">
       <Navbar currentPath={path} onNavigate={navigate} />
       <main className="flex-1">
-        {path === '/changelog' ? (
+        {path === '/blog' ? (
+          <BlogIndexPage onNavigate={navigate} />
+        ) : blogSlug ? (
+          <BlogPostPage slug={blogSlug} onNavigate={navigate} />
+        ) : path === '/changelog' ? (
           <ChangelogPage />
         ) : path === '/privacy' ? (
           <PrivacyPage />

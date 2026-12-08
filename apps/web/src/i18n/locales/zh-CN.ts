@@ -5,6 +5,9 @@ export const zhCN: TranslationSchema = {
     siteTitle: 'PocketIon — Antigravity 原生移动客户端',
     siteDescription:
       '你的个人研发 Agent，支持连接 Google Antigravity。MIT 开源 iOS、Apple Watch 与 Android 原生客户端。',
+    blogTitle: '博客 — PocketIon',
+    blogDescription:
+      '记录 PocketIon 的产品想法、技术取舍，以及把 AI 编程带到随身设备上的每一步。',
     changelogTitle: '更新日志 — PocketIon',
     changelogDescription:
       'PocketIon iOS、Apple Watch 与 Android 三端的版本发布记录、更新说明与实机截图。',
@@ -17,6 +20,7 @@ export const zhCN: TranslationSchema = {
   },
   nav: {
     home: '首页',
+    blog: '博客',
     changelog: '更新日志',
     privacy: '隐私政策',
     support: '帮助支持',
@@ -178,10 +182,28 @@ export const zhCN: TranslationSchema = {
     noticeBadge: 'MIT 开源协议 · App Store 5.2.2 合规声明',
     noticeTitle: '独立第三方客户端与商标声明',
   },
+  blog: {
+    pill: '产品与技术思考',
+    title: 'PocketIon 博客',
+    subtitle:
+      '记录 PocketIon 的产品想法、技术取舍，以及把 AI 编程带到随身设备上的每一步。',
+    readTime: '约 {min} 分钟阅读',
+    readArticle: '阅读全文',
+    backToBlog: '返回博客列表',
+    moreComingDesc:
+      '更多关于 PocketIon 产品设计、技术架构和 Personal Dev Agent 的文章正在路上，敬请期待。',
+    moreComingTag: '+ More posts coming soon',
+    notFoundTitle: '文章未找到',
+    notFoundDesc: '你访问的博文不存在或已被移动。',
+    closingTitle: 'PocketIon 完全开源（MIT）',
+    closingDesc: '代码都在这里，欢迎逛逛、提 Issue，或者点个 Star 催更。',
+    viewOnGithub: '前往 GitHub',
+  },
   footer: {
     tagline: '© 2026 PocketIon · MIT 开源 · Make Things Simple and Safe',
     disclaimer:
       'PocketIon 为独立、非官方的开源第三方伴侣客户端，与 Google LLC 无任何隶属、合作、赞助或官方背书关系。“Google” 与 “Antigravity” 为 Google LLC 的商标。',
+    blog: '博客',
     changelog: '更新日志',
     privacy: '隐私政策',
     support: '帮助支持',

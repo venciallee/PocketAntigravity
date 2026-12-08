@@ -33,6 +33,7 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
 
   const navItems = [
     { path: '/', label: t.nav.home },
+    { path: '/blog', label: t.nav.blog },
     { path: '/changelog', label: t.nav.changelog },
     { path: '/privacy', label: t.nav.privacy },
     { path: '/support', label: t.nav.support },
@@ -41,6 +42,12 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
   const handleNav = (path: string) => {
     onNavigate(path);
     setMobileOpen(false);
+  };
+
+  const isItemActive = (itemPath: string) => {
+    if (itemPath === '/') return currentPath === '/';
+    if (itemPath === '/blog') return currentPath === '/blog' || currentPath.startsWith('/blog/');
+    return currentPath === itemPath || (itemPath === '/support' && currentPath === '/terms');
   };
 
   return (
@@ -61,11 +68,7 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
         {/* Centered Linear-style Minimal Nav */}
         <nav className="hidden items-center gap-1 md:flex">
           {navItems.map((item) => {
-            const active =
-              item.path === '/'
-                ? currentPath === '/'
-                : currentPath === item.path ||
-                  (item.path === '/support' && currentPath === '/terms');
+            const active = isItemActive(item.path);
             return (
               <button
                 key={item.path}
@@ -192,7 +195,7 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
                 type="button"
                 onClick={() => handleNav(item.path)}
                 className={`rounded-lg px-3 py-2 text-left text-sm font-medium ${
-                  currentPath === item.path
+                  isItemActive(item.path)
                     ? 'bg-brand-elevated text-brand-ink'
                     : 'text-brand-inkSec hover:bg-brand-elevated'
                 }`}
