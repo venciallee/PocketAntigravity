@@ -10,10 +10,10 @@ export const en: TranslationSchema = {
       'Version history, release notes, and feature screenshots for PocketIon across iOS, Apple Watch, and Android.',
     privacyTitle: 'Privacy Policy — PocketIon',
     privacyDescription:
-      'Zero developer data collection privacy policy for PocketIon on iOS, watchOS, and Android. Local Keychain and Keystore encryption only.',
+      'Make Things Simple and Safe: PocketIon privacy policy for iOS, watchOS, and Android. No ads ever and local Keychain & Keystore encryption.',
     supportTitle: 'Support & Notice — PocketIon',
     supportDescription:
-      '3-step QR pairing guide, Official Cloud Relay FAQs, troubleshooting, and MIT open-source trademark notice for PocketIon.',
+      '3-step QR pairing guide, FAQs, troubleshooting, and MIT open-source trademark notice for PocketIon.',
   },
   nav: {
     home: 'Home',
@@ -27,7 +27,7 @@ export const en: TranslationSchema = {
     eyebrow: 'Your personal dev agent · works with Antigravity',
     headline: 'Native mobile app for Antigravity.',
     subtitle:
-      'Pair with Antigravity Desktop or Cloud in one scan. Track Live Activities, review code diffs, and approve commands from your phone or wrist.',
+      'Scan a QR code to connect to Antigravity on your computer. Check progress, review code changes, and approve commands from your phone or watch.',
     downloadIos: 'Download for iOS',
     downloadAndroid: 'Download for Android',
     comingSoonBadge: 'Coming soon',
@@ -36,52 +36,52 @@ export const en: TranslationSchema = {
       'Unofficial open-source app · MIT Licensed · Not affiliated with Google LLC',
     sceneTabs: {
       overview: 'Home & Approval',
-      details: 'Diff & Live Activity',
+      details: 'Changes & Live Status',
     },
     deviceCaptions: {
-      iosApproval: 'iOS · Cascade Chat & Approval',
-      androidHome: 'Android · Material 3 Home',
-      watchApproval: 'Apple Watch · Wrist Approval',
-      iosDiff: 'iOS · Changed Files & Diff',
-      iosIsland: 'iOS · Dynamic Island Live',
-      watchSessions: 'Apple Watch · Active Sessions',
+      iosApproval: 'iOS · Chat & Approval',
+      androidHome: 'Android · Home',
+      watchApproval: 'Apple Watch · Approval',
+      iosDiff: 'iOS · Code Changes',
+      iosIsland: 'iOS · Lock Screen Progress',
+      watchSessions: 'Apple Watch · Sessions',
     },
     stepsTitle: 'How it works',
     steps: [
       {
         number: '1',
-        title: 'Scan Desktop QR',
+        title: 'Scan QR Code',
         description:
-          'Open Remote Control in Antigravity Desktop to show your pairing QR code.',
+          'Open Remote Control in Antigravity on your computer and scan the code.',
       },
       {
         number: '2',
-        title: 'Official Cloud Relay',
+        title: 'Connect Anywhere',
         description:
-          'Connect directly across Wi-Fi and 5G with zero desktop scripts or port forwarding.',
+          'Works over Wi-Fi and 5G with no extra scripts or network setup.',
       },
       {
         number: '3',
         title: 'One-Tap Approval',
         description:
-          'Monitor progress on your lock screen and approve or skip commands from your phone or Apple Watch.',
+          'See progress on your lock screen and approve commands with one tap.',
       },
     ],
     features: [
       {
         title: '100% Native',
         description:
-          'Built with Swift 6 & Jetpack Compose backed by a shared KMP core — zero WebView bloat.',
+          'Built natively for iOS, Android, and Apple Watch — fast, smooth, and lightweight.',
       },
       {
         title: 'Make Things Simple & Safe',
         description:
-          'No ads ever, minimal to zero analytics, and hardware-encrypted Keychain & Keystore storage.',
+          'No ads ever, minimal to zero analytics, and your login stays encrypted on your device.',
       },
       {
         title: 'MIT Open Source',
         description:
-          'Every line is public and auditable. Verify our privacy claims or build directly from source.',
+          'All source code is public on GitHub. Check how it works or build it yourself.',
       },
     ],
     downloadModal: {
@@ -138,9 +138,9 @@ export const en: TranslationSchema = {
     quickCards: [
       {
         title: 'Pairing Guide',
-        subtitle: 'QR & Official Cloud Relay',
+        subtitle: '3-step QR setup',
         description:
-          'Step-by-step QR pairing over Official Cloud Relay across Wi-Fi and 5G.',
+          'Step-by-step QR pairing across Wi-Fi and 5G.',
         cta: 'Jump to Guide',
         href: '#guide',
       },
@@ -170,14 +170,14 @@ export const en: TranslationSchema = {
           'Ensure Antigravity Desktop is running with Remote Control enabled and your phone has an active Wi-Fi or 5G connection, then scan a fresh QR code in Settings.',
       },
       {
-        question: 'How does Official Cloud Relay work?',
+        question: 'How does remote connection work?',
         answer:
-          'PocketIon connects directly to Antigravity Official Cloud Relay using native Connect-RPC — working across Wi-Fi and 5G without desktop scripts or port forwarding.',
+          'PocketIon connects directly through Antigravity Official Cloud Relay over Wi-Fi and 5G — no extra scripts or router setup needed.',
       },
       {
         question: 'How do Apple Watch approval notifications work?',
         answer:
-          'Install the companion Watch app from the Apple Watch app on iPhone. Active runs and pending command approvals sync automatically to your wrist for one-tap Allow or Deny.',
+          'Install the companion Watch app from the Apple Watch app on iPhone. Active tasks and command approvals sync automatically to your Apple Watch for one-tap Allow or Deny.',
       },
       {
         question: 'How do I delete all local credentials and caches?',

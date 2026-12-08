@@ -3,20 +3,20 @@
 > Your personal dev agent that works with Google Antigravity. Unofficial, MIT open-source native iOS, Apple Watch, and Android app for Google Antigravity Remote Control.
 
 ## Overview
-PocketIon lets you pair with Google Antigravity Desktop or Cloud in one QR scan and stay in control of your coding tasks away from your desk. Built 100% native with Swift 6 (iOS & watchOS) and Jetpack Compose (Android) — with no WebView wrapper — it connects directly over Official Cloud Relay or your local Wi-Fi / Tailscale network.
+PocketIon lets developers connect to Google Antigravity on their computer with a single QR scan and manage coding tasks from their phone or watch. Built natively for iOS, watchOS, and Android, it connects over Wi-Fi and 5G with zero extra scripts or router setup.
 
 ## Key Capabilities
-- **One-Tap QR Pairing**: Scan the Remote Control QR code in Antigravity Desktop to connect across Wi-Fi and 5G without port forwarding or extra scripts.
-- **Lock Screen & Wrist Progress**: Follow active runs at a glance on iOS Dynamic Island, Live Activities, Android Live Updates, and Apple Watch.
-- **One-Tap Command Approval**: Allow or skip terminal commands in a tap right from your phone, Dynamic Island, or Apple Watch.
-- **Code Diff Review & Offline Demo**: Inspect changed files and leave line comments on the go, or try Offline Demo Mode before pairing a computer.
-- **Simple & Private by Design**: No developer servers, no ads, and no tracking SDKs. Your credentials stay on your device in Apple Keychain and Android Keystore.
+- **One-Tap QR Pairing**: Scan once to connect across Wi-Fi and 5G with zero desktop scripts or port forwarding.
+- **Lock Screen & Watch Progress**: Real-time progress on iOS Lock Screen / Dynamic Island, Android Live Updates, and Apple Watch.
+- **One-Tap Command Approval**: Approve or deny commands in a tap from your phone or Apple Watch.
+- **Code Changes & Offline Demo**: Review changed files, manage Automations, or try Offline Demo Mode with zero network activity.
+- **Make Things Simple and Safe**: No ads ever, minimal to zero analytics, and credentials encrypted locally in Apple Keychain and Android Keystore.
 
 ## Core Pages
-- [Home](https://pocketion.com/): Product overview, interactive iOS/Android/Watch preview, and 3-step setup.
-- [Support & Legal Notice](https://pocketion.com/support): Pairing guide, FAQs, troubleshooting, and trademark notice.
-- [Changelog](https://pocketion.com/changelog): Release notes and updates across iOS, Apple Watch, and Android.
-- [Privacy Policy](https://pocketion.com/privacy): Zero data collection policy, local storage details, and how to clear saved credentials.
+- [Home](https://pocketion.com/): Product overview, interactive iOS/Android/Watch showcase, and 3-step setup.
+- [Support & Legal Notice](https://pocketion.com/support): QR pairing guide, FAQs, troubleshooting, and trademark notice.
+- [Changelog](https://pocketion.com/changelog): Release history and updates across iOS, Apple Watch, and Android.
+- [Privacy Policy](https://pocketion.com/privacy): Privacy policy, local encryption details, and data wipe instructions.
 - [GitHub Repository](https://github.com/venciallee/PocketIon): MIT-licensed source code and releases.
 
 ## Independent Client Notice
