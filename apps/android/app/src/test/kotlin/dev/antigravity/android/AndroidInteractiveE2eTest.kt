@@ -5531,10 +5531,13 @@ class AndroidInteractiveE2eTest {
         }
         composeRule.waitForIdle()
 
-        // 1. Open Automations from sidebar -> "Create with Prompt" is immediately available with zero blocking spinner.
+        // 1. Open Automations from sidebar -> "Create with Prompt" is immediately available with zero blocking spinner
+        // and without a duplicate inline Create card stacked above the empty-state card.
         composeRule.onNodeWithTag("btn-sidebar").performClick()
         composeRule.onNodeWithTag("drawer-automations").performClick()
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag("automation-create-card").assertDoesNotExist()
+        composeRule.onNodeWithTag("btn-create-automation").assertDoesNotExist()
         composeRule.onNodeWithTag("btn-empty-agent-automation").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
 
@@ -7867,12 +7870,15 @@ class AndroidInteractiveE2eTest {
             composeRule.waitForIdle()
 
             // 1. Live mode renders a single composer-takeover approval card with numbered options,
-            //    Stop pill, ZERO duplicate amber approval strip, and replaces the normal composer.
+            //    PC-aligned Skip + Submit actions (no Stop pill), ZERO duplicate amber approval strip,
+            //    and replaces the normal composer.
             composeRule.onNodeWithTag("card-generic-gate-10").assertIsDisplayed()
             composeRule.onNodeWithTag("chat-waiting-approval-strip").assertDoesNotExist()
             composeRule.onNodeWithTag("btn-status-review-approval").assertDoesNotExist()
             composeRule.onNodeWithTag("composer-pill-model").assertDoesNotExist()
-            composeRule.onNodeWithTag("btn-approval-stop-10").assertIsDisplayed()
+            composeRule.onNodeWithTag("btn-approval-stop-10").assertDoesNotExist()
+            composeRule.onNodeWithTag("btn-generic-gate-deny-10").assertIsDisplayed()
+            composeRule.onNodeWithText("Skip").assertIsDisplayed()
             composeRule.onNodeWithTag("btn-approval-option-once-10").assertIsDisplayed()
             composeRule.onNodeWithTag("btn-approval-option-chat-10").assertIsDisplayed()
             composeRule.onNodeWithTag("btn-approval-option-always-10").assertIsDisplayed()
@@ -7978,6 +7984,100 @@ class AndroidInteractiveE2eTest {
                 "Rejecting with inline guidance should dispatch alternative instruction as follow-up",
                 coordinator.chatState.value.stepsByCascadeId[cid].orEmpty()
                     .any { it.userInput?.contains("Create a draft PR instead") == true },
+            )
+        } finally {
+            kotlinx.coroutines.runBlocking { coordinator.close() }
+        }
+    }
+
+    @Test
+    fun atc73c_liveAskQuestionDockedCardAndModalSheetSubmitsAnswer() {
+        val coordinator = AntigravityCoreCoordinator(
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        coordinator.isVerificationMode = false
+        val cid = "cas-live-ask-question-modal"
+        val waitingQuestionStep = CascadeStep(
+            cascadeId = cid,
+            stepIndex = 12,
+            type = CortexStepType.GENERIC,
+            status = CortexStepStatus.WAITING,
+            requestedInteraction = dev.antigravity.shared.model.RequestedInteraction(
+                kind = dev.antigravity.shared.model.RequestedInteraction.MemberKind.ASK_QUESTION,
+                askQuestion = dev.antigravity.shared.model.AskQuestionInteractionSpec(
+                    question = "Would you like a quick dry-run before enabling the reminder?",
+                    options = listOf("Run a dry-run now", "Skip dry-run"),
+                    isMultiSelect = false,
+                    optionIdByLabel = mapOf(
+                        "Run a dry-run now" to "opt_dry_run",
+                        "Skip dry-run" to "opt_skip",
+                    ),
+                ),
+                rawMemberKey = "askQuestion",
+            ),
+        )
+        coordinator.chatStore.setActiveCascade(cid)
+        coordinator.chatStore.applyLiveSteps(cid, listOf(waitingQuestionStep))
+
+        try {
+            composeRule.setContent {
+                dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                    dev.antigravity.android.ui.chat.CascadeChatScreen(
+                        coordinator = coordinator,
+                        onBack = {},
+                        onOpenDiffReview = {},
+                        onOpenPlanReview = {},
+                        onOpenAddContext = {},
+                        onOpenModelAndMode = {},
+                        onOpenOverview = {},
+                        onOpenSideQuestion = {},
+                        onOpenSwarmBoard = {},
+                        onOpenVoiceMode = {},
+                        onBiometricPrompt = { _, onSuccess -> onSuccess() },
+                    )
+                }
+            }
+            composeRule.waitForIdle()
+
+            // 1. Option B: calm transcript status row + single docked Question Pending card above composer,
+            //    with zero duplicate approval strip and zero Stop button.
+            composeRule.onNodeWithTag("row-step-waiting-status-12").assertIsDisplayed()
+            composeRule.onNodeWithTag("card-docked-question-12").assertIsDisplayed()
+            composeRule.onNodeWithTag("chat-waiting-approval-strip").assertDoesNotExist()
+            composeRule.onNodeWithTag("btn-status-review-approval").assertDoesNotExist()
+            composeRule.onNodeWithTag("btn-stop-turn").assertDoesNotExist()
+            composeRule.onNodeWithTag("card-generic-gate-12").assertDoesNotExist()
+
+            // 2. Tapping the docked card opens the native M3 modal bottom sheet (not a separate full screen),
+            //    hides step tabs & Back for single-question prompts, and keeps Submit disabled until answered.
+            composeRule.onNodeWithTag("card-docked-question-12").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("answer-question-modal-sheet").assertIsDisplayed()
+            composeRule.onNodeWithTag("q-step-1").assertDoesNotExist()
+            composeRule.onNodeWithTag("q-btn-back").assertDoesNotExist()
+            composeRule.onNodeWithTag("q-input-something-else").assertIsDisplayed()
+            composeRule.onNodeWithTag("q-btn-next").assertIsNotEnabled()
+
+            // 3. Selecting an option and entering optional text enables Submit and dispatches AskQuestionAnswer.
+            composeRule.onNodeWithTag("q-opt-live-0-0").performClick()
+            composeRule.onNodeWithTag("q-input-something-else").performTextInput("Also send macOS alert")
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("q-btn-next").assertIsEnabled()
+            composeRule.onNodeWithTag("q-btn-next").performClick()
+
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                coordinator.chatState.value.lastDispatchedInteraction != null
+            }
+            composeRule.waitForIdle()
+
+            composeRule.onNodeWithTag("answer-question-modal-sheet").assertDoesNotExist()
+            val dispatched = coordinator.chatState.value.lastDispatchedInteraction?.askQuestion
+            assertEquals(listOf("opt_dry_run"), dispatched?.selectedOptions)
+            assertEquals("Also send macOS alert", dispatched?.customResponse)
+            assertEquals(
+                CortexStepStatus.DONE,
+                coordinator.chatState.value.stepsByCascadeId[cid]?.first { it.stepIndex == 12 }?.status,
             )
         } finally {
             kotlinx.coroutines.runBlocking { coordinator.close() }
@@ -9621,5 +9721,30 @@ class AndroidInteractiveE2eTest {
         } finally {
             kotlinx.coroutines.runBlocking { coordinator.close() }
         }
+    }
+
+    @Test
+    fun tappingSwarmUiMarkdownLinkShowsDesktopOnlyPromptDialog() {
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                dev.antigravity.android.core.ui.components.MarkdownContentView(
+                    markdown = "Started parallel Swarm audit.\n\n[Open the Swarm UI](sidecar://swarm/?auto_open=false)",
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("Open the Swarm UI").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("dialog-desktop-only-link").assertIsDisplayed()
+        composeRule.onNodeWithText("View Swarm UI on Desktop").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-desktop-only-link-ok").performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(
+            0,
+            composeRule.onAllNodesWithTag("dialog-desktop-only-link").fetchSemanticsNodes().size,
+        )
     }
 }

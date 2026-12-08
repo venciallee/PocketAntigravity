@@ -1340,11 +1340,63 @@ internal object V233RpcPayloadCodec {
         defaultTurn: Int = 1,
         defaultScope: DiffCompareMode = DiffCompareMode.TURN,
     ): List<FilePatchDiff> {
+        // 1. Upstream `GetTurnDiffResponse`: `fileDiffs` map (`{ "<uri>": FileDiffData }`)
+        val fileDiffsMap = response.obj("fileDiffs")
+        if (fileDiffsMap != null) {
+            return fileDiffsMap.entries.mapNotNull { (uriKey, rawValue) ->
+                val obj = rawValue as? JsonObject ?: return@mapNotNull null
+                if (obj.bool("isArtifactFile") == true) return@mapNotNull null
+                val path = nonEmpty(uriKey) ?: return@mapNotNull null
+                buildFilePatchDiffFromContents(
+                    path = path,
+                    originalContents = obj.str("originalContents") ?: obj.str("originalContent") ?: "",
+                    modifiedContents = obj.str("modifiedContents") ?: obj.str("modifiedContent") ?: "",
+                    explicitAdditions = obj.int("additions"),
+                    explicitDeletions = obj.int("deletions"),
+                    defaultTurn = defaultTurn,
+                    defaultScope = defaultScope,
+                )
+            }
+        }
+
+        // 2. Upstream `GetTrajectoryFileDiffsResponse` (`diffs[]` with `uri` + `originalContent`/`modifiedContent`)
+        //    and Companion Bridge / legacy format (`files[]` or `diffs[]` with `filePath`/`path` + `lines`/`hunks`/`patch`)
         val rawFiles = response.arr("files") ?: response.arr("diffs") ?: return emptyList()
         return rawFiles.mapNotNull { entry ->
             val obj = entry as? JsonObject ?: return@mapNotNull null
-            val path = nonEmpty(obj.str("filePath")) ?: nonEmpty(obj.str("path")) ?: return@mapNotNull null
+            if (obj.bool("isArtifactFile") == true ||
+                obj.bool("isKnowledgeFile") == true ||
+                obj.bool("isNoop") == true
+            ) {
+                return@mapNotNull null
+            }
+            val path = nonEmpty(obj.str("filePath"))
+                ?: nonEmpty(obj.str("path"))
+                ?: nonEmpty(obj.str("uri"))
+                ?: return@mapNotNull null
             val turn = obj.int("turnNumber") ?: defaultTurn
+            val hasRawContents = obj.containsKey("originalContent") ||
+                obj.containsKey("modifiedContent") ||
+                obj.containsKey("originalContents") ||
+                obj.containsKey("modifiedContents")
+            val rawLines = obj.arr("lines")
+            val rawHunks = obj.arr("hunks")
+            val rawPatch = obj.str("patch") ?: obj.str("unifiedDiff")
+
+            if (rawLines == null && rawHunks == null && rawPatch == null && hasRawContents) {
+                val orig = obj.str("originalContent") ?: obj.str("originalContents") ?: ""
+                val mod = obj.str("modifiedContent") ?: obj.str("modifiedContents") ?: ""
+                return@mapNotNull buildFilePatchDiffFromContents(
+                    path = path,
+                    originalContents = orig,
+                    modifiedContents = mod,
+                    explicitAdditions = obj.int("additions"),
+                    explicitDeletions = obj.int("deletions"),
+                    defaultTurn = turn,
+                    defaultScope = defaultScope,
+                )
+            }
+
             val rawStatus = (obj.str("statusLetter") ?: obj.str("status") ?: "M").trim().uppercase()
             val statusLetter = GitFileStatusLetter.entries.firstOrNull {
                 it.code == rawStatus || it.name.equals(rawStatus, ignoreCase = true)
@@ -1373,9 +1425,6 @@ internal object V233RpcPayloadCodec {
             val hunkHeader = obj.str("hunkHeader") ?: "@@ -1,1 +1,1 @@"
 
             val parsedLines = mutableListOf<DiffLine>()
-            val rawLines = obj.arr("lines")
-            val rawHunks = obj.arr("hunks")
-            val rawPatch = obj.str("patch") ?: obj.str("unifiedDiff")
 
             when {
                 rawLines != null -> {
@@ -1437,6 +1486,38 @@ internal object V233RpcPayloadCodec {
                 lines = parsedLines,
             )
         }
+    }
+
+    fun buildFilePatchDiffFromContents(
+        path: String,
+        originalContents: String,
+        modifiedContents: String,
+        explicitAdditions: Int? = null,
+        explicitDeletions: Int? = null,
+        defaultTurn: Int = 1,
+        defaultScope: DiffCompareMode = DiffCompareMode.TURN,
+    ): FilePatchDiff? {
+        val built = FilePatchDiff.buildDiffLinesFromContents(
+            original = originalContents,
+            modified = modifiedContents,
+        )
+        val additions = explicitAdditions?.takeIf { it > 0 || built.additions == 0 } ?: built.additions
+        val deletions = explicitDeletions?.takeIf { it > 0 || built.deletions == 0 } ?: built.deletions
+        if (built.lines.isEmpty() && additions == 0 && deletions == 0) {
+            return null
+        }
+        return FilePatchDiff(
+            turnNumber = defaultTurn,
+            filePath = path,
+            additions = additions,
+            deletions = deletions,
+            hunkHeader = built.firstHunkHeader.ifEmpty { "@@ -1,1 +1,1 @@" },
+            isReviewed = false,
+            statusLetter = built.statusLetter,
+            isStaged = false,
+            compareScope = defaultScope,
+            lines = built.lines,
+        )
     }
 
     fun parseUnifiedDiffText(unifiedDiff: String): List<DiffLine> =

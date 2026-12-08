@@ -296,18 +296,15 @@ public struct StepInlineApprovalCardView: View {
     @Bindable public var store: AntigravitySessionStore
     public let step: CascadeStep
     public let requested: RequestedInteraction
-    public var onStopTurn: (() -> Void)?
 
     public init(
         store: AntigravitySessionStore,
         step: CascadeStep,
-        requested: RequestedInteraction,
-        onStopTurn: (() -> Void)? = nil
+        requested: RequestedInteraction
     ) {
         self.store = store
         self.step = step
         self.requested = requested
-        self.onStopTurn = onStopTurn
     }
 
     @Environment(\.colorScheme) private var colorScheme
@@ -910,27 +907,7 @@ public struct StepInlineApprovalCardView: View {
                     .frame(height: 1)
 
                 HStack(spacing: 8) {
-                    if let onStopTurn {
-                        Button {
-                            AntigravityHaptics.lightImpact()
-                            isRejectReasonFocused = false
-                            onStopTurn()
-                        } label: {
-                            HStack(spacing: 6) {
-                                RoundedRectangle(cornerRadius: 2.5, style: .continuous)
-                                    .fill(AntigravityTheme.composerStopIcon)
-                                    .frame(width: 8.5, height: 8.5)
-                                Text(lang.t("Stop", "停止"))
-                                    .font(.system(size: 13, weight: .medium))
-                                    .foregroundStyle(AntigravityTheme.inkSecondary)
-                            }
-                            .padding(.horizontal, 10)
-                            .frame(minHeight: 38)
-                            .background(AntigravityTheme.surfaceSubtleBox, in: Capsule())
-                        }
-                        .buttonStyle(AntigravityTactileButtonStyle(pressedScale: 0.94))
-                        .accessibilityIdentifier("btn-approval-stop-\(step.stepIndex)")
-                    } else if !info.supportsScopedAllow && step.type == .notifyUser && !store.activeArtifacts.isEmpty {
+                    if !info.supportsScopedAllow && step.type == .notifyUser && !store.activeArtifacts.isEmpty {
                         Button {
                             store.currentRoute = .planReview
                         } label: {
@@ -954,7 +931,7 @@ public struct StepInlineApprovalCardView: View {
                         rejectReasonText = ""
                         store.resolveWaitingStep(stepIndex: step.stepIndex, decision: .reject, stepOverride: step)
                     } label: {
-                        Text(lang.t("Deny", "拒绝"))
+                        Text(lang.t("Skip", "跳过"))
                             .font(.system(size: 13.5, weight: .medium))
                             .foregroundStyle(AntigravityTheme.inkSecondary)
                             .padding(.horizontal, 12)

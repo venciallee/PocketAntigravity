@@ -416,10 +416,15 @@ internal struct MarkdownAgentEmbedCardView: View {
     @ViewBuilder
     private func unavailableEmbedFooter(reason: String?, canRetry: Bool = true) -> some View {
         let isLocalHostPath = src.lowercased().hasPrefix("file://") || src.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("/")
+        let desktopKind = MarkdownDesktopOnlyLinkKind.detect(destination: src, label: explicitTitle)
+        let isDesktopOnlyPanel = kind == .sidecar || desktopKind != nil
+        let effectiveCanRetry = canRetry && !isDesktopOnlyPanel
         VStack(alignment: .leading, spacing: 8) {
             Text(
                 reason ?? (
-                    isLocalHostPath
+                    isDesktopOnlyPanel
+                        ? (desktopKind ?? .desktopPanel).alertMessage(language: lang)
+                        : isLocalHostPath
                         ? lang.t(
                             "Host-local artifact on your paired machine. Tap Retry when Desktop or Cloud host is online, or copy the file path.",
                             "此产物位于已配对主机本地。请在桌面端或云端宿主在线时点击重试，或复制文件路径。"
@@ -432,7 +437,7 @@ internal struct MarkdownAgentEmbedCardView: View {
             .fixedSize(horizontal: false, vertical: true)
 
             HStack(spacing: 8) {
-                if canRetry, store != nil {
+                if effectiveCanRetry, store != nil {
                     Button {
                         Task { await loadEmbedResource() }
                     } label: {

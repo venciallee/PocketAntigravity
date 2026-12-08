@@ -173,6 +173,8 @@ fun TurnDiffReviewScreen(
                 client = client,
                 cascadeId = activeCascadeId,
                 fallbackSteps = chatState.activeSteps,
+                instanceUuidOverride = activeSummary?.originInstanceUuid,
+                isCloudHint = activeSummary?.isCloud == true,
             )
         } catch (e: CancellationException) {
             throw e

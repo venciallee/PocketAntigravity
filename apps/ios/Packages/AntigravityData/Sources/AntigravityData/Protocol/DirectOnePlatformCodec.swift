@@ -1749,6 +1749,142 @@ public enum DirectOnePlatformCodec: Sendable {
         return w.data
     }
 
+    /// Encodes `GetTurnDiffRequest` (`LanguageServerService` & `JetskiRemoteAgentProxyService`):
+    /// - field 1 (`string`): `conversation_id`
+    /// - field 2 (`uint32`): `step_index`
+    /// - field 3 (`bool`): `stats_only`
+    /// - field 4 (`repeated string`): `file_uris`
+    public static func encodeGetTurnDiffRequest(
+        conversationId: String,
+        stepIndex: Int? = nil,
+        statsOnly: Bool = false,
+        fileUris: [String] = []
+    ) -> Data {
+        var w = ProtoWriter()
+        w.writeStringField(1, conversationId)
+        if let stepIndex, stepIndex > 0 {
+            w.writeInt32Field(2, stepIndex)
+        }
+        if statsOnly {
+            w.writeBoolField(3, true)
+        }
+        for uri in fileUris where !uri.isEmpty {
+            w.writeStringField(4, uri)
+        }
+        return w.data
+    }
+
+    public struct DecodedTurnFileDiff: Sendable, Equatable {
+        public let uri: String
+        public let additions: Int
+        public let deletions: Int
+        public let originalContents: String
+        public let modifiedContents: String
+        public let isArtifactFile: Bool
+    }
+
+    public struct DecodedGetTurnDiffResponse: Sendable, Equatable {
+        public let fileDiffs: [DecodedTurnFileDiff]
+        public let totalAdditions: Int
+        public let totalDeletions: Int
+        public let turnStartIndex: Int
+        public let turnEndIndexExclusive: Int
+    }
+
+    /// Decodes `GetTurnDiffResponse` (`LanguageServerService` & `JetskiRemoteAgentProxyService`):
+    /// - field 1 (`map<string, FileDiffData>`): `file_diffs` (entry: #1 `key`, #2 `value`)
+    ///   - `FileDiffData`: #1 `additions`, #2 `deletions`, #3 `original_contents`, #4 `modified_contents`, #5 `is_artifact_file`
+    /// - field 2 (`int32`): `total_additions`
+    /// - field 3 (`int32`): `total_deletions`
+    /// - field 5 (`int32`): `turn_start_index`
+    /// - field 6 (`int32`): `turn_end_index_exclusive`
+    public static func decodeGetTurnDiffResponse(_ data: Data) -> DecodedGetTurnDiffResponse {
+        var r = Reader(data: data)
+        var entries: [DecodedTurnFileDiff] = []
+        var totalAdditions = 0
+        var totalDeletions = 0
+        var turnStartIndex = 0
+        var turnEndIndexExclusive = 0
+        while r.hasRemaining {
+            guard let (field, wire) = r.readTag() else { break }
+            switch (field, wire) {
+            case (1, 2):
+                if let entryBytes = r.readLengthDelimited(),
+                   let decoded = decodeTurnDiffMapEntry(entryBytes) {
+                    entries.append(decoded)
+                }
+            case (2, 0):
+                totalAdditions = Int(r.readVarint() ?? 0)
+            case (3, 0):
+                totalDeletions = Int(r.readVarint() ?? 0)
+            case (5, 0):
+                turnStartIndex = Int(r.readVarint() ?? 0)
+            case (6, 0):
+                turnEndIndexExclusive = Int(r.readVarint() ?? 0)
+            default:
+                r.skipField(wireType: wire)
+            }
+        }
+        return DecodedGetTurnDiffResponse(
+            fileDiffs: entries,
+            totalAdditions: totalAdditions,
+            totalDeletions: totalDeletions,
+            turnStartIndex: turnStartIndex,
+            turnEndIndexExclusive: turnEndIndexExclusive
+        )
+    }
+
+    private static func decodeTurnDiffMapEntry(_ data: Data) -> DecodedTurnFileDiff? {
+        var r = Reader(data: data)
+        var key = ""
+        var valueBytes: Data?
+        while r.hasRemaining {
+            guard let (field, wire) = r.readTag() else { break }
+            switch (field, wire) {
+            case (1, 2):
+                key = r.readString() ?? ""
+            case (2, 2):
+                valueBytes = r.readLengthDelimited()
+            default:
+                r.skipField(wireType: wire)
+            }
+        }
+        guard !key.isEmpty else { return nil }
+        var additions = 0
+        var deletions = 0
+        var originalContents = ""
+        var modifiedContents = ""
+        var isArtifactFile = false
+        if let valueBytes {
+            var vr = Reader(data: valueBytes)
+            while vr.hasRemaining {
+                guard let (vField, vWire) = vr.readTag() else { break }
+                switch (vField, vWire) {
+                case (1, 0):
+                    additions = Int(vr.readVarint() ?? 0)
+                case (2, 0):
+                    deletions = Int(vr.readVarint() ?? 0)
+                case (3, 2):
+                    originalContents = vr.readString() ?? ""
+                case (4, 2):
+                    modifiedContents = vr.readString() ?? ""
+                case (5, 0):
+                    isArtifactFile = (vr.readVarint() ?? 0) != 0
+                default:
+                    vr.skipField(wireType: vWire)
+                }
+            }
+        }
+        return DecodedTurnFileDiff(
+            uri: key,
+            additions: additions,
+            deletions: deletions,
+            originalContents: originalContents,
+            modifiedContents: modifiedContents,
+            isArtifactFile: isArtifactFile
+        )
+    }
+
     public struct DecodedReadFileResponse: Sendable, Equatable {
         public let content: Data
         public let truncated: Bool
