@@ -130,7 +130,10 @@ public struct UserPromptContextBubbleView: View {
     }
 
     private var copyablePromptText: String {
-        promptText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let raw = promptText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !raw.isEmpty else { return "" }
+        let parsed = UserPromptCapsuleParser.parse(promptText: raw, attachedMentions: contextChips)
+        return parsed.hasInlineCapsules ? parsed.accessibilityText : raw
     }
 
     private func queuedRetryStatusLabel(canSendNow: Bool) -> String {
@@ -265,7 +268,11 @@ public struct UserPromptContextBubbleView: View {
                         let imageMedia = attachedMedia.filter(\.isImage)
                         let nonImageMedia = attachedMedia.filter { !$0.isImage && $0.uri?.isEmpty == false }
                         let handledMediaLabelsLower = Set((imageMedia + nonImageMedia).map { $0.label.lowercased() })
-                        let remainingContextChips = contextChips.filter { !handledMediaLabelsLower.contains($0.lowercased()) }
+                        let rawRemainingContextChips = contextChips.filter { !handledMediaLabelsLower.contains($0.lowercased()) }
+                        let parsedPrompt = UserPromptCapsuleParser.parse(
+                            promptText: promptText,
+                            attachedMentions: rawRemainingContextChips
+                        )
 
                         if !imageMedia.isEmpty {
                             if imageMedia.count == 1, let only = imageMedia.first {
@@ -339,20 +346,18 @@ public struct UserPromptContextBubbleView: View {
                         }
 
                         if let promptText, !promptText.isEmpty {
-                            AntigravityMarkdownView(markdown: promptText, variant: .userBubble, store: store)
+                            if parsedPrompt.hasInlineCapsules {
+                                UserPromptInlineTextView(parsed: parsedPrompt)
+                            } else {
+                                AntigravityMarkdownView(markdown: promptText, variant: .userBubble, store: store)
+                            }
                         }
 
-                        if !remainingContextChips.isEmpty {
+                        if !parsedPrompt.remainingChips.isEmpty {
                             ScrollView(.horizontal, showsIndicators: false) {
                                 HStack(spacing: 6) {
-                                    ForEach(remainingContextChips, id: \.self) { chip in
-                                        Text(chip)
-                                            .font(.system(size: 12, weight: .medium, design: chip.hasPrefix("@") ? .monospaced : .default))
-                                            .foregroundStyle(AntigravityTheme.inkLabel)
-                                            .padding(.horizontal, 10)
-                                            .padding(.vertical, 4)
-                                            .background(AntigravityTheme.surfacePopover)
-                                            .clipShape(Capsule())
+                                    ForEach(parsedPrompt.remainingChips, id: \.self) { chip in
+                                        PromptCapsulePillView(capsule: chip)
                                     }
                                 }
                             }
