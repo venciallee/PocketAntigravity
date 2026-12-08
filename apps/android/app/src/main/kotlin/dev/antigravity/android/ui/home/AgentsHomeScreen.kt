@@ -151,6 +151,7 @@ import dev.antigravity.android.core.ui.components.StatusDot
 import dev.antigravity.android.core.ui.components.antigravityDismissKeyboardOnTap
 import dev.antigravity.android.core.ui.icons.toMaterialIcon
 import dev.antigravity.android.core.ui.theme.AntigravityDesignTokens
+import dev.antigravity.android.core.ui.theme.AntigravityExtendedColors
 import dev.antigravity.android.core.ui.theme.LocalAppLanguage
 import dev.antigravity.android.core.ui.theme.antigravityColors
 import dev.antigravity.android.core.ui.theme.tr
@@ -915,7 +916,7 @@ fun AgentsHomeScreen(
                                     Icon(
                                         imageVector = if (isAllHostsSelected) Icons.Rounded.Layers else Icons.Outlined.Layers,
                                         contentDescription = null,
-                                        tint = if (isAllHostsSelected) colors.inkReading else colors.inkSecondary,
+                                        tint = hostScopeMenuIconTint(colors = colors, isSelected = isAllHostsSelected),
                                     )
                                 },
                                 onClick = {
@@ -938,7 +939,7 @@ fun AgentsHomeScreen(
                                     Icon(
                                         imageVector = if (isCloudSelected) Icons.Rounded.Cloud else Icons.Outlined.Cloud,
                                         contentDescription = null,
-                                        tint = if (isCloudSelected) colors.inkReading else colors.inkSecondary,
+                                        tint = hostScopeMenuIconTint(colors = colors, isSelected = isCloudSelected),
                                     )
                                 },
                                 onClick = {
@@ -4895,6 +4896,25 @@ internal fun MiniProgressRing(
     }
 }
 
+internal fun hostScopeMenuIconTint(
+    colors: AntigravityExtendedColors,
+    isSelected: Boolean,
+): Color = if (isSelected) colors.accentPeriwinkle else colors.inkSecondary
+
+internal fun hostDeviceMenuGlyphColor(
+    colors: AntigravityExtendedColors,
+    isOnline: Boolean,
+    isSelected: Boolean,
+): Color {
+    val baseColor = if (isSelected) colors.accentPeriwinkle else colors.inkReading
+    val glyphAlpha = if (isOnline) {
+        if (isSelected) 1.0f else 0.90f
+    } else {
+        if (isSelected) 0.82f else 0.48f
+    }
+    return baseColor.copy(alpha = glyphAlpha)
+}
+
 @Composable
 private fun HostDeviceMenuIcon(
     isOnline: Boolean,
@@ -4902,12 +4922,11 @@ private fun HostDeviceMenuIcon(
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.antigravityColors
-    val glyphAlpha = if (isOnline) {
-        if (isSelected) 0.96f else 0.90f
-    } else {
-        if (isSelected) 0.80f else 0.48f
-    }
-    val glyphColor = colors.inkReading.copy(alpha = glyphAlpha)
+    val glyphColor = hostDeviceMenuGlyphColor(
+        colors = colors,
+        isOnline = isOnline,
+        isSelected = isSelected,
+    )
     val statusColor = if (isOnline) colors.statusDone else colors.statusError
 
     Canvas(

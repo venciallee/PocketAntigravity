@@ -14,11 +14,20 @@ kotlin {
         }
     }
 
+    val iosSimulatorOnly = providers.gradleProperty("pocketion.iosSimulatorOnly")
+        .map { it.equals("true", ignoreCase = true) }
+        .getOrElse(false)
+
     val xcf = XCFramework("AntigravityShared")
-    listOf(
-        iosArm64(),
-        iosSimulatorArm64(),
-    ).forEach { iosTarget ->
+    val iosTargets = if (iosSimulatorOnly) {
+        listOf(iosSimulatorArm64())
+    } else {
+        listOf(
+            iosArm64(),
+            iosSimulatorArm64(),
+        )
+    }
+    iosTargets.forEach { iosTarget ->
         iosTarget.binaries.framework {
             baseName = "AntigravityShared"
             isStatic = true
