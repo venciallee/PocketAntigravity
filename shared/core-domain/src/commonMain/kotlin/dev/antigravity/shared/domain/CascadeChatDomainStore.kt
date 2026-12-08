@@ -1963,6 +1963,7 @@ public class CascadeChatDomainStore(
             }
             throw e
         } catch (e: Throwable) {
+            val isLocalHostOfflineError = !isCloud && isLocalHostOfflineSyncError(e)
             val formatted = ProtocolCompatibilityEngine.formatUserFacingRpcError(e)
             _state.update {
                 if (it.activeCascadeId == cascadeId && activeSyncGenerationByCascadeId.value[cascadeId] == generation) {
@@ -1971,6 +1972,7 @@ public class CascadeChatDomainStore(
                     val keepFailedSendError = it.lastFailedSendByCascadeId.containsKey(cascadeId) && !it.stepLoadErrorText.isNullOrBlank()
                     val nextErrorText = when {
                         keepFailedSendError -> it.stepLoadErrorText
+                        hasServerSteps && isLocalHostOfflineError -> null
                         forceRefresh || !hasServerSteps -> formatted
                         else -> it.stepLoadErrorText
                     }
@@ -3917,6 +3919,20 @@ public class CascadeChatDomainStore(
         private val draftsJson = Json {
             ignoreUnknownKeys = true
             encodeDefaults = false
+        }
+
+        internal fun isLocalHostOfflineSyncError(error: Throwable): Boolean {
+            if (ProtocolCompatibilityEngine.isInstanceNotRegisteredError(error)) {
+                return true
+            }
+            val http = error as? AntigravityRpcError.HttpError ?: return false
+            if (http.statusCode != 503) return false
+            val lower = http.body.lowercase()
+            return lower.contains("desktop host is offline") ||
+                lower.contains("host is offline") ||
+                lower.contains("no reachable") ||
+                lower.contains("is currently offline") ||
+                lower.contains("no active backend")
         }
 
         internal fun canonicalDraftKey(cascadeId: String): String =
