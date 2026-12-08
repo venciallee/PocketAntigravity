@@ -14340,7 +14340,7 @@ public class AntigravityKmpRpcClient(
                 .take(6)
                 .map { it.uuid }
             reachable
-        } else if (activeRelayInstance != null) {
+        } else if (activeRelayInstance != null && activeRelayInstance.status.isReachable) {
             listOf(activeRelayInstance.uuid)
         } else if (activeOrigin != null && !hasKnownRelayRoster) {
             listOf(activeOrigin)

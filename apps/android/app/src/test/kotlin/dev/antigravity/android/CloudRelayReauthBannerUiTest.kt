@@ -60,7 +60,7 @@ class CloudRelayReauthBannerUiTest {
             isConnecting = false,
             requiresCloudSignIn = true,
             statusText = "Google Sign-In Expired",
-            lifecyclePhase = ConnectionLifecyclePhase.OfflineBackoff(0, 4),
+            lifecyclePhase = ConnectionLifecyclePhase.OfflineBackoff(0, 4.0),
         )
         assertTrue(
             shouldShowHomeCloudReauthBanner(
@@ -212,7 +212,6 @@ class CloudRelayReauthBannerUiTest {
             composeRule.onNodeWithTag("home-google-reauth-banner").assertIsDisplayed()
 
             rejectListWith401 = false
-            coordinator.connectionStore.handshakeHardTimeoutMs = 300L
             runBlocking {
                 runCatching { coordinator.restoreSavedSession(startSummaryStream = false) }
             }
@@ -220,7 +219,7 @@ class CloudRelayReauthBannerUiTest {
             assertFalse(coordinator.connectionState.value.requiresCloudSignIn)
             composeRule.onNodeWithTag("home-google-reauth-banner").assertDoesNotExist()
         } finally {
-            coordinator.close()
+            runBlocking { coordinator.close() }
         }
     }
 }

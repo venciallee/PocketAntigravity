@@ -1185,7 +1185,7 @@ extension AntigravityRPCClient {
                     .map { Optional($0.uuid) }
                 return Array(reachable)
             }
-            if let activeRelayInstance {
+            if let activeRelayInstance, activeRelayInstance.status.isReachable {
                 return [activeRelayInstance.uuid]
             }
             if let activeOrigin, !hasKnownRelayRoster {
