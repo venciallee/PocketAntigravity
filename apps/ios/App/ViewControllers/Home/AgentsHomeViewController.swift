@@ -301,12 +301,7 @@ public struct AgentsHomeViewController: View {
                         .accessibilityIdentifier("home-demo-mode-banner")
                     }
 
-                    if usesLiveStoreData
-                        && store.activeHost.channel == .cloudRelay
-                        && (store.isCloudReauthRequired
-                            || store.connectionStatusText.contains("Expired")
-                            || (store.connectionErrorText?.lowercased().contains("unauthorized") ?? false)
-                            || (store.connectionErrorText?.lowercased().contains("sign-in required") ?? false)) {
+                    if store.shouldShowHomeCloudReauthBanner {
                         googleSessionExpiredBanner
                             .padding(.horizontal, 16)
                             .padding(.top, 10)
@@ -525,11 +520,12 @@ public struct AgentsHomeViewController: View {
                     targetRelayURLString: targetURL.isEmpty ? SAPISIDHashGenerator.defaultOrigin : targetURL,
                     clearExistingSession: store.shouldClearCookiesOnNextCloudReauth,
                     onAuthenticated: { cookieHeader, finalURL, detectedAuthUser, detectedRelayApiKey in
-                        activeHomeSheet = nil
                         let effectiveURL = RemoteHostInstance.resolveEffectiveRelayTarget(
                             scannedInput: targetURL,
                             webViewFinalURL: finalURL
                         )
+                        store.beginCloudRelayReauthReconnect(targetRelayURLString: effectiveURL)
+                        activeHomeSheet = nil
                         Task {
                             _ = await store.connectCloudRelay(
                                 relayURLString: effectiveURL,

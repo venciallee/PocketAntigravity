@@ -1090,10 +1090,11 @@ fun AgentsHomeScreen(
                 }
             }
 
-            if (!coordinator.isVerificationMode &&
-                connectionState.hasPairedBackend &&
-                connectionState.activeHost?.channel == dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY &&
-                connectionState.requiresCloudSignIn
+            if (shouldShowHomeCloudReauthBanner(
+                    isVerificationMode = coordinator.isVerificationMode,
+                    connectionState = connectionState,
+                    isConnectingToHost = isConnectingToHost,
+                )
             ) {
                 Surface(
                     onClick = onOpenReSignIn,
@@ -4973,3 +4974,15 @@ private fun HostDeviceMenuIcon(
         }
     }
 }
+
+internal fun shouldShowHomeCloudReauthBanner(
+    isVerificationMode: Boolean,
+    connectionState: dev.antigravity.shared.domain.ConnectionState,
+    isConnectingToHost: Boolean,
+): Boolean = !isVerificationMode &&
+    connectionState.hasPairedBackend &&
+    connectionState.activeHost?.channel == dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY &&
+    connectionState.requiresCloudSignIn &&
+    !isConnectingToHost &&
+    !connectionState.isConnecting &&
+    connectionState.lifecyclePhase !is dev.antigravity.shared.protocol.ConnectionLifecyclePhase.Connecting

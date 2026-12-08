@@ -70,9 +70,12 @@ public struct AntigravityWelcomeView: View {
     }
 
     private var isSessionExpired: Bool {
-        store.connectionStatusText.contains("Expired")
-            || (store.connectionErrorText?.lowercased().contains("unauthorized") ?? false)
-            || (store.connectionErrorText?.lowercased().contains("expired") ?? false)
+        !store.isConnectingToBackend
+            && store.connectionLifecyclePhase != .connecting
+            && (store.isCloudReauthRequired
+                || store.connectionStatusText.contains("Expired")
+                || (store.connectionErrorText?.lowercased().contains("unauthorized") ?? false)
+                || (store.connectionErrorText?.lowercased().contains("expired") ?? false))
     }
 
     public var body: some View {
@@ -299,6 +302,11 @@ public struct AntigravityWelcomeView: View {
                         // Defer flipping `store.hasPairedBackend = true` until `onDismiss` fires so
                         // `AntigravityRootContainerView` never destroys this presenting view while
                         // UIKit is still dismissing the sheet (which can orphan a touch-blocking modal layer).
+                        let effectiveURL = RemoteHostInstance.resolveEffectiveRelayTarget(
+                            scannedInput: targetRelayURL,
+                            webViewFinalURL: finalURL
+                        )
+                        store.beginCloudRelayReauthReconnect(targetRelayURLString: effectiveURL)
                         pendingCloudSignInPayload = PendingCloudSignInPayload(
                             targetRelayURL: pendingRelayURL,
                             cookieHeader: cookieHeader,
