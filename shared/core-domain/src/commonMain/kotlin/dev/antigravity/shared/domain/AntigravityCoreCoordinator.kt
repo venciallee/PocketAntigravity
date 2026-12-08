@@ -2999,9 +2999,9 @@ public class AntigravityCoreCoordinator(
                 connectionStore.state.value.activeHost?.channel == RemoteConnectionChannel.CLOUD_RELAY
             ) {
                 connectionStore.markAllChannelHostsOffline(error = e)
-            } else if (!isCloud) {
+            } else if (!resolvedCloud) {
                 val targetUuid = instanceUuidOverride ?: summary?.originInstanceUuid
-                if (ProtocolCompatibilityEngine.isInstanceNotRegisteredError(e)) {
+                if (CascadeChatDomainStore.isLocalHostOfflineSyncError(e)) {
                     if (!targetUuid.isNullOrBlank()) {
                         client.markRelayInstancesDisconnected(setOf(targetUuid))
                     }

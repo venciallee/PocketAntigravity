@@ -2312,6 +2312,7 @@ extension AntigravitySessionStore {
         let isActivelyConnectingNow = !isConfirmedOfflinePeerHost
             && !isLiveBackendConnected
             && (isConnectingToBackend || connectionLifecyclePhase == .connecting)
+        let isConfirmedOfflineLocal = isKnownOfflineLocal && !isActivelyConnectingNow
         // Before the initial handshake finishes (`rpcClient == nil && !isLiveBackendConnected`),
         // `kmpEngine` may already be instantiated while its internal `activeClient()` is still `null`.
         // Treat pre-handshake cold starts as connecting/cached-only so we never clear `isLoadingSteps`
@@ -2342,9 +2343,10 @@ extension AntigravitySessionStore {
             }
         }
 
-        // Confirmed-offline peer Mac (while another Mac is online), iPhone no-network, or pre-handshake cold start:
-        // serve persisted steps immediately from disk without issuing cross-host failover RPCs against another online Mac.
-        guard isDeviceNetworkReachable, !isConfirmedOfflinePeerHost, hasReadyRemoteClient else {
+        // Confirmed-offline local Mac (whether all local hosts are offline or a peer Mac is offline),
+        // iPhone no-network, or pre-handshake cold start: serve persisted/cached steps immediately
+        // without issuing doomed live RPCs that surface HTTP 503 banners over cached transcripts.
+        guard isDeviceNetworkReachable, !isConfirmedOfflineLocal, hasReadyRemoteClient else {
             let offlineHostLabel = initialSummary?.originHostName ?? activeHost.hostname
             let shouldNoteUncachedOffline = (!isDeviceNetworkReachable || isKnownOfflineTarget)
                 && !isBrandNewEmptySession
@@ -2353,7 +2355,7 @@ extension AntigravitySessionStore {
                 && showLatestSyncIndicator
                 && !isBrandNewEmptySession
                 && isDeviceNetworkReachable
-                && !isConfirmedOfflinePeerHost
+                && !isConfirmedOfflineLocal
             if (stepsByCascadeId[cascadeId] ?? []).isEmpty {
                 isLoadingSteps = isActivelyConnectingNow && !isBrandNewEmptySession
                 isSyncingLatestSteps = keepSyncingWhileConnecting
@@ -2673,7 +2675,7 @@ extension AntigravitySessionStore {
                 if let summaryMeta,
                    !summaryIsCloud,
                    self.hasPairedBackend,
-                   self.isLiveBackendConnected,
+                   !(self.isConnectingToBackend || self.connectionLifecyclePhase == .connecting),
                    !self.isSummaryHostOnline(summaryMeta) {
                     break
                 }
@@ -3026,7 +3028,7 @@ extension AntigravitySessionStore {
                             if !self.isVerificationMode && self.hasPairedBackend {
                                 self.isPresentingCloudReauthSheet = true
                             }
-                        } else if !summaryIsCloud && ProtocolCompatibilityEngine.isInstanceNotRegisteredError(error) {
+                        } else if !summaryIsCloud && Self.isLocalHostOfflineSyncError(error) {
                             self.markLocalHostOffline(
                                 instanceUuid: originUuid ?? self.activeHost.instanceId,
                                 hostname: summaryMeta?.originHostName,
@@ -3040,8 +3042,10 @@ extension AntigravitySessionStore {
                             self.isSyncingLatestSteps = false
                             let currentSteps = self.stepsByCascadeId[cascadeId] ?? []
                             let hasServerSteps = currentSteps.contains(where: { $0.type != .userInput })
+                            let isLocalHostOfflineError = !summaryIsCloud && Self.isLocalHostOfflineSyncError(error)
                             if self.lastFailedSendByCascadeId[cascadeId] == nil
                                 && (forceRefresh || !hasServerSteps)
+                                && !(hasServerSteps && isLocalHostOfflineError)
                                 && !isEmptyNewSessionNow {
                                 self.stepLoadErrorText = ProtocolCompatibilityEngine.formatUserFacingRpcError(error)
                             }
@@ -3179,6 +3183,23 @@ extension AntigravitySessionStore {
                 }
             }
         }
+    }
+
+    /// Identifies RPC errors indicating the target local Desktop host is offline or unregistered
+    /// (e.g. Cloud Relay HTTP 503 `Selected Antigravity Desktop host is offline` or `INSTANCE_NOT_REGISTERED`).
+    internal static func isLocalHostOfflineSyncError(_ error: Error) -> Bool {
+        if ProtocolCompatibilityEngine.isInstanceNotRegisteredError(error) {
+            return true
+        }
+        if case let AntigravityRPCError.httpError(code, body) = error, code == 503 {
+            let lower = body.lowercased()
+            return lower.contains("desktop host is offline")
+                || lower.contains("host is offline")
+                || lower.contains("no reachable")
+                || lower.contains("is currently offline")
+                || lower.contains("no active backend")
+        }
+        return false
     }
 
     /// Cancels in-flight background preload tasks for other conversations so foreground chat opens
