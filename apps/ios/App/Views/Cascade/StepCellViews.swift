@@ -2503,16 +2503,26 @@ public struct CascadeStepCellView: View {
                 }
             }
 
-            // Render interactive approval inline in static ESDD verification mode or for question gates;
-            // in live mode, the active approval prompt is docked cleanly above the composer (matching Antigravity Browser)
+            // Render interactive approval inline in static ESDD verification mode;
+            // in live mode, the active approval or question prompt is docked cleanly above the composer
             // while the step inside the transcript displays a calm status line with zero duplicate buttons.
             if let waitingReq = effectiveWaitingReq {
+                let isQuestionGate = (waitingReq.kind == .askQuestion || waitingReq.kind == .elicitation)
                 let isDockedLiveApproval = shouldAnimateLive
                     && store.pendingWaitingStep?.stepIndex == step.stepIndex
-                    && waitingReq.kind != .askQuestion
-                    && waitingReq.kind != .elicitation
                 if isDockedLiveApproval {
                     let activityTitle: String = {
+                        if isQuestionGate {
+                            if let q = waitingReq.askQuestion?.question.trimmingCharacters(in: .whitespacesAndNewlines),
+                               !q.isEmpty {
+                                return q
+                            }
+                            if let summary = waitingReq.rawSummary?.trimmingCharacters(in: .whitespacesAndNewlines),
+                               !summary.isEmpty {
+                                return summary
+                            }
+                            return lang.t("Agent asked a clarifying question", "Agent 提出了一个确认问题")
+                        }
                         if let desc = waitingReq.permission?.actionDescription?.trimmingCharacters(in: .whitespacesAndNewlines),
                            !desc.isEmpty {
                             return desc
@@ -2528,7 +2538,11 @@ public struct CascadeStepCellView: View {
                             .font(.system(size: 13.5, weight: .medium))
                             .foregroundStyle(AntigravityTheme.inkSecondary)
                             .lineLimit(2)
-                        Text(lang.t("Waiting for user input.", "等待你的确认。"))
+                        Text(
+                            isQuestionGate
+                                ? lang.t("Waiting for your answer.", "等待你的回答。")
+                                : lang.t("Waiting for user input.", "等待你的确认。")
+                        )
                             .font(.system(size: 13))
                             .foregroundStyle(AntigravityTheme.inkMuted)
                     }

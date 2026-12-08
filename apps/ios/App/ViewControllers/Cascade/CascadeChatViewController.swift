@@ -959,9 +959,7 @@ public struct CascadeChatViewController: View {
                                 let dockedWaitingKey: String? = {
                                     guard !isTurnStopped,
                                           let docked = store.pendingWaitingStep,
-                                          let dockedReq = docked.effectiveRequestedInteraction,
-                                          dockedReq.kind != .askQuestion,
-                                          dockedReq.kind != .elicitation else { return nil }
+                                          docked.effectiveRequestedInteraction != nil else { return nil }
                                     return docked.waitingInteractionKey
                                 }()
                                 let inlineSubagentWaitings = subagentWaitings.filter {
@@ -1536,9 +1534,11 @@ public struct CascadeChatViewController: View {
                           let waitingStep = store.pendingWaitingStep,
                           let waitingReq = waitingStep.effectiveRequestedInteraction,
                           (waitingReq.kind == .askQuestion || waitingReq.kind == .elicitation) {
-                    waitingStatusStrip(scrollProxy: scrollProxy)
+                    dockedQuestionPromptCard(for: waitingStep, requested: waitingReq)
                         .padding(.horizontal, 14)
-                        .padding(.top, 4)
+                        .padding(.top, 6)
+                        .padding(.bottom, 2)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
 
@@ -2636,6 +2636,74 @@ public struct CascadeChatViewController: View {
             // Match Antigravity Browser: 1-tap inline approval directly without wrapping in a second modal sheet.
             store.resolveWaitingStep(stepIndex: waiting.stepIndex, decision: .allowOnce, stepOverride: waiting)
         }
+    }
+
+    private func dockedQuestionPromptCard(
+        for waitingStep: CascadeStep,
+        requested: RequestedInteraction
+    ) -> some View {
+        let previewText: String = {
+            if let q = requested.askQuestion?.question.trimmingCharacters(in: .whitespacesAndNewlines), !q.isEmpty {
+                return q
+            }
+            if let summary = requested.rawSummary?.trimmingCharacters(in: .whitespacesAndNewlines), !summary.isEmpty {
+                return summary
+            }
+            return lang.t("Tap to answer agent question", "点击回答 Agent 的问题")
+        }()
+        let subtitleText: String = {
+            if let role = waitingStep.subagentRole?.trimmingCharacters(in: .whitespacesAndNewlines), !role.isEmpty {
+                return lang.t("\(role) · Question pending", "\(role) · 待回答问题")
+            }
+            if waitingStep.isSubagentWaitingStep {
+                return lang.t("Subagent question · Step \(waitingStep.stepIndex + 1)", "子代理提问 · 第 \(waitingStep.stepIndex + 1) 步")
+            }
+            return lang.t("Question pending · Step \(waitingStep.stepIndex + 1)", "待回答问题 · 第 \(waitingStep.stepIndex + 1) 步")
+        }()
+
+        return Button {
+            AntigravityHaptics.lightImpact()
+            store.syncActiveLiveQuestionFromSteps(stepIndex: waitingStep.stepIndex)
+            store.presentedSheet = .askQuestion(stepIndex: waitingStep.stepIndex)
+        } label: {
+            HStack(spacing: 12) {
+                Circle()
+                    .fill(AntigravityTheme.accentPeriwinkle)
+                    .frame(width: 8, height: 8)
+                    .accessibilityHidden(true)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(previewText)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(AntigravityTheme.inkReading)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                    Text(subtitleText)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(AntigravityTheme.inkSecondary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 6)
+
+                Text(lang.t("Answer", "回答"))
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(AntigravityTheme.inkOnPrimaryCTA)
+                    .padding(.horizontal, 14)
+                    .frame(minHeight: 34)
+                    .background(AntigravityTheme.accentPeriwinkle, in: Capsule())
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .background(AntigravityTheme.surfaceCard, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        }
+        .buttonStyle(AntigravityTactileButtonStyle(pressedScale: 0.985))
+        .accessibilityIdentifier("card-docked-question-\(waitingStep.stepIndex)")
     }
 
     private func waitingStatusStrip(scrollProxy: ScrollViewProxy) -> some View {
