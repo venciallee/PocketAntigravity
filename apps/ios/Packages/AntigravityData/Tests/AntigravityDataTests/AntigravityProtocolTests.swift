@@ -1664,10 +1664,12 @@ final class AntigravityProtocolTests: XCTestCase {
         XCTAssertEqual(numericStep.status, .done)
         XCTAssertEqual(numericStep.userInput, "Fix historical step loading")
 
-        // 6. Existing historical conversation with `stepCount == 0` (dormant on disk) is NEVER skipped when offline-flagged
+        // 6. Existing historical conversation with `stepCount == 0` (dormant on disk) is NEVER skipped while connecting
         let store = AntigravitySessionStore.makeESDDVerificationStore()
         store.hasPairedBackend = true
         store.isLiveBackendConnected = false
+        store.isConnectingToBackend = true
+        store.connectionLifecyclePhase = .connecting
         store.activeHost = RemoteHostInstance(
             instanceId: "devstation-mac-mini-local-swift-vapor",
             hostname: "devstation-mac-mini-local-swift-vapor",

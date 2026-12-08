@@ -1523,6 +1523,19 @@ fun CascadeChatScreen(
                         }
                     }
                 }
+                // Composer-Takeover Approval Card (Option A — Antigravity Browser 2.38.0 parity):
+                // In live mode, non-question approval gates take over the bottom composer dock directly
+                // (reclaiming vertical transcript space instead of double-stacking card + full composer).
+                val waitingForDock = if (!coordinator.isVerificationMode && activePendingDraft == null) {
+                    pendingWaitingStep
+                } else {
+                    null
+                }
+                val dockInteraction = waitingForDock?.effectiveRequestedInteraction
+                val isQuestionGate = dockInteraction?.kind == RequestedInteraction.MemberKind.ASK_QUESTION ||
+                    dockInteraction?.kind == RequestedInteraction.MemberKind.ELICITATION
+                val isComposerTakenOverByApproval = waitingForDock != null && dockInteraction != null && !isQuestionGate
+
                 val hideDuplicateApprovalBanner = isComposerTakenOverByApproval &&
                     waitingForDock != null &&
                     chatState.stepLoadErrorText?.startsWith("Approval failed:") == true &&
@@ -1622,18 +1635,6 @@ fun CascadeChatScreen(
                     }.joinToString(" ").ifBlank { null }
                 }
 
-                // Composer-Takeover Approval Card (Option A — Antigravity Browser 2.38.0 parity):
-                // In live mode, non-question approval gates take over the bottom composer dock directly
-                // (reclaiming vertical transcript space instead of double-stacking card + full composer).
-                val waitingForDock = if (!coordinator.isVerificationMode && activePendingDraft == null) {
-                    pendingWaitingStep
-                } else {
-                    null
-                }
-                val dockInteraction = waitingForDock?.effectiveRequestedInteraction
-                val isQuestionGate = dockInteraction?.kind == RequestedInteraction.MemberKind.ASK_QUESTION ||
-                    dockInteraction?.kind == RequestedInteraction.MemberKind.ELICITATION
-                val isComposerTakenOverByApproval = waitingForDock != null && dockInteraction != null && !isQuestionGate
 
                 if (waitingForDock != null && dockInteraction != null && isQuestionGate) {
                     val questionPreview = dockInteraction.askQuestion?.question?.trim()?.takeIf { it.isNotEmpty() }
