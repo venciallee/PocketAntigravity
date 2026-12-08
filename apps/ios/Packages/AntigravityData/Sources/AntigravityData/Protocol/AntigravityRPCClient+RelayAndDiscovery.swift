@@ -730,7 +730,8 @@ extension AntigravityRPCClient {
     /// and hydrates initial local + Antigravity Cloud workspaces & trajectories across reachable instances.
     public func verifyConnection(
         timeoutInterval: TimeInterval = 4.0,
-        allowCrossHostFallback: Bool = true
+        allowCrossHostFallback: Bool = true,
+        onRelayResolved: (@Sendable (RelayInstanceInfo, [RelayInstanceInfo], String) async -> Void)? = nil
     ) async throws -> BackendHandshakeResult {
         handshakeDiagBox.reset()
         handshakeDiagBox.record("verify:start")
@@ -835,6 +836,7 @@ extension AntigravityRPCClient {
             serverVersion = resolution.selected.version
             allRelayInstances = resolution.allInstances
             self.resolvedInstanceUuid = resolution.selected.uuid
+            await onRelayResolved?(resolution.selected, resolution.allInstances, resolution.matchedAuthUser)
         }
 
         var initialSyncCompleted = false

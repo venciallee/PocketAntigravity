@@ -306,12 +306,16 @@ fun AntigravityAppRoot(
         initialVerifyScene,
         connectionState.hasPairedBackend,
         connectionState.requiresCloudSignIn,
+        connectionState.isConnecting,
+        connectionState.lifecyclePhase,
     ) {
         if (!connectionState.requiresCloudSignIn) {
             hasAutoOpenedCloudReauth = false
         } else if (initialVerifyScene == null &&
             !coordinator.isVerificationMode &&
             connectionState.hasPairedBackend &&
+            !connectionState.isConnecting &&
+            connectionState.lifecyclePhase !is dev.antigravity.shared.protocol.ConnectionLifecyclePhase.Connecting &&
             !hasAutoOpenedCloudReauth &&
             currentRoute !is AppRoute.CloudRelaySignIn
         ) {

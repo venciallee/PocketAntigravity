@@ -71,7 +71,7 @@ extension AntigravitySessionStore {
             if !isVerificationMode && selectedWorkspaceUri.hasPrefix("file://") {
                 return selectedWorkspaceUri.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             }
-            return "file:///Users/wl/code/ledger-svc"
+            return "file:///Users/dev/code/ledger-svc"
         }()
         let chip = ComposerAttachmentChip(
             kind: .fileMention,
@@ -210,7 +210,7 @@ extension AntigravitySessionStore {
                 if hasPairedBackend || isLiveBackendConnected {
                     return ""
                 }
-                return isCloudProj ? "cloud://\(effectiveSlug)" : "file:///Users/wl/code/\(effectiveSlug)"
+                return isCloudProj ? "cloud://\(effectiveSlug)" : "file:///Users/dev/code/\(effectiveSlug)"
             }()
             let branch = isUnassigned ? "" : (project?.activeBranch ?? "main")
             let resolvedLocalProjId = (isUnassigned || isCloudProj) ? nil : project?.localProjectId
@@ -494,7 +494,7 @@ extension AntigravitySessionStore {
             if !selectedWorkspaceUri.isEmpty {
                 return selectedWorkspaceUri
             }
-            return isVerificationMode ? "file:///Users/wl/code/ledger-svc" : ""
+            return isVerificationMode ? "file:///Users/dev/code/ledger-svc" : ""
         }()
 
         if shouldSendLive && !cid.isEmpty {

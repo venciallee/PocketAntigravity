@@ -1212,22 +1212,13 @@ public struct InlineCommandApprovalCardView: View {
                 Spacer()
             }
 
-            ScrollView {
-                Text(displayCommandLine)
-                    .font(.system(size: 12.5, design: .monospaced))
-                    .foregroundStyle(AntigravityTheme.inkReading)
-                    .lineSpacing(2)
-                    .textSelection(.enabled)
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .frame(maxHeight: 112)
-            .background(AntigravityTheme.surfaceCodeBlock)
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
+            ApprovalScrollableCodeBox(
+                text: displayCommandLine,
+                lineSpacing: 2,
+                horizontalPadding: 10,
+                verticalPadding: 10,
+                maxHeight: 112
             )
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
 
             HStack(spacing: 10) {
                 Button {

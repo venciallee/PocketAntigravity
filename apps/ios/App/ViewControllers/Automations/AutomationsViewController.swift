@@ -93,7 +93,11 @@ public struct AutomationsViewController: View {
     }
 
     private var isAuthExpired: Bool {
-        store.isAutomationsAuthExpired || store.connectionStatusText == "Google Sign-In Expired"
+        !store.isConnectingToBackend
+            && store.connectionLifecyclePhase != .connecting
+            && (store.isAutomationsAuthExpired
+                || store.isCloudReauthRequired
+                || store.connectionStatusText == "Google Sign-In Expired")
     }
 
     public var body: some View {
@@ -174,11 +178,12 @@ public struct AutomationsViewController: View {
                 targetRelayURLString: targetURL.isEmpty ? SAPISIDHashGenerator.defaultOrigin : targetURL,
                 clearExistingSession: true,
                 onAuthenticated: { cookieHeader, finalURL, detectedAuthUser, detectedRelayApiKey in
-                    isShowingGoogleSignIn = false
                     let effectiveURL = RemoteHostInstance.resolveEffectiveRelayTarget(
                         scannedInput: targetURL,
                         webViewFinalURL: finalURL
                     )
+                    store.beginCloudRelayReauthReconnect(targetRelayURLString: effectiveURL)
+                    isShowingGoogleSignIn = false
                     Task {
                         let ok = await store.connectCloudRelay(
                             relayURLString: effectiveURL,
@@ -424,20 +429,23 @@ public struct AutomationsViewController: View {
                             isEnabled: true,
                             isRunningNow: false,
                             showRestartAction: false,
+                            deferToggleCommit: false,
                             runAccessibilityId: item.playAccessibilityId,
                             overflowAccessibilityId: "btn-overflow-\(item.id)",
                             toggleAccessibilityId: "toggle-automation-\(item.id)",
                             onRunNow: {
-                                scheduledAutomations[index].lastRunText = lang.t("Running · just now", "运行中 · 刚刚")
-                                scheduledAutomations[index].needsReview = false
+                                if let idx = scheduledAutomations.firstIndex(where: { $0.id == item.id }) {
+                                    scheduledAutomations[idx].lastRunText = lang.t("Running · just now", "运行中 · 刚刚")
+                                    scheduledAutomations[idx].needsReview = false
+                                }
                             },
                             onToggleEnabled: { enabled in
                                 if !enabled {
-                                    scheduledAutomations.remove(at: index)
+                                    scheduledAutomations.removeAll { $0.id == item.id }
                                 }
                             },
                             onDelete: {
-                                scheduledAutomations.remove(at: index)
+                                scheduledAutomations.removeAll { $0.id == item.id }
                             }
                         )
                     }
@@ -606,6 +614,7 @@ public struct AutomationsViewController: View {
                     isEnabled: isPausedResumed,
                     isRunningNow: false,
                     showRestartAction: false,
+                    deferToggleCommit: false,
                     runAccessibilityId: "btn-run-auto-bundle-size",
                     overflowAccessibilityId: "btn-overflow-auto-bundle-size",
                     toggleAccessibilityId: "btn-resume-paused",
@@ -1238,6 +1247,7 @@ public struct AutomationsViewController: View {
         isEnabled: Bool,
         isRunningNow: Bool,
         showRestartAction: Bool,
+        deferToggleCommit: Bool = true,
         runAccessibilityId: String,
         overflowAccessibilityId: String,
         toggleAccessibilityId: String,
@@ -1292,28 +1302,15 @@ public struct AutomationsViewController: View {
             .accessibilityLabel(lang.t("Actions", "更多操作"))
             .accessibilityIdentifier(overflowAccessibilityId)
 
-            Toggle(
-                isOn: Binding(
-                    get: { isEnabled },
-                    set: { next in
-                        if next != isEnabled {
-                            onToggleEnabled(next)
-                        }
-                    }
-                )
-            ) {
-                EmptyView()
-            }
-            .labelsHidden()
-            .tint(AntigravityTheme.accentPeriwinkle)
-            .scaleEffect(0.82)
-            .frame(width: 44, height: 38)
-            .accessibilityLabel(
-                isEnabled
+            AutomationRowToggleSwitch(
+                isEnabled: isEnabled,
+                deferCommit: deferToggleCommit && !store.isVerificationMode,
+                accessibilityLabel: isEnabled
                     ? lang.t("Pause \(title)", "暂停 \(title)")
-                    : lang.t("Resume \(title)", "恢复 \(title)")
+                    : lang.t("Resume \(title)", "恢复 \(title)"),
+                accessibilityIdentifier: toggleAccessibilityId,
+                onToggleEnabled: onToggleEnabled
             )
-            .accessibilityIdentifier(toggleAccessibilityId)
         }
     }
 
@@ -1602,6 +1599,75 @@ public struct AutomationsViewController: View {
         )
         scheduledAutomations.insert(newCard, at: 0)
         quickPromptText = ""
+    }
+}
+
+/// Isolates each row's native `UISwitch` (`Toggle`) so flipping an automation between `PAUSED`
+/// and `SCHEDULED`/`ALWAYS ON` never tears down the active `UISwitch` (or removes the last card's
+/// section container) synchronously inside UIKit's `.valueChanged` / iOS 26 Liquid Glass morph.
+private struct AutomationRowToggleSwitch: View {
+    let isEnabled: Bool
+    let deferCommit: Bool
+    let accessibilityLabel: String
+    let accessibilityIdentifier: String
+    let onToggleEnabled: (Bool) -> Void
+
+    @State private var visualIsOn: Bool
+    @State private var pendingCommitTask: Task<Void, Never>?
+
+    init(
+        isEnabled: Bool,
+        deferCommit: Bool,
+        accessibilityLabel: String,
+        accessibilityIdentifier: String,
+        onToggleEnabled: @escaping (Bool) -> Void
+    ) {
+        self.isEnabled = isEnabled
+        self.deferCommit = deferCommit
+        self.accessibilityLabel = accessibilityLabel
+        self.accessibilityIdentifier = accessibilityIdentifier
+        self.onToggleEnabled = onToggleEnabled
+        self._visualIsOn = State(initialValue: isEnabled)
+    }
+
+    var body: some View {
+        Toggle(
+            isOn: Binding(
+                get: { visualIsOn },
+                set: { next in
+                    guard next != visualIsOn else { return }
+                    visualIsOn = next
+                    pendingCommitTask?.cancel()
+                    pendingCommitTask = nil
+                    guard next != isEnabled else { return }
+                    if deferCommit {
+                        let commit = onToggleEnabled
+                        pendingCommitTask = Task { @MainActor in
+                            try? await Task.sleep(nanoseconds: 180_000_000)
+                            guard !Task.isCancelled else { return }
+                            commit(next)
+                        }
+                    } else {
+                        onToggleEnabled(next)
+                    }
+                }
+            )
+        ) {
+            EmptyView()
+        }
+        .labelsHidden()
+        .tint(AntigravityTheme.accentPeriwinkle)
+        .scaleEffect(0.82)
+        .frame(width: 44, height: 38)
+        .accessibilityLabel(accessibilityLabel)
+        .accessibilityIdentifier(accessibilityIdentifier)
+        .onChange(of: isEnabled) { _, latest in
+            pendingCommitTask?.cancel()
+            pendingCommitTask = nil
+            if visualIsOn != latest {
+                visualIsOn = latest
+            }
+        }
     }
 }
 

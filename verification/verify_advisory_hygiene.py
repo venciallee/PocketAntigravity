@@ -189,13 +189,13 @@ def _check_launch_frame0_hygiene(repo_root: Path) -> tuple[list[str], list[Advis
                         message="Empty `UILaunchScreen: {}` causes a pure-white launch flash; set `UIColorName: LaunchBackground`.",
                     )
                 )
-        if "UIColorName:" not in full_text:
+        if "UIColorName:" not in full_text and "UILaunchStoryboardName:" not in full_text:
             warnings.append(
                 AdvisoryWarning(
                     check_id="launch-frame0-hygiene",
                     file="project.yml",
                     line=1,
-                    message="`project.yml` is missing `UILaunchScreen.UIColorName` (adaptive launch canvas color).",
+                    message="`project.yml` is missing `UILaunchStoryboardName` or `UILaunchScreen.UIColorName`.",
                 )
             )
         if not re.search(r"^\s*ENABLE_DEBUG_DYLIB:\s*NO\b", full_text, flags=re.MULTILINE):

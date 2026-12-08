@@ -92,8 +92,12 @@ public struct RemotePairingViewController: View {
             || (!isDemoMode && store.isDeviceNetworkReachable && store.isLiveBackendConnected && store.activeHost.isOnline)
         let isCloudOnlyOnline = !store.isVerificationMode && !isOnlineConnected && store.isCloudOnlyConnected
         let isOfflinePaired = !store.isVerificationMode && store.hasPairedBackend && !isOnlineConnected && !isCloudOnlyOnline
-        let isGoogleAuthExpired = store.activeHost.channel == .cloudRelay
-            && (store.connectionStatusText.contains("Expired")
+        let isGoogleAuthExpired = !store.isConnectingToBackend
+            && !store.isSwitchingHost
+            && store.connectionLifecyclePhase != .connecting
+            && store.activeHost.channel == .cloudRelay
+            && (store.isCloudReauthRequired
+                || store.connectionStatusText.contains("Expired")
                 || (store.connectionErrorText?.lowercased().contains("unauthorized") ?? false))
 
         let isUnpaired = !store.isVerificationMode
@@ -866,10 +870,15 @@ public struct RemotePairingViewController: View {
                 let targetRelayURL = pendingRelayURL.isEmpty ? SAPISIDHashGenerator.defaultOrigin : pendingRelayURL
                 CloudRelaySignInSheet(
                     targetRelayURLString: targetRelayURL,
-                    clearExistingSession: isGoogleAuthExpired,
+                    clearExistingSession: store.shouldClearCookiesOnNextCloudReauth,
                     onAuthenticated: { cookieHeader, finalURL, detectedAuthUser, detectedRelayApiKey in
                         // Defer connect + root/navigation transition until `onDismiss` fires so
                         // UIKit completes sheet teardown cleanly before the presenter can unmount.
+                        let effectiveURL = RemoteHostInstance.resolveEffectiveRelayTarget(
+                            scannedInput: targetRelayURL,
+                            webViewFinalURL: finalURL
+                        )
+                        store.beginCloudRelayReauthReconnect(targetRelayURLString: effectiveURL)
                         pendingCloudSignInPayload = PendingCloudSignInPayload(
                             targetRelayURL: pendingRelayURL,
                             cookieHeader: cookieHeader,
@@ -1514,9 +1523,33 @@ public struct RemotePairingViewController: View {
 
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 6) {
-                            Text("PocketIon")
-                                .font(.system(size: 15.5, weight: .semibold))
-                                .foregroundStyle(AntigravityTheme.textPrimary)
+                            HStack(alignment: .center, spacing: 0.5) {
+                                Text("Pocket")
+                                    .font(.system(size: 15.5, weight: .semibold))
+                                    .foregroundStyle(AntigravityTheme.textPrimary)
+                                Canvas { context, size in
+                                    let barH = max(1.6, size.height * 0.145)
+                                    let stemW = max(1.8, size.width * 0.27)
+                                    let barW = size.width * 0.88
+                                    let barX = (size.width - barW) / 2
+                                    let stemX = (size.width - stemW) / 2
+                                    let topRect = CGRect(x: barX, y: 0, width: barW, height: barH)
+                                    let stemRect = CGRect(x: stemX, y: 0, width: stemW, height: size.height)
+                                    let bottomRect = CGRect(x: barX, y: size.height - barH, width: barW, height: barH)
+                                    let ink = GraphicsContext.Shading.color(AntigravityTheme.textPrimary)
+                                    context.fill(Path(roundedRect: topRect, cornerRadius: 0.5), with: ink)
+                                    context.fill(Path(stemRect), with: ink)
+                                    context.fill(Path(roundedRect: bottomRect, cornerRadius: 0.5), with: ink)
+                                }
+                                .frame(width: 7.5, height: 11.4)
+                                .padding(.horizontal, 0.6)
+                                .offset(y: 0.2)
+                                Text("on")
+                                    .font(.system(size: 15.5, weight: .semibold))
+                                    .foregroundStyle(AntigravityTheme.textPrimary)
+                            }
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel("PocketIon")
                             Text(appVersionLabel)
                                 .font(.system(size: 12, weight: .medium, design: .monospaced))
                                 .foregroundStyle(AntigravityTheme.accentPeriwinkle)

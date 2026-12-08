@@ -1162,7 +1162,7 @@ class CloudRelayAuthAndSyncRegressionTest {
         withContext(Dispatchers.Default) {
             val validKey = "AI" + "zaSySETTINGS503FIX0000000000000000000"
             val staleMiniUuid = "11111111-devstation-mini-v2"
-            val darkRayUuid = "22222222-fvtj-dark-ray-v2"
+            val darkRayUuid = "22222222-demo-mac-studio-v2"
             val boqUnregistered = """[9,"instance not registered",[["type.googleapis.com/google.rpc.ErrorInfo","INSTANCE_NOT_REGISTERED","antigravity.googleapis.com"]]]"""
             var darkRayStatus = "ok"
             var miniOnlineInList = false

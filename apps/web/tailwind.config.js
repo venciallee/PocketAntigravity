@@ -1,15 +1,35 @@
 /** @type {import('tailwindcss').Config} */
 export default {
+  darkMode: 'class',
   content: ['./index.html', './src/**/*.{ts,tsx}'],
   theme: {
     extend: {
       colors: {
         obsidian: {
-          950: '#07090D',
-          900: '#0B0D12',
-          850: '#0F131C',
-          800: '#141926',
-          700: '#1E2433',
+          950: '#06080C',
+          900: '#090A0D',
+          850: '#121621',
+          800: '#171C2B',
+          700: '#222A3D',
+        },
+        brand: {
+          canvas: 'var(--bg-canvas)',
+          card: 'var(--bg-card)',
+          elevated: 'var(--bg-elevated)',
+          subtle: 'var(--bg-subtle)',
+          border: 'var(--border-card)',
+          borderStrong: 'var(--border-strong)',
+          ink: 'var(--ink-primary)',
+          inkSec: 'var(--ink-secondary)',
+          inkMuted: 'var(--ink-muted)',
+          accent: 'var(--accent)',
+          accentHover: 'var(--accent-hover)',
+          accentInk: 'var(--accent-ink)',
+          accentText: 'var(--accent-text)',
+          accentSoft: 'var(--accent-soft)',
+          accentBorder: 'var(--accent-border)',
+          pillBg: 'var(--pill-active-bg)',
+          pillFg: 'var(--pill-active-fg)',
         },
       },
       fontFamily: {
