@@ -8,10 +8,10 @@ Executes two automated Watch verification stages:
      - Validates all 3 normative Watch spec documents (`01-prd-and-ux-spec.md`,
        `02-tech-architecture-and-sync.md`, `03-unit-and-e2e-test-plan.md`).
      - Validates 100% `accessibilityIdentifier` parity across IR <-> `apps/ios/Watch/**/*.swift` <->
-       `tests/watchos-ui/PocketAGYWatchUITests.swift`.
+       `tests/watchos-ui/PocketIonWatchUITests.swift`.
      - Validates Swift 6 watchOS architectural invariants (`Package.swift` `.watchOS(.v11)`, `WatchTheme.swift`
        OLED token parity, `WatchAppStore` decoupled from `NSObject`, `WatchApprovalNotificationController.isInteractive`,
-       `project.yml` `PocketAGYWatch` + `PocketAGYWatchUITests`, 1024x1024 RGB Watch AppIcon).
+       `project.yml` `PocketIonWatch` + `PocketIonWatchUITests`, 1024x1024 RGB Watch AppIcon).
   2. Stage W2 (Interactive Headless Chromium E2E at exact Series 10 46mm `208x248pt @2x` = `416x496px`):
      - Executes all 12 Watch E2E test cases (`WTC-01`..`WTC-12`) including live click navigation,
        device switching & offline guard, Walkthrough -> See changes, compact Accept all, grouped
@@ -164,10 +164,10 @@ def inspect_watch_spec_and_contracts(repo_root: Path = ROOT) -> dict[str, Any]:
     watch_swift_files = sorted(watch_dir.rglob("*.swift")) if watch_dir.exists() else []
     combined_watch_swift = "\n".join(p.read_text(encoding="utf-8", errors="ignore") for p in watch_swift_files)
 
-    uitest_path = repo_root / "tests" / "watchos-ui" / "PocketAGYWatchUITests.swift"
+    uitest_path = repo_root / "tests" / "watchos-ui" / "PocketIonWatchUITests.swift"
     uitest_swift = uitest_path.read_text(encoding="utf-8", errors="ignore") if uitest_path.is_file() else ""
     if not uitest_swift:
-        errors.append("Missing tests/watchos-ui/PocketAGYWatchUITests.swift")
+        errors.append("Missing tests/watchos-ui/PocketIonWatchUITests.swift")
 
     missing_views: list[str] = []
     missing_swift_ids: list[str] = []
@@ -190,10 +190,10 @@ def inspect_watch_spec_and_contracts(repo_root: Path = ROOT) -> dict[str, Any]:
     if missing_swift_ids:
         errors.append(f"Missing required Watch accessibilityIdentifiers in SwiftUI views: {missing_swift_ids}")
     if missing_uitest_ids:
-        errors.append(f"Missing Watch accessibilityIdentifiers coverage in PocketAGYWatchUITests.swift: {missing_uitest_ids}")
+        errors.append(f"Missing Watch accessibilityIdentifiers coverage in PocketIonWatchUITests.swift: {missing_uitest_ids}")
     if not missing_views and not missing_swift_ids and not missing_uitest_ids:
         checks.append(
-            f"100% Watch view & accessibilityIdentifier parity ({total_ids} selectors across {len(watch_swift_files)} Watch Swift files + PocketAGYWatchUITests)"
+            f"100% Watch view & accessibilityIdentifier parity ({total_ids} selectors across {len(watch_swift_files)} Watch Swift files + PocketIonWatchUITests)"
         )
 
     # 6. Architectural, Swift 6 & Six Product Guardrail Invariants
@@ -255,13 +255,13 @@ def inspect_watch_spec_and_contracts(repo_root: Path = ROOT) -> dict[str, Any]:
 
     proj_text = (repo_root / "project.yml").read_text(encoding="utf-8")
     for required_tok in (
-        "PocketAGYWatch:",
-        "PocketAGYWatchWidgets:",
-        "PocketAGYWatchUITests:",
-        "target: PocketAGYWatch",
-        "target: PocketAGYWatchWidgets",
+        "PocketIonWatch:",
+        "PocketIonWatchWidgets:",
+        "PocketIonWatchUITests:",
+        "target: PocketIonWatch",
+        "target: PocketIonWatchWidgets",
         "WKApplication: true",
-        "pocketagy-watch",
+        "pocketion-watch",
     ):
         if required_tok not in proj_text:
             errors.append(f"project.yml missing required Watch configuration: {required_tok}")
@@ -270,12 +270,12 @@ def inspect_watch_spec_and_contracts(repo_root: Path = ROOT) -> dict[str, Any]:
     v12_contracts = [
         (
             "apps/ios/WatchWidgets/WatchComplicationWidgets.swift",
-            ("PocketAGYVoiceComplication", "PocketAGYStatusComplication", "WatchDeepLinkRoute"),
+            ("PocketIonVoiceComplication", "PocketIonStatusComplication", "WatchDeepLinkRoute"),
             "Watch Complications & Smart Stack widgets",
         ),
         (
             "apps/ios/Watch/Intents/WatchAppIntents.swift",
-            ("StartWatchVoiceTaskIntent", "OpenWatchPendingApprovalIntent", "PocketAGYWatchShortcuts"),
+            ("StartWatchVoiceTaskIntent", "OpenWatchPendingApprovalIntent", "PocketIonWatchShortcuts"),
             "Watch Action Button & Siri AppIntents",
         ),
         (
@@ -315,7 +315,7 @@ def inspect_watch_spec_and_contracts(repo_root: Path = ROOT) -> dict[str, Any]:
         "testWTC17_ApprovalShowDetailsTieredGrantsAndRiskGuard",
     ):
         if v12_test not in uitest_swift:
-            errors.append(f"PocketAGYWatchUITests.swift missing v1.2 E2E test: {v12_test}")
+            errors.append(f"PocketIonWatchUITests.swift missing v1.2 E2E test: {v12_test}")
 
     icon_path = repo_root / "apps" / "ios" / "Watch" / "Resources" / "Assets.xcassets" / "AppIcon.appiconset" / "AppIcon.png"
     if not icon_path.is_file():
@@ -340,7 +340,7 @@ WATCH_INTERACTIVE_HTML = r"""<!doctype html>
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=208, initial-scale=1, maximum-scale=1, user-scalable=no" />
-<title>PocketAGYWatch E2E Harness</title>
+<title>PocketIonWatch E2E Harness</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; -webkit-font-smoothing: antialiased; }
   html, body {
@@ -813,7 +813,7 @@ def run_headless_watch_e2e(repo_root: Path, out_dir: Path) -> dict[str, Any]:
         s.bind(("127.0.0.1", 0))
         cdp_port = s.getsockname()[1]
 
-    user_data = tempfile.mkdtemp(prefix="pocketagy-watch-e2e-")
+    user_data = tempfile.mkdtemp(prefix="pocketion-watch-e2e-")
     proc = subprocess.Popen(
         [
             chrome,
@@ -1064,7 +1064,7 @@ def run_headless_watch_e2e(repo_root: Path, out_dir: Path) -> dict[str, Any]:
             outer = 20
             board = Image.new("RGB", (outer * 2 + cols * card_w + 16, 70 + rows * (card_h + 14) + outer), (9, 10, 13))
             draw = ImageDraw.Draw(board)
-            draw.text((outer, 20), "Pocket AGY Apple Watch - Reference Mockup (Left) vs Interactive ESDD E2E (Right) [416x496 @2x]", fill=(241, 241, 243))
+            draw.text((outer, 20), "PocketIon Apple Watch - Reference Mockup (Left) vs Interactive ESDD E2E (Right) [416x496 @2x]", fill=(241, 241, 243))
             for idx, sid in enumerate(overflow_audit.keys()):
                 r, c = idx // cols, idx % cols
                 cx = outer + c * (card_w + 16)
@@ -1083,7 +1083,7 @@ def run_headless_watch_e2e(repo_root: Path, out_dir: Path) -> dict[str, Any]:
             g_ch = g_hdr + thumb_h + g_pad
             g_board = Image.new("RGB", (outer * 2 + len(guardrail_shots) * g_cw + (len(guardrail_shots) - 1) * g_gap, 68 + g_ch + outer), (9, 10, 13))
             g_draw = ImageDraw.Draw(g_board)
-            g_draw.text((outer, 20), "Pocket AGY Apple Watch - Six Guardrails Interactive Acceptance E2E (WTC-13 & WTC-14) [416x496 @2x]", fill=(241, 241, 243))
+            g_draw.text((outer, 20), "PocketIon Apple Watch - Six Guardrails Interactive Acceptance E2E (WTC-13 & WTC-14) [416x496 @2x]", fill=(241, 241, 243))
             for idx, (label, img_p) in enumerate(guardrail_shots):
                 cx = outer + idx * (g_cw + g_gap)
                 cy = 60

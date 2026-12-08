@@ -36,7 +36,9 @@ val hasReleaseSigning = releaseKeystoreFile?.isFile == true &&
     !releaseKeyPassword.isNullOrBlank()
 
 val resolvedVersionCode = (
-    providers.gradleProperty("POCKETAGY_VERSION_CODE").orNull
+    providers.gradleProperty("POCKETION_VERSION_CODE").orNull
+        ?: System.getenv("POCKETION_VERSION_CODE")
+        ?: providers.gradleProperty("POCKETAGY_VERSION_CODE").orNull
         ?: System.getenv("POCKETAGY_VERSION_CODE")
     )?.toIntOrNull() ?: 1
 
@@ -49,7 +51,9 @@ val repoDefaultVersionName = repoVersionFile
     ?: "0.0.1"
 
 val resolvedVersionName = (
-    providers.gradleProperty("POCKETAGY_VERSION_NAME").orNull
+    providers.gradleProperty("POCKETION_VERSION_NAME").orNull
+        ?: System.getenv("POCKETION_VERSION_NAME")
+        ?: providers.gradleProperty("POCKETAGY_VERSION_NAME").orNull
         ?: System.getenv("POCKETAGY_VERSION_NAME")
     )?.takeIf { it.isNotBlank() } ?: repoDefaultVersionName
 
@@ -59,7 +63,7 @@ android {
     buildToolsVersion = "35.0.0"
 
     defaultConfig {
-        applicationId = "com.thousandtimes.pocketagy"
+        applicationId = "com.thousandtimes.pocketion"
         minSdk = 29
         targetSdk = 36
         versionCode = resolvedVersionCode

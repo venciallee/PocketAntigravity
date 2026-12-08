@@ -4,7 +4,7 @@ import AntigravityData
 import WatchConnectivity
 #endif
 
-/// Synchronizes live `AntigravitySessionStore` state from iPhone (`PocketAGY`) to Apple Watch (`PocketAGYWatch`)
+/// Synchronizes live `AntigravitySessionStore` state from iPhone (`PocketIon`) to Apple Watch (`PocketIonWatch`)
 /// over `WatchConnectivity`, and executes Watch remote actions (device switching, approval allow/deny,
 /// voice reply, accept-all changes, and iPhone Handoff) directly on the live session store.
 @MainActor
@@ -339,7 +339,7 @@ extension WatchConnectivityBridge: WCSessionDelegate {
         // Copy synchronously before returning (WatchConnectivity removes file.fileURL right after delegate returns).
         let ext = file.fileURL.pathExtension.isEmpty ? "caf" : file.fileURL.pathExtension
         let stagedURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("pocketagy-watch-rx-\(UUID().uuidString).\(ext)")
+            .appendingPathComponent("pocketion-watch-rx-\(UUID().uuidString).\(ext)")
         do {
             try FileManager.default.copyItem(at: file.fileURL, to: stagedURL)
         } catch {

@@ -121,7 +121,7 @@ private final class WatchAudioObserverBox: @unchecked Sendable {
 @MainActor
 @Observable
 public final class WatchVoiceEngine {
-    public nonisolated static let voiceFeedbackDefaultsKey = "pocketagy.watch.voice_feedback_enabled.v1"
+    public nonisolated static let voiceFeedbackDefaultsKey = "pocketion.watch.voice_feedback_enabled.v1"
     public nonisolated static let defaultSampleRate: Int = 8_000
     public nonisolated static let inlineMessageByteLimit: Int = 48_000
 
@@ -215,7 +215,7 @@ public final class WatchVoiceEngine {
             let permitted = await Self.requestMicrophonePermission()
             guard permitted else {
                 self.phase = .idle
-                self.statusHint = "Enable Microphone for Pocket AGY"
+                self.statusHint = "Enable Microphone for PocketIon"
                 self.onFallbackDictationRequested?()
                 return
             }
@@ -667,7 +667,7 @@ public final class WatchVoiceEngine {
         wav.append(pcmData)
 
         let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("pocketagy-watch-tx-\(UUID().uuidString).wav")
+            .appendingPathComponent("pocketion-watch-tx-\(UUID().uuidString).wav")
         do {
             try wav.write(to: url, options: .atomic)
             return url

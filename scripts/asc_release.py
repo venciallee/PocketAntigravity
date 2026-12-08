@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Zero-dependency App Store Connect REST API CLI for Pocket AGY.
+"""Zero-dependency App Store Connect REST API CLI for PocketIon.
 
 Uses the same App Store Connect API Key (.p8) configured for CI signing to:
   - status : Inspect iOS App Store versions, review state, builds, and phased rollout.
@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any
 
 ASC_API_BASE = "https://api.appstoreconnect.apple.com"
-DEFAULT_BUNDLE_ID = "com.thousandtimes.pocketagy"
+DEFAULT_BUNDLE_ID = "com.thousandtimes.pocketion"
 EDITABLE_STATES = {
     "PREPARE_FOR_SUBMISSION",
     "DEVELOPER_REJECTED",

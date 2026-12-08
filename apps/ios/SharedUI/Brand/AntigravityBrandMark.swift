@@ -8,7 +8,7 @@ import UIKit
 
 // MARK: - Single-Source-of-Truth Brand Icon Primitives (iOS, Live Activity, Share, Watch & Complications)
 
-/// Pure-vector monochrome Pocket AGY brand mark derived directly from `assets/brand/app-icon-monochrome.svg`.
+/// Pure-vector monochrome PocketIon brand mark derived directly from `assets/brand/app-icon-monochrome.svg`.
 /// Safe for all Apple targets (iOS App, WidgetKit Live Activity, Share Extension, watchOS App & Complications)
 /// with zero raster memory overhead and zero `UIApplication.shared` usage.
 public struct AntigravityBrandMonochromeMark: View {
@@ -165,7 +165,7 @@ public struct AntigravityBrandVectorBadge: View {
     }
 }
 
-/// Unified in-app Pocket AGY icon badge (Welcome hero, Settings About card, etc.).
+/// Unified in-app PocketIon icon badge (Welcome hero, Settings About card, etc.).
 /// Loads the rendered `AntigravityAppIconPreview` asset when present in the main app bundle,
 /// and falls back cleanly to `AntigravityBrandVectorBadge` in extensions or previews.
 public struct AntigravityBrandAppIconView: View {

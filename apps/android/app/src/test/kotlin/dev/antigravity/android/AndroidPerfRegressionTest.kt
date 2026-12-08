@@ -41,7 +41,7 @@ import org.robolectric.annotation.Config
  * - S4/S5/S7: Home -> Chat -> Composer typing & Sheet transition end-to-end timing
  *
  * Skips automatically during regular PR `testDebugUnitTest` (0 ms overhead) unless
- * `-Dpocketagy.perf.run=true` is passed (used by `./scripts/verify.py --suite perf` & releases).
+ * `-Dpocketion.perf.run=true` is passed (used by `./scripts/verify.py --suite perf` & releases).
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "w412dp-h915dp-xxhdpi")
@@ -51,10 +51,10 @@ class AndroidPerfRegressionTest {
     val composeRule = createComposeRule()
 
     private val isPerfRunEnabled: Boolean
-        get() = System.getProperty("pocketagy.perf.run")?.equals("true", ignoreCase = true) == true
+        get() = System.getProperty("pocketion.perf.run")?.equals("true", ignoreCase = true) == true
 
     private val isStrictMode: Boolean
-        get() = System.getProperty("pocketagy.perf.strict")?.equals("true", ignoreCase = true) == true
+        get() = System.getProperty("pocketion.perf.strict")?.equals("true", ignoreCase = true) == true
 
     @After
     fun tearDown() {
@@ -64,7 +64,7 @@ class AndroidPerfRegressionTest {
 
     @Test
     fun perfS1StartupMainThreadSharedPreferencesReadAudit() {
-        assumeTrue("Opt-in perf suite (-Dpocketagy.perf.run=true)", isPerfRunEnabled)
+        assumeTrue("Opt-in perf suite (-Dpocketion.perf.run=true)", isPerfRunEnabled)
 
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -123,7 +123,7 @@ class AndroidPerfRegressionTest {
 
     @Test
     fun perfS3DrawerSwipeAndS4S5SheetRoundTrip() {
-        assumeTrue("Opt-in perf suite (-Dpocketagy.perf.run=true)", isPerfRunEnabled)
+        assumeTrue("Opt-in perf suite (-Dpocketion.perf.run=true)", isPerfRunEnabled)
 
         val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
         composeRule.setContent {

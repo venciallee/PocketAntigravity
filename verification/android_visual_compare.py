@@ -202,13 +202,13 @@ def main() -> int:
     build_master_overview(
         canonical_entries,
         overview_canonical,
-        f"Pocket AGY Android — {canonical_count} Canonical Material 3 Jetpack Compose Gallery (UE01..UE13)",
+        f"PocketIon Android — {canonical_count} Canonical Material 3 Jetpack Compose Gallery (UE01..UE13)",
     )
     overview_all = args.out_dir / f"ANDROID_{total_count}_SCREENS_OVERVIEW.png"
     build_master_overview(
         all_entries,
         overview_all,
-        f"Pocket AGY Android — {total_count}-Screen Native Material 3 Jetpack Compose Gallery (UE01..UE15)",
+        f"PocketIon Android — {total_count}-Screen Native Material 3 Jetpack Compose Gallery (UE01..UE15)",
     )
 
     report = {

@@ -266,8 +266,8 @@ jobs:
         run: |
           set -euo pipefail
           xcodebuild build \
-            -project PocketAntigravity.xcodeproj \
-            -scheme PocketAGY \
+            -project PocketIon.xcodeproj \
+            -scheme PocketIon \
             -configuration Debug \
             -destination 'generic/platform=iOS' \
             -derivedDataPath .build/DerivedDataDeviceCI \

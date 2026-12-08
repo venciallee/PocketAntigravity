@@ -1238,12 +1238,12 @@ public struct RemoteHostInstance: Codable, Sendable, Equatable, Identifiable {
         return host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "[::1]"
     }
 
-    /// Returns `true` for Direct LAN / Companion Bridge pairing URIs (`pocketagy://pair?url=...` or legacy `antigravity://pair?url=...`).
+    /// Returns `true` for Direct LAN / Companion Bridge pairing URIs (`pocketion://pair?url=...` or legacy `pocketagy://` / `antigravity://` pair URIs).
     public static func isDirectLANPairingURI(_ rawInput: String) -> Bool {
         let trimmed = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let comps = URLComponents(string: trimmed),
               let scheme = comps.scheme?.lowercased(),
-              (scheme == "pocketagy" || scheme == "antigravity" || scheme == "agy" || scheme == "google-antigravity"),
+              (scheme == "pocketion" || scheme == "pocketagy" || scheme == "antigravity" || scheme == "agy" || scheme == "google-antigravity"),
               let targetURL = comps.queryItems?.first(where: { $0.name == "url" })?.value,
               !targetURL.isEmpty else {
             return false
@@ -1361,7 +1361,7 @@ public struct RemoteHostInstance: Codable, Sendable, Equatable, Identifiable {
 
     /// Parses an official Antigravity Remote Control QR URL (`https://antigravity.google.com/r/<id>?p=c%2F<conv>`),
     /// `/u/<authuser>/r/<id>`, Google `AccountChooser`/`ServiceLogin` wrappers, Google shortlinks (`g.co`, `c.gle`),
-    /// scheme-less Antigravity links, custom `pocketagy://` / `antigravity://` / `agy://` URIs, JSON payloads, or bare device slugs.
+    /// scheme-less Antigravity links, custom `pocketion://` / `pocketagy://` / `antigravity://` / `agy://` URIs, JSON payloads, or bare device slugs.
     public static func parseRemoteControlTarget(_ rawInput: String) -> ParsedRemoteControlTarget? {
         parseRemoteControlTargetInternal(rawInput, depth: 0)
     }
@@ -1470,10 +1470,10 @@ public struct RemoteHostInstance: Codable, Sendable, Equatable, Identifiable {
             return nil
         }
 
-        // 4. Custom Pocket AGY / Antigravity deep-link schemes (`pocketagy://`, `antigravity://`, `agy://`, `google-antigravity://`)
-        if scheme == "pocketagy" || scheme == "antigravity" || scheme == "agy" || scheme == "google-antigravity" {
+        // 4. Custom PocketIon / Antigravity deep-link schemes (`pocketion://`, `pocketagy://`, `antigravity://`, `agy://`, `google-antigravity://`)
+        if scheme == "pocketion" || scheme == "pocketagy" || scheme == "antigravity" || scheme == "agy" || scheme == "google-antigravity" {
             let hostLower = comps.host?.lowercased() ?? ""
-            if (scheme == "pocketagy" || scheme == "antigravity") && (hostLower == "verify" || hostLower == "share") {
+            if (scheme == "pocketion" || scheme == "pocketagy" || scheme == "antigravity") && (hostLower == "verify" || hostLower == "share") {
                 return nil
             }
             if let nested = unwrapRedirectQueryParameter(from: comps, depth: depth) {

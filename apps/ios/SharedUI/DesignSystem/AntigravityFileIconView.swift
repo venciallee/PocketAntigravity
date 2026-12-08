@@ -4,8 +4,8 @@ import SwiftUI
 /// Adaptive Light & Dark file/language icon badge shared across all iOS surfaces
 /// (tool call lists, diff review, file pickers, mention autocomplete, and overview sheets).
 ///
-/// Extension-safe (zero `UIApplication.shared` usage) so it compiles cleanly in `PocketAGY`,
-/// `PocketAGYLiveActivity`, and `PocketAGYShare`.
+/// Extension-safe (zero `UIApplication.shared` usage) so it compiles cleanly in `PocketIon`,
+/// `PocketIonLiveActivity`, and `PocketIonShare`.
 public struct AntigravityFileIconView: View {
     public let kind: FileTypeIconKind
     public let size: CGFloat

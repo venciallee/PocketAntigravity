@@ -301,7 +301,7 @@ class AntigravityMarkdownParserTest {
         assertEquals(null, MarkdownDesktopOnlyLinkKind.detect("http://example.com/swarm"))
         assertEquals(null, MarkdownDesktopOnlyLinkKind.detect("file:///Users/dev/swarm/notes.md", "notes.md"))
         assertEquals(null, MarkdownDesktopOnlyLinkKind.detect("/Users/dev/swarm/notes.md", "notes.md"))
-        assertEquals(null, MarkdownDesktopOnlyLinkKind.detect("pocketagy://verify/chat", "Open Chat"))
+        assertEquals(null, MarkdownDesktopOnlyLinkKind.detect("pocketion://verify/chat", "Open Chat"))
         assertEquals(null, MarkdownDesktopOnlyLinkKind.detect("mailto:dev@example.com"))
         assertEquals(null, MarkdownDesktopOnlyLinkKind.detect("#overview"))
 

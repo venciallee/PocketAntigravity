@@ -18,7 +18,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 /**
- * Shared Pocket AGY rounded brand icon tile used across Welcome hero, Settings About card,
+ * Shared PocketIon rounded brand icon tile used across Welcome hero, Settings About card,
  * and secondary in-app surfaces so all icon badges stay visually consistent with `assets/brand/`.
  */
 @Composable
@@ -30,7 +30,7 @@ fun AntigravityBrandIconBadge(
     borderColor: Color,
     modifier: Modifier = Modifier,
     shadowElevation: Dp = 0.dp,
-    contentDescription: String = "Pocket AGY",
+    contentDescription: String = "PocketIon",
 ) {
     val shape = RoundedCornerShape(cornerRadius)
     Surface(

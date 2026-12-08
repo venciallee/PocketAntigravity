@@ -123,7 +123,7 @@ jobs:
           out_dir = Path("verification/output/duo-simulator")
           out_dir.mkdir(parents=True, exist_ok=True)
           derived = Path(".build/DerivedDataDuo")
-          bundle_id = "com.thousandtimes.pocketagy"
+          bundle_id = "com.thousandtimes.pocketion"
           screens = [s.strip() for s in os.environ.get("DUO_SCREENS_CSV", "").split(",") if s.strip()]
 
           def pick_or_create_duo_simulator():
@@ -171,8 +171,8 @@ jobs:
           build_cmd = [
               "xcodebuild",
               "build",
-              "-project", "PocketAntigravity.xcodeproj",
-              "-scheme", "PocketAGY",
+              "-project", "PocketIon.xcodeproj",
+              "-scheme", "PocketIon",
               "-destination", f"id={udid}",
               "-derivedDataPath", str(derived),
               "SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) ANTIGRAVITY_IOS27_SDK",
@@ -203,7 +203,7 @@ jobs:
               check=False,
           )
 
-          app_path = next((derived / "Build" / "Products" / "Debug-iphonesimulator").glob("PocketAGY.app"))
+          app_path = next((derived / "Build" / "Products" / "Debug-iphonesimulator").glob("PocketIon.app"))
           subprocess.run(["xcrun", "simctl", "install", udid, str(app_path)], check=True)
 
           def discover_displays(sim_udid):
@@ -334,7 +334,7 @@ jobs:
           pad_x, pad_y, header_h = 28, 64, 96
           board = Image.new("RGB", (pad_x + cols * (thumb_w + pad_x), header_h + pad_y + rows * (thumb_h + pad_y)), (11, 12, 16))
           draw = ImageDraw.Draw(board)
-          draw.text((pad_x, 24), f"PocketAGY — Real iPhone Duo Simulator E2E ({sim_name} · {sim_runtime})", fill=(245, 247, 250))
+          draw.text((pad_x, 24), f"PocketIon — Real iPhone Duo Simulator E2E ({sim_name} · {sim_runtime})", fill=(245, 247, 250))
           draw.text((pad_x, 54), "Outer (0°) + Unfolded Inner (180°) + Half-Folded (125°) · Xcode 27 + ANTIGRAVITY_IOS27_SDK", fill=(142, 180, 255))
           for idx, (label, path) in enumerate(captured):
               if not path.is_file():

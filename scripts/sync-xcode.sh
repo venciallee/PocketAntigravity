@@ -2,13 +2,13 @@
 # ==============================================================================
 # PocketAntigravity — Sync KMP AntigravityShared.xcframework & Xcode Project
 # ==============================================================================
-# Keeps the gitignored local `PocketAntigravity.xcodeproj` and KMP
+# Keeps the gitignored local `PocketIon.xcodeproj` and KMP
 # `AntigravityShared.xcframework` cleanly synchronized with `project.yml` after
 # `git pull` / branch switches / refactors.
 #
 # Usage (macOS):
 #   bash scripts/sync-xcode.sh                  # Build/refresh KMP XCF + regenerate .xcodeproj (preserves local signing)
-#   bash scripts/sync-xcode.sh --open           # Sync and open PocketAntigravity.xcodeproj in Xcode
+#   bash scripts/sync-xcode.sh --open           # Sync and open PocketIon.xcodeproj in Xcode
 #   bash scripts/sync-xcode.sh --team ABCDE12345 # Save local DEVELOPMENT_TEAM once into gitignored local.signing.xcconfig
 #   bash scripts/sync-xcode.sh --clean --open   # Wipe stale .xcodeproj & DerivedData, then sync & open (keeps local signing)
 #   bash scripts/sync-xcode.sh --swift-only     # Fast Xcode sync without JDK/Gradle (pure-Swift fallback)
@@ -25,8 +25,9 @@ XCF_DEBUG_REL="shared/umbrella/build/XCFrameworks/debug/AntigravityShared.xcfram
 XCF_RELEASE_REL="shared/umbrella/build/XCFrameworks/release/AntigravityShared.xcframework"
 XCF_REL="$XCF_DEBUG_REL"
 XCF_PATH="$ROOT_DIR/$XCF_REL"
-XCODEPROJ_PATH="$ROOT_DIR/PocketAntigravity.xcodeproj"
-LEGACY_XCODEPROJ_PATH="$ROOT_DIR/iOSAntigravity.xcodeproj"
+XCODEPROJ_PATH="$ROOT_DIR/PocketIon.xcodeproj"
+LEGACY_XCODEPROJ_PATH="$ROOT_DIR/PocketAntigravity.xcodeproj"
+LEGACY_IOS_XCODEPROJ_PATH="$ROOT_DIR/iOSAntigravity.xcodeproj"
 LOCAL_SIGNING_XCCONFIG="$ROOT_DIR/local.signing.xcconfig"
 
 OPEN_XCODE=0
@@ -47,10 +48,10 @@ usage() {
 Usage: bash scripts/sync-xcode.sh [options]
 
 Options:
-  --open                         Open PocketAntigravity.xcodeproj in Xcode after syncing
+  --open                         Open PocketIon.xcodeproj in Xcode after syncing
   --team <TEAM_ID>               Persist 10-char Apple DEVELOPMENT_TEAM into gitignored local.signing.xcconfig
   --bundle-prefix <PREFIX>       Persist custom ANTIGRAVITY_BUNDLE_PREFIX into gitignored local.signing.xcconfig
-  --clean                        Remove existing PocketAntigravity.xcodeproj and DerivedData before regenerating
+  --clean                        Remove existing PocketIon.xcodeproj and DerivedData before regenerating
   --rebuild-kmp                  Force rebuild of KMP AntigravityShared.xcframework (debug by default, or release with --release-kmp)
   --release-kmp                  Build and link Release KMP XCFramework (shared/umbrella/build/XCFrameworks/release/AntigravityShared.xcframework) for App Store/TestFlight archives
   --swift-only                   Skip Gradle KMP XCFramework build and generate a pure-Swift Xcode project
@@ -86,7 +87,7 @@ while [[ $# -gt 0 ]]; do
       ;;
     --bundle-prefix)
       if [[ $# -lt 2 || -z "$2" || "$2" == -* ]]; then
-        echo "[!] --bundle-prefix requires a reverse-DNS identifier (e.g. --bundle-prefix com.yourname.pocketagy)" >&2
+        echo "[!] --bundle-prefix requires a reverse-DNS identifier (e.g. --bundle-prefix com.yourname.pocketion)" >&2
         exit 2
       fi
       CLI_BUNDLE_PREFIX="$2"
@@ -381,7 +382,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-DEFAULT_BUNDLE_PREFIX = "com.thousandtimes.pocketagy"
+DEFAULT_BUNDLE_PREFIX = "com.thousandtimes.pocketion"
 TEAM_RE = re.compile(r"^[A-Z0-9]{10}$")
 BUNDLE_PREFIX_RE = re.compile(r"^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$")
 DERIVED_BUNDLE_SUFFIXES = (
@@ -406,7 +407,7 @@ if explicit_team and not TEAM_RE.fullmatch(explicit_team):
 
 if explicit_prefix and not BUNDLE_PREFIX_RE.fullmatch(explicit_prefix):
     sys.stderr.write(
-        f"[!] Invalid bundle prefix '{explicit_prefix}'. Expected reverse-DNS format (e.g. com.yourname.pocketagy).\n"
+        f"[!] Invalid bundle prefix '{explicit_prefix}'. Expected reverse-DNS format (e.g. com.yourname.pocketion).\n"
     )
     sys.exit(2)
 
@@ -564,8 +565,8 @@ def auto_detect_xcode_account_team() -> tuple[str, str]:
     if not team_meta:
         return "", ""
 
-    # Prefer an active Xcode Account team that already has a cached unexpired Development profile for Pocket AGY.
-    pocketagy_profile_teams: set[str] = set()
+    # Prefer an active Xcode Account team that already has a cached unexpired Development profile for PocketIon.
+    pocketion_profile_teams: set[str] = set()
     now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
     for pdir in (
         Path.home() / "Library/Developer/Xcode/UserData/Provisioning Profiles",
@@ -594,15 +595,15 @@ def auto_detect_xcode_account_team() -> tuple[str, str]:
                 if ent.get("get-task-allow") is not True:
                     continue
                 app_id = str(ent.get("application-identifier") or "").lower()
-                if "pocketagy" in app_id:
-                    pocketagy_profile_teams.add(tid)
+                if "pocketion" in app_id:
+                    pocketion_profile_teams.add(tid)
             except Exception:
                 continue
 
     ordered = sorted(
         team_meta.keys(),
         key=lambda tid: (
-            0 if tid in pocketagy_profile_teams else 1,
+            0 if tid in pocketion_profile_teams else 1,
             0 if team_meta[tid]["is_personal"] else 1,
             tid,
         ),
@@ -786,7 +787,7 @@ targets = []
 xcode_dd = Path.home() / "Library" / "Developer" / "Xcode" / "DerivedData"
 if xcode_dd.is_dir():
     for child in xcode_dd.iterdir():
-        if child.is_dir() and child.name.startswith(("PocketAntigravity-", "iOSAntigravity-")):
+        if child.is_dir() and child.name.startswith(("PocketIon-", "PocketAntigravity-", "iOSAntigravity-")):
             targets.append(child)
 
 local_build = repo_root / ".build"
@@ -828,8 +829,8 @@ verify_kmp_for_xcode_build() {
   local pbxproj=""
   if [[ -n "$xcodeproj_path" && -f "$xcodeproj_path/project.pbxproj" ]]; then
     pbxproj="$xcodeproj_path/project.pbxproj"
-  elif [[ -f "$repo_root/PocketAntigravity.xcodeproj/project.pbxproj" ]]; then
-    pbxproj="$repo_root/PocketAntigravity.xcodeproj/project.pbxproj"
+  elif [[ -f "$repo_root/PocketIon.xcodeproj/project.pbxproj" ]]; then
+    pbxproj="$repo_root/PocketIon.xcodeproj/project.pbxproj"
   fi
 
   if [[ -n "$pbxproj" ]] && ! grep -q "AntigravityShared\.xcframework" "$pbxproj" 2>/dev/null; then
@@ -895,10 +896,10 @@ txt = Path(sys.argv[1]).read_text(encoding="utf-8")
 assert "AntigravityShared.xcframework" not in txt, "XCFramework reference was not stripped"
 assert "apps/ios/Packages/AntigravityData" in txt, "AntigravityData package was lost"
 assert "apps/ios/Config/LocalSigning.xcconfig" in txt, "LocalSigning.xcconfig configFiles was lost"
-assert "target: PocketAGYLiveActivity" in txt, "PocketAGYLiveActivity target was lost"
-assert "target: PocketAGYShare" in txt, "PocketAGYShare target was lost"
-assert "target: PocketAGYWatch" in txt, "PocketAGYWatch target was lost"
-assert "PocketAGYUITests:" in txt, "PocketAGYUITests target was lost"
+assert "target: PocketIonLiveActivity" in txt, "PocketIonLiveActivity target was lost"
+assert "target: PocketIonShare" in txt, "PocketIonShare target was lost"
+assert "target: PocketIonWatch" in txt, "PocketIonWatch target was lost"
+assert "PocketIonUITests:" in txt, "PocketIonUITests target was lost"
 PY
 
   # 3b. Release KMP spec rewriting switches XCFramework path from debug -> release
@@ -1031,11 +1032,11 @@ base_xc = Path(sys.argv[1]).read_text(encoding="utf-8")
 gitignore = Path(sys.argv[2]).read_text(encoding="utf-8")
 proj_yml = Path(sys.argv[3]).read_text(encoding="utf-8")
 
-assert "ANTIGRAVITY_BUNDLE_PREFIX = com.thousandtimes.pocketagy" in base_xc, "Base LocalSigning.xcconfig missing default prefix"
+assert "ANTIGRAVITY_BUNDLE_PREFIX = com.thousandtimes.pocketion" in base_xc, "Base LocalSigning.xcconfig missing default prefix"
 assert '#include? "../../../local.signing.xcconfig"' in base_xc, "Base LocalSigning.xcconfig missing optional local include"
 assert "local.signing.xcconfig" in gitignore, ".gitignore must ignore local.signing.xcconfig"
 assert "apps/ios/Config/LocalSigning.xcconfig" in proj_yml, "project.yml must attach LocalSigning.xcconfig via configFiles"
-assert "ANTIGRAVITY_BUNDLE_PREFIX: com.thousandtimes.pocketagy" not in proj_yml, "project.yml settings.base must not shadow xcconfig ANTIGRAVITY_BUNDLE_PREFIX"
+assert "ANTIGRAVITY_BUNDLE_PREFIX: com.thousandtimes.pocketion" not in proj_yml, "project.yml settings.base must not shadow xcconfig ANTIGRAVITY_BUNDLE_PREFIX"
 PY
 
   # 9. Local signing migration from existing project.pbxproj -> local.signing.xcconfig (survives --clean)
@@ -1046,8 +1047,8 @@ PY
   cat >"$sign_pbx" <<'EOF'
 CODE_SIGN_STYLE = Automatic;
 DEVELOPMENT_TEAM = AB12CD34EF;
-PRODUCT_BUNDLE_IDENTIFIER = com.devuser.pocketagy;
-PRODUCT_BUNDLE_IDENTIFIER = com.devuser.pocketagy.LiveActivity;
+PRODUCT_BUNDLE_IDENTIFIER = com.devuser.pocketion;
+PRODUCT_BUNDLE_IDENTIFIER = com.devuser.pocketion.LiveActivity;
 EOF
   sync_local_signing_config "$sign_pbx" "$sign_xc" "" "" "0" >/dev/null
   python3 - "$sign_xc" <<'PY'
@@ -1055,7 +1056,7 @@ import sys
 from pathlib import Path
 txt = Path(sys.argv[1]).read_text(encoding="utf-8")
 assert "DEVELOPMENT_TEAM = AB12CD34EF" in txt, f"Team not migrated: {txt}"
-assert "ANTIGRAVITY_BUNDLE_PREFIX = com.devuser.pocketagy" in txt, f"Custom bundle prefix not migrated: {txt}"
+assert "ANTIGRAVITY_BUNDLE_PREFIX = com.devuser.pocketion" in txt, f"Custom bundle prefix not migrated: {txt}"
 PY
 
   # 10. Local signing persists when pbxproj is wiped (--clean) and keeps custom user lines
@@ -1067,7 +1068,7 @@ import sys
 from pathlib import Path
 txt = Path(sys.argv[1]).read_text(encoding="utf-8")
 assert "DEVELOPMENT_TEAM = AB12CD34EF" in txt, "Team lost after pbxproj wipe"
-assert "ANTIGRAVITY_BUNDLE_PREFIX = com.devuser.pocketagy" in txt, "Bundle prefix lost after pbxproj wipe"
+assert "ANTIGRAVITY_BUNDLE_PREFIX = com.devuser.pocketion" in txt, "Bundle prefix lost after pbxproj wipe"
 assert "CUSTOM_LOCAL_FLAG = YES" in txt, "Custom user xcconfig line was clobbered"
 PY
 
@@ -1089,7 +1090,7 @@ txt = Path(sys.argv[1]).read_text(encoding="utf-8")
 assert "DEVELOPMENT_TEAM = ZZ99YY88XX" in txt, f"Newer Xcode GUI team not persisted: {txt}"
 assert "CUSTOM_LOCAL_FLAG = YES" in txt, "Custom user xcconfig line lost on update"
 PY
-  sync_local_signing_config "$sign_pbx" "$sign_xc" "QW12ER34TY" "com.thousandtimes.pocketagy" "0" >/dev/null
+  sync_local_signing_config "$sign_pbx" "$sign_xc" "QW12ER34TY" "com.thousandtimes.pocketion" "0" >/dev/null
   python3 - "$sign_xc" <<'PY'
 import sys
 from pathlib import Path
@@ -1125,7 +1126,7 @@ if [[ "$INSTALL_HOOKS" -eq 1 ]]; then
   chmod +x "$ROOT_DIR/.githooks/post-merge" "$ROOT_DIR/.githooks/post-checkout" "$ROOT_DIR/.githooks/pre-push" 2>/dev/null || true
   git config core.hooksPath .githooks
   echo "[+] Installed Git hooks (.githooks/post-merge, post-checkout & pre-push history guard)."
-  echo "    Future 'git pull' / branch switches will automatically keep PocketAntigravity.xcodeproj & local signing in sync."
+  echo "    Future 'git pull' / branch switches will automatically keep PocketIon.xcodeproj & local signing in sync."
 fi
 
 if [[ "$(uname -s)" != "Darwin" ]]; then
@@ -1143,22 +1144,29 @@ if [[ -n "$CASE_RENAME_OUT" ]]; then
   done <<< "$CASE_RENAME_OUT"
 fi
 
-# 0b. Preserve/persist local Xcode signing BEFORE any clean/regeneration wipes PocketAntigravity.xcodeproj
+# 0b. Preserve/persist local Xcode signing BEFORE any clean/regeneration wipes PocketIon.xcodeproj
 EXISTING_PBXPROJ=""
 if [[ -f "$XCODEPROJ_PATH/project.pbxproj" ]]; then
   EXISTING_PBXPROJ="$XCODEPROJ_PATH/project.pbxproj"
 elif [[ -f "$LEGACY_XCODEPROJ_PATH/project.pbxproj" ]]; then
   EXISTING_PBXPROJ="$LEGACY_XCODEPROJ_PATH/project.pbxproj"
+elif [[ -f "$LEGACY_IOS_XCODEPROJ_PATH/project.pbxproj" ]]; then
+  EXISTING_PBXPROJ="$LEGACY_IOS_XCODEPROJ_PATH/project.pbxproj"
 fi
 EXPLICIT_TEAM="${CLI_TEAM_ID:-${DEVELOPMENT_TEAM:-${TEAM_ID:-}}}"
 EXPLICIT_PREFIX="${CLI_BUNDLE_PREFIX:-${ANTIGRAVITY_BUNDLE_PREFIX:-${BUNDLE_PREFIX:-}}}"
 sync_local_signing_config "$EXISTING_PBXPROJ" "$LOCAL_SIGNING_XCCONFIG" "$EXPLICIT_TEAM" "$EXPLICIT_PREFIX" "1"
 
-# 1. Detect & wipe legacy iOSAntigravity.xcodeproj or stale pre-monorepo Xcode project / DerivedData
+# 1. Detect & wipe legacy PocketAntigravity.xcodeproj / iOSAntigravity.xcodeproj or stale pre-monorepo Xcode project / DerivedData
 LEGACY_DETECTED=0
 if [[ -d "$LEGACY_XCODEPROJ_PATH" ]]; then
-  echo "[*] Migrating legacy iOSAntigravity.xcodeproj -> PocketAntigravity.xcodeproj..."
+  echo "[*] Migrating legacy PocketAntigravity.xcodeproj -> PocketIon.xcodeproj..."
   rm -rf "$LEGACY_XCODEPROJ_PATH"
+  LEGACY_DETECTED=1
+fi
+if [[ -d "$LEGACY_IOS_XCODEPROJ_PATH" ]]; then
+  echo "[*] Migrating legacy iOSAntigravity.xcodeproj -> PocketIon.xcodeproj..."
+  rm -rf "$LEGACY_IOS_XCODEPROJ_PATH"
   LEGACY_DETECTED=1
 fi
 if [[ -f "$XCODEPROJ_PATH/project.pbxproj" ]]; then
@@ -1174,7 +1182,7 @@ if [[ "$CLEAN_PROJECT" -eq 1 || "$LEGACY_DETECTED" -eq 1 || "$CASE_FIXED" -eq 1 
   if [[ "$CASE_FIXED" -eq 1 ]]; then
     echo "[*] Directory casing changed on disk — wiping cached Xcode project & DerivedData to avoid stale VFS/XCFramework paths..."
   fi
-  echo "[*] Cleaning stale PocketAntigravity.xcodeproj and Xcode DerivedData caches..."
+  echo "[*] Cleaning stale PocketIon.xcodeproj and Xcode DerivedData caches..."
   rm -rf "$XCODEPROJ_PATH"
   clean_xcode_derived_data
 fi
@@ -1264,7 +1272,7 @@ if ! command -v xcodegen >/dev/null 2>&1; then
   fi
 fi
 
-# 4. Generate fresh PocketAntigravity.xcodeproj from project.yml
+# 4. Generate fresh PocketIon.xcodeproj from project.yml
 TMP_SPEC=""
 cleanup_tmp_spec() {
   if [[ -n "${TMP_SPEC:-}" && -f "$TMP_SPEC" ]]; then
@@ -1277,28 +1285,28 @@ if [[ "$USE_KMP_XCF" -eq 1 ]]; then
   if [[ "$RELEASE_KMP" -eq 1 ]]; then
     TMP_SPEC="$ROOT_DIR/.project.release-kmp.tmp.yml"
     write_release_kmp_spec "$ROOT_DIR/project.yml" "$TMP_SPEC"
-    echo "[*] Generating PocketAntigravity.xcodeproj (with Release KMP AntigravityShared.xcframework)..."
+    echo "[*] Generating PocketIon.xcodeproj (with Release KMP AntigravityShared.xcframework)..."
     xcodegen generate --spec "$TMP_SPEC" --project "$ROOT_DIR"
   else
-    echo "[*] Generating PocketAntigravity.xcodeproj (with KMP AntigravityShared.xcframework)..."
+    echo "[*] Generating PocketIon.xcodeproj (with KMP AntigravityShared.xcframework)..."
     xcodegen generate --spec "$ROOT_DIR/project.yml" --project "$ROOT_DIR"
   fi
 else
   TMP_SPEC="$ROOT_DIR/.project.swift-only.tmp.yml"
   write_swift_only_spec "$ROOT_DIR/project.yml" "$TMP_SPEC"
-  echo "[*] Generating PocketAntigravity.xcodeproj (pure-Swift mode, without AntigravityShared.xcframework)..."
+  echo "[*] Generating PocketIon.xcodeproj (pure-Swift mode, without AntigravityShared.xcframework)..."
   xcodegen generate --spec "$TMP_SPEC" --project "$ROOT_DIR"
 fi
 
 # 5. Verify generated project points to the monorepo paths
 validate_generated_pbxproj "$XCODEPROJ_PATH/project.pbxproj"
-echo "[PASS] PocketAntigravity.xcodeproj is synced with the current monorepo layout (apps/ios/*, tests/ios-ui/*)."
+echo "[PASS] PocketIon.xcodeproj is synced with the current monorepo layout (apps/ios/*, tests/ios-ui/*)."
 
 if [[ "$LEGACY_DETECTED" -eq 1 || "$CASE_FIXED" -eq 1 ]] && pgrep -x Xcode >/dev/null 2>&1; then
-  echo "[!] Note: Xcode is currently running — press Cmd+Q and reopen PocketAntigravity.xcodeproj (or Product -> Clean Build Folder) so Xcode drops any cached path or Package.swift state."
+  echo "[!] Note: Xcode is currently running — press Cmd+Q and reopen PocketIon.xcodeproj (or Product -> Clean Build Folder) so Xcode drops any cached path or Package.swift state."
 fi
 
 if [[ "$OPEN_XCODE" -eq 1 ]]; then
-  echo "[*] Opening PocketAntigravity.xcodeproj in Xcode..."
+  echo "[*] Opening PocketIon.xcodeproj in Xcode..."
   open "$XCODEPROJ_PATH"
 fi

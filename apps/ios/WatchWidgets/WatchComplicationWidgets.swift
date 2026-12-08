@@ -104,7 +104,7 @@ public struct WatchComplicationProvider: TimelineProvider {
 
 // MARK: - 1. One-Tap Voice Task Complication (Watch Face -> Direct Launch-to-Listen W07)
 
-public struct PocketAGYVoiceComplication: Widget {
+public struct PocketIonVoiceComplication: Widget {
     public static let kind = "dev.antigravity.watch.voice"
 
     public init() {}
@@ -115,7 +115,7 @@ public struct PocketAGYVoiceComplication: Widget {
                 .widgetURL(WatchDeepLinkRoute.newVoiceTask.url)
                 .containerBackground(.clear, for: .widget)
         }
-        .configurationDisplayName("Ask Pocket AGY")
+        .configurationDisplayName("Ask PocketIon")
         .description("Start a voice task on Apple Watch with a single tap.")
         .supportedFamilies([.accessoryCircular, .accessoryCorner, .accessoryInline])
     }
@@ -149,7 +149,7 @@ private struct VoiceComplicationView: View {
                     Text("Ask AGY")
                 }
         case .accessoryInline:
-            Label("Ask Pocket AGY", systemImage: "mic.fill")
+            Label("Ask PocketIon", systemImage: "mic.fill")
         default:
             Image(systemName: "mic.fill")
                 .foregroundStyle(Self.periwinkle)
@@ -159,7 +159,7 @@ private struct VoiceComplicationView: View {
 
 // MARK: - 2. Live Agent Status & Approval Complication / Smart Stack Card
 
-public struct PocketAGYStatusComplication: Widget {
+public struct PocketIonStatusComplication: Widget {
     public static let kind = "dev.antigravity.watch.status"
 
     public init() {}
@@ -209,7 +209,7 @@ private struct StatusComplicationView: View {
     @ViewBuilder
     private var rectangularBody: some View {
         if entry.isStale {
-            let hostName = entry.snapshot?.activeDeviceName ?? "Pocket AGY"
+            let hostName = entry.snapshot?.activeDeviceName ?? "PocketIon"
             let staleCount = entry.staleTaskCount
             let staleHeader = staleCount == 1
                 ? t("1 TASK", "1 任务")
@@ -277,7 +277,7 @@ private struct StatusComplicationView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         } else {
-            let hostName = entry.snapshot?.activeDeviceName ?? "Pocket AGY"
+            let hostName = entry.snapshot?.activeDeviceName ?? "PocketIon"
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 4) {
                     AntigravityBrandMonochromeMark(tint: Self.emerald, size: 11)
@@ -346,7 +346,7 @@ private struct StatusComplicationView: View {
                 systemImage: "sparkles"
             )
         } else {
-            Label(t("Pocket AGY Ready", "Pocket AGY 就绪"), systemImage: "checkmark.circle")
+            Label(t("PocketIon Ready", "PocketIon 就绪"), systemImage: "checkmark.circle")
         }
     }
 }

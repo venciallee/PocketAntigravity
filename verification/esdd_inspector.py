@@ -241,31 +241,31 @@ def inspect_esdd_spec_and_swift_contracts(repo_root: Path, run_compat_guardrails
     notice_file = repo_root / "NOTICE"
     if "ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon" not in project_yml:
         errors.append("project.yml missing ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon")
-    if 'CFBundleDisplayName: "Pocket AGY"' not in project_yml:
-        errors.append('project.yml missing App Store 5.2.2 companion CFBundleDisplayName: "Pocket AGY"')
-    if 'PRODUCT_NAME: PocketAGY' not in project_yml or 'CFBundleName: "PocketAGY"' not in project_yml:
-        errors.append('project.yml missing explicit App Store 5.2.2 PRODUCT_NAME: PocketAGY / CFBundleName: "PocketAGY"')
+    if 'CFBundleDisplayName: "PocketIon"' not in project_yml:
+        errors.append('project.yml missing App Store 5.2.2 companion CFBundleDisplayName: "PocketIon"')
+    if 'PRODUCT_NAME: PocketIon' not in project_yml or 'CFBundleName: "PocketIon"' not in project_yml:
+        errors.append('project.yml missing explicit App Store 5.2.2 PRODUCT_NAME: PocketIon / CFBundleName: "PocketIon"')
     if "dev.antigravity" in project_yml:
         errors.append("project.yml must not use third-party reverse domain dev.antigravity in Bundle IDs")
-    if re.search(r"^\s*-\s*(?:antigravity|agpocket)\s*$", project_yml, flags=re.MULTILINE):
-        errors.append("project.yml CFBundleURLSchemes must not use bare 'antigravity' or legacy 'agpocket' scheme (use 'pocketagy')")
-    if not re.search(r"^\s*-\s*pocketagy\s*$", project_yml, flags=re.MULTILINE):
-        errors.append("project.yml CFBundleURLSchemes missing required 'pocketagy' deep-link scheme")
+    if re.search(r"^\s*-\s*(?:antigravity|agpocket|pocketagy)\s*$", project_yml, flags=re.MULTILINE):
+        errors.append("project.yml CFBundleURLSchemes must not use bare 'antigravity' or legacy 'agpocket'/'pocketagy' scheme (use 'pocketion')")
+    if not re.search(r"^\s*-\s*pocketion\s*$", project_yml, flags=re.MULTILINE):
+        errors.append("project.yml CFBundleURLSchemes missing required 'pocketion' deep-link scheme")
     if "NSHumanReadableCopyright" not in project_yml or "Google LLC" not in project_yml:
         errors.append("project.yml missing NSHumanReadableCopyright nominative trademark disclaimer")
     if not notice_file.exists() or "Google LLC" not in notice_file.read_text(encoding="utf-8", errors="ignore"):
         errors.append("Repository NOTICE file missing nominative trademark disclaimer")
-    if "card-about-copyright" not in combined_swift or "Pocket AGY" not in combined_swift:
-        errors.append("RemotePairingViewController missing in-app Pocket AGY card-about-copyright disclaimer")
+    if "card-about-copyright" not in combined_swift or "PocketIon" not in combined_swift:
+        errors.append("RemotePairingViewController missing in-app PocketIon card-about-copyright disclaimer")
 
     if (
         not missing_icons
-        and 'CFBundleDisplayName: "Pocket AGY"' in project_yml
-        and 'PRODUCT_NAME: PocketAGY' in project_yml
+        and 'CFBundleDisplayName: "PocketIon"' in project_yml
+        and 'PRODUCT_NAME: PocketIon' in project_yml
         and "dev.antigravity" not in project_yml
     ):
         checks.append(
-            "Original Pocket AGY AppIcon.appiconset (1024x1024 opaque RGB), com.thousandtimes.pocketagy bundle ID/pocketagy:// scheme & App Store 5.2.2 trademark compliance verified"
+            "Original PocketIon AppIcon.appiconset (1024x1024 opaque RGB), com.thousandtimes.pocketion bundle ID/pocketion:// scheme & App Store 5.2.2 trademark compliance verified"
         )
 
     # 7. Zero Hardcoded Google API Key Secret Hygiene

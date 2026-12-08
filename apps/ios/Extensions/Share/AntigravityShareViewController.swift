@@ -8,8 +8,8 @@ import UniformTypeIdentifiers
 import UIKit
 #endif
 
-/// Credential-free Share Extension (`PocketAGYShare`) that writes shared URLs, screenshots,
-/// or stack traces into `SharedAppGroupBridge` and wakes the main app via `pocketagy://share/<id>`.
+/// Credential-free Share Extension (`PocketIonShare`) that writes shared URLs, screenshots,
+/// or stack traces into `SharedAppGroupBridge` and wakes the main app via `pocketion://share/<id>`.
 public struct AntigravityShareSheetView: View {
     public var sharedText: String
     public var sharedURLString: String?
@@ -41,7 +41,7 @@ public struct AntigravityShareSheetView: View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 8) {
                 AntigravityBrandVectorBadge(size: 24, cornerRadius: 6)
-                Text("Send to Pocket AGY")
+                Text("Send to PocketIon")
                     .font(AntigravityTheme.TypographyTier.evidence.font)
                     .foregroundStyle(AntigravityTheme.inkReading)
                 Spacer()
@@ -63,7 +63,7 @@ public struct AntigravityShareSheetView: View {
                     .foregroundStyle(AntigravityTheme.inkLabel)
             }
 
-            Text(sharedText.isEmpty ? "Shared attachment ready for Pocket AGY composer." : sharedText)
+            Text(sharedText.isEmpty ? "Shared attachment ready for PocketIon composer." : sharedText)
                 .font(AntigravityTheme.TypographyTier.reading.font)
                 .foregroundStyle(AntigravityTheme.inkLabel)
                 .padding(14)
@@ -78,7 +78,7 @@ public struct AntigravityShareSheetView: View {
                     .frame(maxWidth: .infinity, minHeight: 44)
                     .background(AntigravityTheme.surfaceCard, in: RoundedRectangle(cornerRadius: 14))
 
-                Button("Open in Pocket AGY", action: onSend)
+                Button("Open in PocketIon", action: onSend)
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(AntigravityTheme.inkOnPrimaryCTA)
                     .frame(maxWidth: .infinity, minHeight: 44)
@@ -181,7 +181,7 @@ public final class AntigravityShareExtensionViewController: UIViewController {
         Task { @MainActor [weak self] in
             await SharedAppGroupBridge.shared.saveSharePayload(payload)
             guard let self else { return }
-            if let url = URL(string: "pocketagy://share/\(payload.id)") {
+            if let url = URL(string: "pocketion://share/\(payload.id)") {
                 _ = await self.extensionContext?.open(url)
             }
             self.extensionContext?.completeRequest(returningItems: nil)

@@ -1,6 +1,6 @@
 # Changelog
 
-Release history for **Pocket AGY (`PocketAntigravity`)** across iOS, Apple Watch, and Android.
+Release history for **PocketIon** across iOS, Apple Watch, and Android.
 
 ## v0.0.1 (2026-12-07)
 

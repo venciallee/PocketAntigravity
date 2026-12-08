@@ -139,7 +139,7 @@ public data class CloudTriggerOption(
  * Snapshot of Cloud Automation (Remote Trigger) OAuth consent & option state returned by `ListTriggerOptions`.
  *
  * Security contract: `oauthAuthorizeUri` is a one-time Google OAuth consent URL (`https://accounts.google.com/...`)
- * used exclusively to open the system browser; Pocket AGY never intercepts, receives, or persists OAuth tokens
+ * used exclusively to open the system browser; PocketIon never intercepts, receives, or persists OAuth tokens
  * and clears `oauthAuthorizeUri` from memory immediately upon launch.
  */
 @Serializable

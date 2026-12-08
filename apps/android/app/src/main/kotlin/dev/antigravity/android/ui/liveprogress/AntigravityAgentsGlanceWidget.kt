@@ -134,10 +134,10 @@ private fun AntigravityGlanceWidgetContent(
             .padding(14.dp),
     ) {
         val headerSummary = when {
-            runningCount > 0 && waitingCount > 0 -> "Pocket AGY · $runningCount running · $waitingCount needs you"
-            waitingCount > 0 -> "Pocket AGY · $waitingCount needs you"
-            runningCount > 0 -> "Pocket AGY · $runningCount running"
-            else -> "Pocket AGY · Idle"
+            runningCount > 0 && waitingCount > 0 -> "PocketIon · $runningCount running · $waitingCount needs you"
+            waitingCount > 0 -> "PocketIon · $waitingCount needs you"
+            runningCount > 0 -> "PocketIon · $runningCount running"
+            else -> "PocketIon · Idle"
         }
         Row(
             modifier = GlanceModifier.fillMaxWidth(),
@@ -145,7 +145,7 @@ private fun AntigravityGlanceWidgetContent(
         ) {
             Image(
                 provider = ImageProvider(R.drawable.ic_brand_badge),
-                contentDescription = "Pocket AGY",
+                contentDescription = "PocketIon",
                 modifier = GlanceModifier
                     .size(18.dp)
                     .cornerRadius(5.dp),

@@ -957,7 +957,7 @@ public data class RemoteHostInstance(
         public fun isDirectLanPairingUri(rawInput: String): Boolean {
             val parsed = SimpleUriParts.parse(rawInput.trim()) ?: return false
             val scheme = parsed.scheme.lowercase()
-            if (scheme != "pocketagy" && scheme != "antigravity" && scheme != "agy" && scheme != "google-antigravity") return false
+            if (scheme != "pocketion" && scheme != "pocketagy" && scheme != "antigravity" && scheme != "agy" && scheme != "google-antigravity") return false
             val targetUrl = parsed.queryParams.firstOrNull { it.first == "url" }?.second
             if (targetUrl.isNullOrEmpty()) return false
             if (parsed.host.lowercase() == "pair") return true
@@ -1069,10 +1069,10 @@ public data class RemoteHostInstance(
             val uri = SimpleUriParts.parse(trimmed) ?: return null
             val scheme = uri.scheme.lowercase()
 
-            // 3. Custom Pocket AGY / Antigravity deep-link schemes
-            if (scheme == "pocketagy" || scheme == "antigravity" || scheme == "agy" || scheme == "google-antigravity") {
+            // 3. Custom PocketIon / Antigravity deep-link schemes
+            if (scheme == "pocketion" || scheme == "pocketagy" || scheme == "antigravity" || scheme == "agy" || scheme == "google-antigravity") {
                 val hostLower = uri.host.lowercase()
-                if ((scheme == "pocketagy" || scheme == "antigravity") && (hostLower == "verify" || hostLower == "share")) return null
+                if ((scheme == "pocketion" || scheme == "pocketagy" || scheme == "antigravity") && (hostLower == "verify" || hostLower == "share")) return null
                 unwrapRedirectQueryParameter(uri, depth)?.let { return it }
                 val parts = uri.pathSegments
                 var meta = extractMetadata(parts, uri.queryParams, uri.fragment)

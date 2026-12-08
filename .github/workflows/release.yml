@@ -262,7 +262,7 @@ jobs:
           else
             gh release create "${TAG}" \
               -R "${GITHUB_REPOSITORY}" \
-              --title "Pocket AGY ${TAG}" \
+              --title "PocketIon ${TAG}" \
               --notes-file /tmp/release-notes.md \
               "${PRE_FLAG[@]}"
           fi

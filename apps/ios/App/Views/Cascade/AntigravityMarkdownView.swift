@@ -689,7 +689,7 @@ internal enum MarkdownLinkFormatting {
             return comps.url
         }
         let lower = trimmed.lowercased()
-        if lower.hasPrefix("https://") || lower.hasPrefix("http://") || lower.hasPrefix("mailto:") || lower.hasPrefix("pocketagy://") || lower.hasPrefix("antigravity://") {
+        if lower.hasPrefix("https://") || lower.hasPrefix("http://") || lower.hasPrefix("mailto:") || lower.hasPrefix("pocketion://") || lower.hasPrefix("pocketagy://") || lower.hasPrefix("antigravity://") {
             if let direct = URL(string: trimmed) {
                 return direct
             }

@@ -181,7 +181,7 @@ public enum WatchApprovalGrantScope: String, ResilientStringEnum, CaseIterable {
     public static var unknownFallback: WatchApprovalGrantScope { .once }
 }
 
-/// Complication, Smart Stack, and Action Button deep-link destinations (`pocketagy-watch://...`).
+/// Complication, Smart Stack, and Action Button deep-link destinations (`pocketion-watch://...`).
 public enum WatchDeepLinkRoute: Equatable, Hashable, Sendable {
     case home
     case devices
@@ -215,7 +215,10 @@ public enum WatchDeepLinkRoute: Equatable, Hashable, Sendable {
 
     public static func parse(url: URL) -> WatchDeepLinkRoute? {
         guard let scheme = url.scheme?.lowercased(),
-              scheme == WatchConnectivityCodec.complicationDeepLinkScheme || scheme == "pocketagy" else {
+              scheme == WatchConnectivityCodec.complicationDeepLinkScheme
+                || scheme == "pocketion"
+                || scheme == "pocketagy-watch"
+                || scheme == "pocketagy" else {
             return nil
         }
         let host = (url.host ?? "").lowercased()
@@ -841,7 +844,7 @@ public struct WatchSessionSnapshot: Codable, Sendable, Equatable, Identifiable, 
     }
 }
 
-/// Top-level payload synced from iPhone `PocketAGY` → Apple Watch `PocketAGYWatch`.
+/// Top-level payload synced from iPhone `PocketIon` → Apple Watch `PocketIonWatch`.
 public struct WatchCompanionSnapshot: Codable, Sendable, Equatable {
     public static let schemaVersion = 1
 
@@ -921,7 +924,7 @@ public struct WatchCompanionSnapshot: Codable, Sendable, Equatable {
     }
 }
 
-/// Command sent from Apple Watch `PocketAGYWatch` → iPhone `PocketAGY`.
+/// Command sent from Apple Watch `PocketIonWatch` → iPhone `PocketIon`.
 public struct WatchRemoteCommand: Codable, Sendable, Equatable, Identifiable {
     public var id: String
     public var kind: WatchRemoteCommandKind
@@ -1059,17 +1062,17 @@ public struct WatchVoiceTranscriptResponse: Codable, Sendable, Equatable {
 // MARK: - WatchConnectivity Wire Codec & Notification Constants
 
 public enum WatchConnectivityCodec {
-    public static let snapshotKey = "pocketagy_watch_snapshot_v1"
-    public static let commandKey = "pocketagy_watch_command_v1"
-    public static let voiceAudioRequestKey = "pocketagy_watch_voice_audio_req_v1"
-    public static let voiceTranscriptResponseKey = "pocketagy_watch_voice_transcript_res_v1"
-    public static let voiceAudioFileKindKey = "pocketagy_watch_voice_audio_file_v1"
-    public static let complicationDeepLinkScheme = "pocketagy-watch"
-    public static let handoffActivityType = "com.thousandtimes.pocketagy.handoff"
-    public static let approvalNotificationCategory = "POCKETAGY_APPROVAL_REQUEST"
-    public static let allowActionIdentifier = "POCKETAGY_APPROVAL_ALLOW"
-    public static let denyActionIdentifier = "POCKETAGY_APPROVAL_DENY"
-    public static let replyVoiceActionIdentifier = "POCKETAGY_APPROVAL_REPLY_VOICE"
+    public static let snapshotKey = "pocketion_watch_snapshot_v1"
+    public static let commandKey = "pocketion_watch_command_v1"
+    public static let voiceAudioRequestKey = "pocketion_watch_voice_audio_req_v1"
+    public static let voiceTranscriptResponseKey = "pocketion_watch_voice_transcript_res_v1"
+    public static let voiceAudioFileKindKey = "pocketion_watch_voice_audio_file_v1"
+    public static let complicationDeepLinkScheme = "pocketion-watch"
+    public static let handoffActivityType = "com.thousandtimes.pocketion.handoff"
+    public static let approvalNotificationCategory = "POCKETION_APPROVAL_REQUEST"
+    public static let allowActionIdentifier = "POCKETION_APPROVAL_ALLOW"
+    public static let denyActionIdentifier = "POCKETION_APPROVAL_DENY"
+    public static let replyVoiceActionIdentifier = "POCKETION_APPROVAL_REPLY_VOICE"
 
     private static var encoder: JSONEncoder {
         let enc = JSONEncoder()

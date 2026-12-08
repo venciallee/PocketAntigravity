@@ -291,7 +291,7 @@ public struct AntigravityLiveActivityWidget: Widget {
             )
             .activityBackgroundTint(AntigravityTheme.surfaceCard)
             .activitySystemActionForegroundColor(AntigravityTheme.inkReading)
-            .widgetURL(URL(string: "pocketagy://cascade/\(focusCascadeId)"))
+            .widgetURL(URL(string: "pocketion://cascade/\(focusCascadeId)"))
         } dynamicIsland: { context in
             let isZh = LiveActivityLocale.isChinese(preferredLanguageCode: context.state.preferredLanguageCode)
             let isStale = context.isStale && context.state.phase != .completed
@@ -407,7 +407,7 @@ public struct AntigravityLiveActivityWidget: Widget {
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
 
-                            Link(destination: URL(string: "pocketagy://cascade/\(focusCascadeId)")!) {
+                            Link(destination: URL(string: "pocketion://cascade/\(focusCascadeId)")!) {
                                 Text(LiveActivityLocale.t("Check Status", "查看最新状态", isChinese: isZh))
                                     .font(.system(size: DynamicIslandExpandedLayout.buttonFontSize, weight: .semibold))
                                     .foregroundStyle(.white)
@@ -492,7 +492,7 @@ public struct AntigravityLiveActivityWidget: Widget {
                                     .foregroundStyle(.white.opacity(0.88))
                                     .lineLimit(1)
 
-                                Link(destination: URL(string: "pocketagy://cascade/\(focusCascadeId)")!) {
+                                Link(destination: URL(string: "pocketion://cascade/\(focusCascadeId)")!) {
                                     Text(LiveActivityLocale.t("Review & Confirm", "进入确认", isChinese: isZh))
                                         .font(.system(size: DynamicIslandExpandedLayout.buttonFontSize, weight: .bold))
                                         .foregroundStyle(LiveActivityPalette.darkCTAInk)
@@ -564,7 +564,7 @@ public struct AntigravityLiveActivityWidget: Widget {
                             }
 
                             if context.state.phase == .completed {
-                                Link(destination: URL(string: "pocketagy://cascade/\(focusCascadeId)")!) {
+                                Link(destination: URL(string: "pocketion://cascade/\(focusCascadeId)")!) {
                                     Text(LiveActivityLocale.t("Open Result", "查看结果", isChinese: isZh))
                                         .font(.system(size: DynamicIslandExpandedLayout.buttonFontSize, weight: .bold))
                                         .foregroundStyle(LiveActivityPalette.darkCTAInk)
@@ -584,7 +584,7 @@ public struct AntigravityLiveActivityWidget: Widget {
                                     }
                                     .buttonStyle(.plain)
 
-                                    Link(destination: URL(string: "pocketagy://cascade/\(focusCascadeId)")!) {
+                                    Link(destination: URL(string: "pocketion://cascade/\(focusCascadeId)")!) {
                                         Text(LiveActivityLocale.t("Open", "进入", isChinese: isZh))
                                             .font(.system(size: DynamicIslandExpandedLayout.buttonFontSize, weight: .bold))
                                             .foregroundStyle(LiveActivityPalette.darkCTAInk)
@@ -760,7 +760,7 @@ public struct AntigravityLiveActivityWidget: Widget {
                     }
                 }
             }
-            .widgetURL(URL(string: "pocketagy://cascade/\(focusCascadeId)"))
+            .widgetURL(URL(string: "pocketion://cascade/\(focusCascadeId)"))
             .keylineTint(
                 isStale
                     ? LiveActivityPalette.staleMuted
@@ -903,7 +903,7 @@ public struct AntigravityLiveActivityView: View {
                 Spacer()
 
                 if state.phase == .waitingApproval && !effectiveStale {
-                    Link(destination: URL(string: "pocketagy://cascade/\(focusCascadeId)")!) {
+                    Link(destination: URL(string: "pocketion://cascade/\(focusCascadeId)")!) {
                         Text(LiveActivityLocale.t("Review", "确认", isChinese: isZh))
                             .font(.system(size: 12, weight: .bold))
                             .foregroundStyle(AntigravityTheme.inkOnAmberCTA)

@@ -153,16 +153,16 @@ jobs:
           fi
           bash scripts/sync-xcode.sh --release-kmp --require-kmp
 
-      - name: Archive PocketAGY (Release, Unsigned)
+      - name: Archive PocketIon (Release, Unsigned)
         env:
           VERSION_NAME: ${{ steps.meta.outputs.version_name }}
           BUILD_NUM: ${{ steps.meta.outputs.build_number }}
         run: |
           set -euo pipefail
-          ARCHIVE_PATH="${RUNNER_TEMP}/PocketAGY-dryrun.xcarchive"
+          ARCHIVE_PATH="${RUNNER_TEMP}/PocketIon-dryrun.xcarchive"
           xcodebuild archive \
-            -project PocketAntigravity.xcodeproj \
-            -scheme PocketAGY \
+            -project PocketIon.xcodeproj \
+            -scheme PocketIon \
             -configuration Release \
             -destination "generic/platform=iOS" \
             -archivePath "${ARCHIVE_PATH}" \
@@ -181,13 +181,13 @@ jobs:
           archive = Path(sys.argv[1])
           info = plistlib.loads((archive / "Info.plist").read_bytes())
           assert "ApplicationProperties" in info, "Archive is not a valid iOS App Archive (missing ApplicationProperties)"
-          app = archive / "Products/Applications/PocketAGY.app"
+          app = archive / "Products/Applications/PocketIon.app"
           for rel in [
               "PrivacyInfo.xcprivacy",
-              "PlugIns/PocketAGYLiveActivity.appex/PrivacyInfo.xcprivacy",
-              "PlugIns/PocketAGYShare.appex/PrivacyInfo.xcprivacy",
-              "Watch/PocketAGYWatch.app/PrivacyInfo.xcprivacy",
-              "Watch/PocketAGYWatch.app/PlugIns/PocketAGYWatchWidgets.appex/PrivacyInfo.xcprivacy",
+              "PlugIns/PocketIonLiveActivity.appex/PrivacyInfo.xcprivacy",
+              "PlugIns/PocketIonShare.appex/PrivacyInfo.xcprivacy",
+              "Watch/PocketIonWatch.app/PrivacyInfo.xcprivacy",
+              "Watch/PocketIonWatch.app/PlugIns/PocketIonWatchWidgets.appex/PrivacyInfo.xcprivacy",
           ]:
               assert (app / rel).is_file(), f"Missing embedded privacy manifest: {rel}"
           app_plist = plistlib.loads((app / "Info.plist").read_bytes())
@@ -292,13 +292,13 @@ jobs:
           ASC_API_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
         run: |
           set -euo pipefail
-          ARCHIVE_PATH="${RUNNER_TEMP}/PocketAGY.xcarchive"
+          ARCHIVE_PATH="${RUNNER_TEMP}/PocketIon.xcarchive"
           EXPORT_DIR="${RUNNER_TEMP}/export"
           mkdir -p "${EXPORT_DIR}"
 
           xcodebuild archive \
-            -project PocketAntigravity.xcodeproj \
-            -scheme PocketAGY \
+            -project PocketIon.xcodeproj \
+            -scheme PocketIon \
             -configuration Release \
             -destination "generic/platform=iOS" \
             -archivePath "${ARCHIVE_PATH}" \

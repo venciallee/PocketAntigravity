@@ -190,7 +190,7 @@ class DesignSystemAndPlatformUnitTest {
         assertEquals("已完成", AndroidLiveUpdateBuilder.buildRenderSpec(doneZeroDiff, isChinese = true).shortCriticalText)
 
         // Build real Android notification without crashing on Robolectric API 35
-        // and verify it uses Pocket AGY's single-source monochrome status-bar icon.
+        // and verify it uses PocketIon's single-source monochrome status-bar icon.
         val notification = AndroidLiveUpdateBuilder.buildNotification(context, waiting)
         assertNotNull(notification)
         assertEquals(

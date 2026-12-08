@@ -38,7 +38,7 @@ public actor WatchVoiceTranscriptionService {
             sampleRate: max(8_000, request.sampleRate)
         )
         let tempURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("pocketagy-watch-\(UUID().uuidString).wav")
+            .appendingPathComponent("pocketion-watch-\(UUID().uuidString).wav")
         do {
             try wavData.write(to: tempURL, options: .atomic)
         } catch {
@@ -73,8 +73,8 @@ public actor WatchVoiceTranscriptionService {
         let status = SFSpeechRecognizer.authorizationStatus()
         guard status == .authorized else {
             let msg = status == .notDetermined
-                ? "Open Pocket AGY on iPhone to enable Speech Recognition."
-                : "Enable Speech Recognition for Pocket AGY in iPhone Settings."
+                ? "Open PocketIon on iPhone to enable Speech Recognition."
+                : "Enable Speech Recognition for PocketIon in iPhone Settings."
             return WatchVoiceTranscriptResponse(
                 sessionId: sessionId,
                 committedText: "",

@@ -9,7 +9,7 @@ import XCTest
 /// - S5: Modals / Bottom Sheets & Global Search
 /// - S6: Chat Rich Markdown Scrolling & Fling
 ///
-/// Automatically skipped during normal PR CI (`PocketAGYUITests`) unless
+/// Automatically skipped during normal PR CI (`PocketIonUITests`) unless
 /// `ANTIGRAVITY_RUN_PERF_TESTS=1` is set (invoked by `./scripts/verify.py --suite perf`
 /// or release acceptance workflows on Simulator and physical iPhone).
 final class AntigravityPerformanceUITests: XCTestCase {

@@ -8,7 +8,7 @@ import WatchConnectivity
 import WidgetKit
 #endif
 
-/// Navigation routes pushed onto `NavigationStack` inside `PocketAGYWatch`.
+/// Navigation routes pushed onto `NavigationStack` inside `PocketIonWatch`.
 public enum WatchNavigationDestination: Hashable, Sendable {
     case devices
     case chat(cascadeId: String)
@@ -19,11 +19,11 @@ public enum WatchNavigationDestination: Hashable, Sendable {
 /// Central `@Observable` Watch state coordinator handling `WatchConnectivity` sync with iPhone,
 /// local offline snapshot persistence + Complication mirroring, Handoff (`NSUserActivity`),
 /// Path A voice capture / native TTS playback / interruption Resume, guarded approval voice confirm,
-/// and deterministic `--watch-verify` / `POCKETAGY_WATCH_VERIFY` scene launching.
+/// and deterministic `--watch-verify` / `POCKETION_WATCH_VERIFY` scene launching.
 @MainActor
 @Observable
 public final class WatchAppStore {
-    public static let cachedSnapshotDefaultsKey = "pocketagy.watch.cached_snapshot.v1"
+    public static let cachedSnapshotDefaultsKey = "pocketion.watch.cached_snapshot.v1"
 
     // MARK: - Synced Data State
     public var snapshot: WatchCompanionSnapshot
@@ -117,10 +117,10 @@ public final class WatchAppStore {
         }
     }
 
-    // MARK: - Launch Verification Detection (`--watch-verify` / `POCKETAGY_WATCH_VERIFY`)
+    // MARK: - Launch Verification Detection (`--watch-verify` / `POCKETION_WATCH_VERIFY`)
 
     public static func detectLaunchVerifyScene() -> WatchVerifySceneCase? {
-        if let envVal = ProcessInfo.processInfo.environment["POCKETAGY_WATCH_VERIFY"]?
+        if let envVal = ProcessInfo.processInfo.environment["POCKETION_WATCH_VERIFY"]?
             .trimmingCharacters(in: .whitespacesAndNewlines),
            !envVal.isEmpty {
             return parseSceneCase(envVal)
@@ -133,7 +133,7 @@ public final class WatchAppStore {
     }
 
     public static func detectVerifyWristLocked() -> Bool {
-        if let envVal = ProcessInfo.processInfo.environment["POCKETAGY_WATCH_WRIST_LOCKED"]?
+        if let envVal = ProcessInfo.processInfo.environment["POCKETION_WATCH_WRIST_LOCKED"]?
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased(),
            envVal == "1" || envVal == "true" || envVal == "yes" {
@@ -143,7 +143,7 @@ public final class WatchAppStore {
     }
 
     public static func detectVerifyVoiceInterrupted() -> Bool {
-        if let envVal = ProcessInfo.processInfo.environment["POCKETAGY_WATCH_VOICE_INTERRUPTED"]?
+        if let envVal = ProcessInfo.processInfo.environment["POCKETION_WATCH_VOICE_INTERRUPTED"]?
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased(),
            envVal == "1" || envVal == "true" || envVal == "yes" {
@@ -153,7 +153,7 @@ public final class WatchAppStore {
     }
 
     public static func detectVerifyApprovalRisk() -> WatchApprovalRiskLevel? {
-        if let envVal = ProcessInfo.processInfo.environment["POCKETAGY_WATCH_APPROVAL_RISK"]?
+        if let envVal = ProcessInfo.processInfo.environment["POCKETION_WATCH_APPROVAL_RISK"]?
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased(),
            !envVal.isEmpty {
@@ -167,7 +167,7 @@ public final class WatchAppStore {
     }
 
     public static func detectLaunchDeepLink() -> String? {
-        if let envVal = ProcessInfo.processInfo.environment["POCKETAGY_WATCH_DEEPLINK"]?
+        if let envVal = ProcessInfo.processInfo.environment["POCKETION_WATCH_DEEPLINK"]?
             .trimmingCharacters(in: .whitespacesAndNewlines),
            !envVal.isEmpty {
             return envVal
@@ -855,13 +855,13 @@ public final class WatchAppStore {
     public func requestRefreshFromPhone(userInitiated: Bool = false) {
         sendCommand(WatchRemoteCommand(kind: .requestRefresh))
         if userInitiated {
-            showToast(isPhoneReachable ? "Syncing with iPhone…" : "Open Pocket AGY on iPhone")
+            showToast(isPhoneReachable ? "Syncing with iPhone…" : "Open PocketIon on iPhone")
         }
     }
 
     public func advertiseHandoff(cascadeId: String, target: WatchPhoneHandoffTarget) {
         let activity = NSUserActivity(activityType: WatchConnectivityCodec.handoffActivityType)
-        activity.title = "Continue in Pocket AGY"
+        activity.title = "Continue in PocketIon"
         activity.isEligibleForHandoff = true
         activity.userInfo = [
             "cascadeId": cascadeId,

@@ -107,8 +107,14 @@ public struct PairedHostLaunchHint: Codable, Sendable, Equatable {
 /// Credentials are never written to `UserDefaults` or App Group shared containers.
 public actor KeychainStore: SecretStore {
     public static let shared = KeychainStore()
-    public static let serviceIdentifier = "com.thousandtimes.pocketagy.remotecontrol"
+    public static let serviceIdentifier = "com.thousandtimes.pocketion.remotecontrol"
+    public static let previousServiceIdentifier = "com.thousandtimes.pocketagy.remotecontrol"
     public static let legacyServiceIdentifier = "com.antigravity.ios.remotecontrol"
+    public static let allServiceIdentifiers = [
+        serviceIdentifier,
+        previousServiceIdentifier,
+        legacyServiceIdentifier,
+    ]
     private static let activeCredentialsAccount = "active_backend_credentials_v2"
     private static let relayWebApiKeyPrefix = "relay_web_api_key_v1::"
 
@@ -135,7 +141,7 @@ public actor KeychainStore: SecretStore {
 
     public func readSecret(forKey key: String) -> String? {
         #if canImport(Security)
-        for service in [Self.serviceIdentifier, Self.legacyServiceIdentifier] {
+        for service in Self.allServiceIdentifiers {
             let query: [String: Any] = [
                 kSecClass as String: kSecClassGenericPassword,
                 kSecAttrService as String: service,
@@ -158,7 +164,7 @@ public actor KeychainStore: SecretStore {
     public func removeSecret(forKey key: String) {
         memoryFallback.removeValue(forKey: key)
         #if canImport(Security)
-        for service in [Self.serviceIdentifier, Self.legacyServiceIdentifier] {
+        for service in Self.allServiceIdentifiers {
             let query: [String: Any] = [
                 kSecClass as String: kSecClassGenericPassword,
                 kSecAttrService as String: service,
@@ -211,7 +217,7 @@ public actor KeychainStore: SecretStore {
     /// immediately on Frame 0 without exposing cookies, CSRF tokens, or API keys.
     public nonisolated static func peekSavedHostLaunchHintSync() -> PairedHostLaunchHint? {
         #if canImport(Security)
-        for service in [Self.serviceIdentifier, Self.legacyServiceIdentifier] {
+        for service in Self.allServiceIdentifiers {
             let query: [String: Any] = [
                 kSecClass as String: kSecClassGenericPassword,
                 kSecAttrService as String: service,

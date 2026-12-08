@@ -890,7 +890,7 @@ final class AntigravityV233Tests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let bridge = SharedAppGroupBridge(
-            suiteName: "group.com.thousandtimes.pocketagy.test.\(UUID().uuidString)",
+            suiteName: "group.com.thousandtimes.pocketion.test.\(UUID().uuidString)",
             storageDirectory: tempDir
         )
 
@@ -920,7 +920,7 @@ final class AntigravityV233Tests: XCTestCase {
         XCTAssertNil(consumedAgain)
 
         // SharedAppGroupLanguageStore prioritizes explicit tag > App Group stored app language > system locale
-        let testSuite = "group.com.thousandtimes.pocketagy.lang.\(UUID().uuidString)"
+        let testSuite = "group.com.thousandtimes.pocketion.lang.\(UUID().uuidString)"
         defer { UserDefaults(suiteName: testSuite)?.removePersistentDomain(forName: testSuite) }
         SharedAppGroupLanguageStore.save(.zhHans, suiteName: testSuite)
         XCTAssertEqual(SharedAppGroupLanguageStore.loadLanguageTag(suiteName: testSuite), AppLanguage.zhHans.rawValue)
@@ -2800,7 +2800,7 @@ final class AntigravityV233Tests: XCTestCase {
         XCTAssertNil(MarkdownDesktopOnlyLinkKind.detect(destination: "http://example.com/swarm"))
         XCTAssertNil(MarkdownDesktopOnlyLinkKind.detect(destination: "file:///Users/dev/swarm/notes.md", label: "notes.md"))
         XCTAssertNil(MarkdownDesktopOnlyLinkKind.detect(destination: "/Users/dev/swarm/notes.md", label: "notes.md"))
-        XCTAssertNil(MarkdownDesktopOnlyLinkKind.detect(destination: "pocketagy://verify/chat", label: "Open Chat"))
+        XCTAssertNil(MarkdownDesktopOnlyLinkKind.detect(destination: "pocketion://verify/chat", label: "Open Chat"))
         XCTAssertNil(MarkdownDesktopOnlyLinkKind.detect(destination: "mailto:dev@example.com"))
         XCTAssertNil(MarkdownDesktopOnlyLinkKind.detect(destination: "#overview"))
 

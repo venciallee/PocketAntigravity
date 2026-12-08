@@ -52,7 +52,7 @@
 ## 4. IPC, Deeplinks & External Input (`SEC-IPC-*`)
 
 ### `SEC-IPC-001` — Deeplink / URL Scheme Injection & Debug Exposure (`P0`)
-- Custom URL schemes (`pocketagy://` / legacy `antigravity://`) must strictly validate host, route, and query parameters; debug/verification routes (`pocketagy://verify/...`) must NEVER perform privileged actions or bypass auth in Release builds.
+- Custom URL schemes (`pocketion://` / legacy `antigravity://`) must strictly validate host, route, and query parameters; debug/verification routes (`pocketion://verify/...`) must NEVER perform privileged actions or bypass auth in Release builds.
 
 ### `SEC-IPC-002` — Android Exported Components (`P0`)
 - Flag `android:exported="true"` (or components with `intent-filter`) missing explicit permission protection or vulnerable to Intent Redirection.

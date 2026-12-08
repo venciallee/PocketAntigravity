@@ -1,6 +1,6 @@
-name: PocketAntigravity
+name: PocketIon
 options:
-  bundleIdPrefix: com.thousandtimes.pocketagy
+  bundleIdPrefix: com.thousandtimes.pocketion
   deploymentTarget:
     iOS: "18.0"
     watchOS: "11.0"
@@ -16,14 +16,14 @@ settings:
     MARKETING_VERSION: "0.0.1"
     CURRENT_PROJECT_VERSION: "1"
     SWIFT_VERSION: "6.0"
-    INFOPLIST_KEY_NSHumanReadableCopyright: "© 2026 PocketAntigravity Contributors. Original app icon & client code. Independent third-party companion for Antigravity; Google and Antigravity are trademarks of Google LLC."
+    INFOPLIST_KEY_NSHumanReadableCopyright: "© 2026 PocketIon Contributors. Original app icon & client code. Independent third-party companion for Antigravity; Google and Antigravity are trademarks of Google LLC."
 
 packages:
   AntigravityData:
     path: apps/ios/Packages/AntigravityData
 
 targets:
-  PocketAGY:
+  PocketIon:
     type: application
     platform: iOS
     sources:
@@ -41,20 +41,20 @@ targets:
       - package: AntigravityData
       - framework: shared/umbrella/build/XCFrameworks/debug/AntigravityShared.xcframework
         embed: false
-      - target: PocketAGYLiveActivity
+      - target: PocketIonLiveActivity
         embed: true
-      - target: PocketAGYShare
+      - target: PocketIonShare
         embed: true
-      - target: PocketAGYWatch
+      - target: PocketIonWatch
         embed: true
     info:
       path: apps/ios/App/Support/Info.plist
       properties:
-        CFBundleName: "PocketAGY"
-        CFBundleDisplayName: "Pocket AGY"
+        CFBundleName: "PocketIon"
+        CFBundleDisplayName: "PocketIon"
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
-        NSHumanReadableCopyright: "© 2026 PocketAntigravity Contributors. Original app icon & client code. Independent third-party companion for Antigravity; Google and Antigravity are trademarks of Google LLC."
+        NSHumanReadableCopyright: "© 2026 PocketIon Contributors. Original app icon & client code. Independent third-party companion for Antigravity; Google and Antigravity are trademarks of Google LLC."
         UILaunchScreen:
           UIColorName: LaunchBackground
           UIImageName: LaunchLogo
@@ -66,19 +66,19 @@ targets:
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
         NSUserActivityTypes:
-          - com.thousandtimes.pocketagy.handoff
+          - com.thousandtimes.pocketion.handoff
         NSCameraUsageDescription: "Scan the Remote Control QR code from your paired desktop host."
-        NSMicrophoneUsageDescription: "Dictate prompts in Pocket AGY using real-time voice transcription."
-        NSSpeechRecognitionUsageDescription: "Transcribe spoken voice prompts and live dictation directly into Pocket AGY."
+        NSMicrophoneUsageDescription: "Dictate prompts in PocketIon using real-time voice transcription."
+        NSSpeechRecognitionUsageDescription: "Transcribe spoken voice prompts and live dictation directly into PocketIon."
         NSLocalNetworkUsageDescription: "Connect directly to your paired desktop host or Companion Bridge over LAN and Tailscale."
         NSSupportsLiveActivities: true
         ITSAppUsesNonExemptEncryption: false
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
         CFBundleURLTypes:
-          - CFBundleURLName: com.thousandtimes.pocketagy.deeplink
+          - CFBundleURLName: com.thousandtimes.pocketion.deeplink
             CFBundleURLSchemes:
-              - pocketagy
+              - pocketion
     preBuildScripts:
       - name: Verify KMP XCFramework Freshness
         basedOnDependencyAnalysis: false
@@ -86,9 +86,9 @@ targets:
           bash "${SRCROOT}/scripts/sync-xcode.sh" --verify-kmp-for-xcode "${PROJECT_FILE_PATH}"
     settings:
       base:
-        PRODUCT_NAME: PocketAGY
+        PRODUCT_NAME: PocketIon
         PRODUCT_BUNDLE_IDENTIFIER: $(ANTIGRAVITY_BUNDLE_PREFIX)
-        INFOPLIST_KEY_CFBundleDisplayName: "Pocket AGY"
+        INFOPLIST_KEY_CFBundleDisplayName: "PocketIon"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ENABLE_DEBUG_DYLIB: NO
         ENABLE_USER_SCRIPT_SANDBOXING: NO
@@ -97,7 +97,7 @@ targets:
         SWIFT_VERSION: "6.0"
         CODE_SIGN_STYLE: Automatic
 
-  PocketAGYWatch:
+  PocketIonWatch:
     type: application
     platform: watchOS
     deploymentTarget: "11.0"
@@ -110,32 +110,32 @@ targets:
         buildPhase: resources
     dependencies:
       - package: AntigravityData
-      - target: PocketAGYWatchWidgets
+      - target: PocketIonWatchWidgets
         embed: true
     info:
       path: apps/ios/Watch/Support/Info.plist
       properties:
-        CFBundleName: "PocketAGYWatch"
-        CFBundleDisplayName: "Pocket AGY"
+        CFBundleName: "PocketIonWatch"
+        CFBundleDisplayName: "PocketIon"
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
-        NSHumanReadableCopyright: "© 2026 PocketAntigravity Contributors. Original app icon & client code. Independent third-party companion for Antigravity; Google and Antigravity are trademarks of Google LLC."
-        NSMicrophoneUsageDescription: "Dictate prompts and voice replies directly from Apple Watch to Pocket AGY."
+        NSHumanReadableCopyright: "© 2026 PocketIon Contributors. Original app icon & client code. Independent third-party companion for Antigravity; Google and Antigravity are trademarks of Google LLC."
+        NSMicrophoneUsageDescription: "Dictate prompts and voice replies directly from Apple Watch to PocketIon."
         NSUserActivityTypes:
-          - com.thousandtimes.pocketagy.handoff
+          - com.thousandtimes.pocketion.handoff
         CFBundleURLTypes:
-          - CFBundleURLName: com.thousandtimes.pocketagy.watch.deeplink
+          - CFBundleURLName: com.thousandtimes.pocketion.watch.deeplink
             CFBundleURLSchemes:
-              - pocketagy-watch
+              - pocketion-watch
         ITSAppUsesNonExemptEncryption: false
         WKApplication: true
         WKCompanionAppBundleIdentifier: "$(ANTIGRAVITY_BUNDLE_PREFIX)"
         WKRunsIndependentlyOfCompanionApp: true
     settings:
       base:
-        PRODUCT_NAME: PocketAGYWatch
+        PRODUCT_NAME: PocketIonWatch
         PRODUCT_BUNDLE_IDENTIFIER: $(ANTIGRAVITY_BUNDLE_PREFIX).watchkitapp
-        INFOPLIST_KEY_CFBundleDisplayName: "Pocket AGY"
+        INFOPLIST_KEY_CFBundleDisplayName: "PocketIon"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         TARGETED_DEVICE_FAMILY: "4"
         SKIP_INSTALL: YES
@@ -143,7 +143,7 @@ targets:
         SWIFT_VERSION: "6.0"
         CODE_SIGN_STYLE: Automatic
 
-  PocketAGYWatchWidgets:
+  PocketIonWatchWidgets:
     type: app-extension
     platform: watchOS
     deploymentTarget: "11.0"
@@ -159,24 +159,24 @@ targets:
     info:
       path: apps/ios/WatchWidgets/Info.plist
       properties:
-        CFBundleName: "PocketAGYWatchWidgets"
-        CFBundleDisplayName: "Pocket AGY Complications"
+        CFBundleName: "PocketIonWatchWidgets"
+        CFBundleDisplayName: "PocketIon Complications"
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
-        NSHumanReadableCopyright: "© 2026 PocketAntigravity Contributors. Independent companion for Antigravity."
+        NSHumanReadableCopyright: "© 2026 PocketIon Contributors. Independent companion for Antigravity."
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     settings:
       base:
-        PRODUCT_NAME: PocketAGYWatchWidgets
+        PRODUCT_NAME: PocketIonWatchWidgets
         PRODUCT_BUNDLE_IDENTIFIER: $(ANTIGRAVITY_BUNDLE_PREFIX).watchkitapp.widgets
-        INFOPLIST_KEY_CFBundleDisplayName: "Pocket AGY Complications"
+        INFOPLIST_KEY_CFBundleDisplayName: "PocketIon Complications"
         TARGETED_DEVICE_FAMILY: "4"
         SKIP_INSTALL: YES
         SWIFT_VERSION: "6.0"
         CODE_SIGN_STYLE: Automatic
 
-  PocketAGYLiveActivity:
+  PocketIonLiveActivity:
     type: app-extension
     platform: iOS
     sources:
@@ -193,25 +193,25 @@ targets:
     info:
       path: apps/ios/Extensions/LiveActivity/Info.plist
       properties:
-        CFBundleName: "PocketAGYLiveActivity"
-        CFBundleDisplayName: "Pocket AGY Live Activity"
+        CFBundleName: "PocketIonLiveActivity"
+        CFBundleDisplayName: "PocketIon Live Activity"
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
-        NSHumanReadableCopyright: "© 2026 PocketAntigravity Contributors. Independent companion for Antigravity."
+        NSHumanReadableCopyright: "© 2026 PocketIon Contributors. Independent companion for Antigravity."
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     settings:
       base:
-        PRODUCT_NAME: PocketAGYLiveActivity
+        PRODUCT_NAME: PocketIonLiveActivity
         PRODUCT_BUNDLE_IDENTIFIER: $(ANTIGRAVITY_BUNDLE_PREFIX).LiveActivity
-        INFOPLIST_KEY_CFBundleDisplayName: "Pocket AGY Live Activity"
+        INFOPLIST_KEY_CFBundleDisplayName: "PocketIon Live Activity"
         SKIP_INSTALL: YES
         MARKETING_VERSION: "0.0.1"
         CURRENT_PROJECT_VERSION: "1"
         SWIFT_VERSION: "6.0"
         CODE_SIGN_STYLE: Automatic
 
-  PocketAGYShare:
+  PocketIonShare:
     type: app-extension
     platform: iOS
     sources:
@@ -227,11 +227,11 @@ targets:
     info:
       path: apps/ios/Extensions/Share/Info.plist
       properties:
-        CFBundleName: "PocketAGYShare"
-        CFBundleDisplayName: "Send to Pocket AGY"
+        CFBundleName: "PocketIonShare"
+        CFBundleDisplayName: "Send to PocketIon"
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
-        NSHumanReadableCopyright: "© 2026 PocketAntigravity Contributors. Independent companion for Antigravity."
+        NSHumanReadableCopyright: "© 2026 PocketIon Contributors. Independent companion for Antigravity."
         NSExtension:
           NSExtensionPointIdentifier: com.apple.share-services
           NSExtensionPrincipalClass: "$(PRODUCT_MODULE_NAME).AntigravityShareExtensionViewController"
@@ -243,9 +243,9 @@ targets:
               NSExtensionActivationSupportsImageWithMaxCount: 5
     settings:
       base:
-        PRODUCT_NAME: PocketAGYShare
+        PRODUCT_NAME: PocketIonShare
         PRODUCT_BUNDLE_IDENTIFIER: $(ANTIGRAVITY_BUNDLE_PREFIX).Share
-        INFOPLIST_KEY_CFBundleDisplayName: "Send to Pocket AGY"
+        INFOPLIST_KEY_CFBundleDisplayName: "Send to PocketIon"
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) ANTIGRAVITY_SHARE_EXTENSION"
         SKIP_INSTALL: YES
         MARKETING_VERSION: "0.0.1"
@@ -253,63 +253,63 @@ targets:
         SWIFT_VERSION: "6.0"
         CODE_SIGN_STYLE: Automatic
 
-  PocketAGYUITests:
+  PocketIonUITests:
     type: bundle.ui-testing
     platform: iOS
     sources:
       - path: tests/ios-ui
     dependencies:
-      - target: PocketAGY
+      - target: PocketIon
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(ANTIGRAVITY_BUNDLE_PREFIX).uitests
         GENERATE_INFOPLIST_FILE: YES
-        TEST_TARGET_NAME: PocketAGY
+        TEST_TARGET_NAME: PocketIon
         SWIFT_VERSION: "6.0"
         CODE_SIGN_STYLE: Automatic
 
-  PocketAGYWatchUITests:
+  PocketIonWatchUITests:
     type: bundle.ui-testing
     platform: watchOS
     deploymentTarget: "11.0"
     sources:
       - path: tests/watchos-ui
     dependencies:
-      - target: PocketAGYWatch
+      - target: PocketIonWatch
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(ANTIGRAVITY_BUNDLE_PREFIX).watchkitapp.uitests
         GENERATE_INFOPLIST_FILE: YES
-        TEST_TARGET_NAME: PocketAGYWatch
+        TEST_TARGET_NAME: PocketIonWatch
         TARGETED_DEVICE_FAMILY: "4"
         SWIFT_VERSION: "6.0"
         CODE_SIGN_STYLE: Automatic
 
 schemes:
-  PocketAGY:
+  PocketIon:
     build:
       targets:
-        PocketAGY: all
-        PocketAGYUITests: [test]
+        PocketIon: all
+        PocketIonUITests: [test]
     run:
       config: Debug
     test:
       config: Debug
       targets:
-        - name: PocketAGYUITests
+        - name: PocketIonUITests
     archive:
       config: Release
 
-  PocketAGYWatch:
+  PocketIonWatch:
     build:
       targets:
-        PocketAGYWatch: all
-        PocketAGYWatchUITests: [test]
+        PocketIonWatch: all
+        PocketIonWatchUITests: [test]
     run:
       config: Debug
     test:
       config: Debug
       targets:
-        - name: PocketAGYWatchUITests
+        - name: PocketIonWatchUITests
     archive:
       config: Release

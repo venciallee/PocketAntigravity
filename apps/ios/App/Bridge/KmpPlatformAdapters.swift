@@ -10,7 +10,7 @@ import Security
 /// sharing the exact service & account namespace with `AntigravityData.KeychainStore`.
 final class KmpKeychainSecretStore: NSObject, AntigravityShared.SyncSecretStore, @unchecked Sendable {
     private static let serviceIdentifier = AntigravityData.KeychainStore.serviceIdentifier
-    private static let legacyServiceIdentifier = AntigravityData.KeychainStore.legacyServiceIdentifier
+    private static let allServiceIdentifiers = AntigravityData.KeychainStore.allServiceIdentifiers
     private static let activeCredentialsAccount = "active_backend_credentials_v2"
     private let lock = NSLock()
     private var memoryFallback: [String: String] = [:]
@@ -37,7 +37,7 @@ final class KmpKeychainSecretStore: NSObject, AntigravityShared.SyncSecretStore,
 
     func readSecretSync(key: String) -> String? {
         #if canImport(Security)
-        for service in [Self.serviceIdentifier, Self.legacyServiceIdentifier] {
+        for service in Self.allServiceIdentifiers {
             let query: [String: Any] = [
                 kSecClass as String: kSecClassGenericPassword,
                 kSecAttrService as String: service,
@@ -65,7 +65,7 @@ final class KmpKeychainSecretStore: NSObject, AntigravityShared.SyncSecretStore,
         lock.unlock()
 
         #if canImport(Security)
-        for service in [Self.serviceIdentifier, Self.legacyServiceIdentifier] {
+        for service in Self.allServiceIdentifiers {
             let query: [String: Any] = [
                 kSecClass as String: kSecClassGenericPassword,
                 kSecAttrService as String: service,

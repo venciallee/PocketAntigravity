@@ -418,7 +418,7 @@ final class WatchCompanionTests: XCTestCase {
         }
 
         XCTAssertEqual(
-            WatchDeepLinkRoute.parse(url: try XCTUnwrap(URL(string: "pocketagy-watch://voice/new"))),
+            WatchDeepLinkRoute.parse(url: try XCTUnwrap(URL(string: "pocketion-watch://voice/new"))),
             .newVoiceTask
         )
         XCTAssertNil(

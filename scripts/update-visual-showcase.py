@@ -580,7 +580,7 @@ def render_visual_changelog_section(
 
 def update_changelog_file(repo_root: Path, version: str, section_md: str, dry_run: bool = False) -> bool:
     changelog_path = repo_root / "CHANGELOG.md"
-    header = "# Changelog\n\nVisual release history and UE snapshots for **Pocket AGY (`PocketAntigravity`)**.\n\n"
+    header = "# Changelog\n\nVisual release history and UE snapshots for **PocketIon**.\n\n"
     existing = changelog_path.read_text(encoding="utf-8") if changelog_path.is_file() else header
     section_clean = section_md.rstrip() + "\n"
 

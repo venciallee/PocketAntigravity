@@ -1,5 +1,5 @@
 # ==============================================================================
-# Pocket AGY (PocketAntigravity) — Android R8 / ProGuard Release Rules
+# PocketIon — Android R8 / ProGuard Release Rules
 # ==============================================================================
 
 # Preserve source file names and line numbers for readable Play Console stack traces
