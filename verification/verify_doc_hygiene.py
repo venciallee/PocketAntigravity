@@ -41,7 +41,7 @@ ROOT = Path(__file__).resolve().parent.parent
 IGNORED_DIRS = {".git", ".build", "build", ".gradle", "DerivedData", "node_modules"}
 IGNORED_PATH_PREFIXES = ("verification/output/",)
 
-# Legal / policy / auto-generated changelog files exempt from code-mirroring & line-budget caps.
+# Legal / policy / auto-generated changelog / public blog content exempt from code-mirroring & line-budget caps.
 # They are STILL checked for broken links (DOC-STALE-001), stale terms (DOC-STALE-002),
 # and directory trees (DOC-TREE-001).
 LEGAL_OR_CHANGELOG_EXEMPT = {
@@ -49,6 +49,7 @@ LEGAL_OR_CHANGELOG_EXEMPT = {
     "SECURITY.md",
     "CHANGELOG.md",
 }
+PUBLIC_CONTENT_EXEMPT_PREFIXES = ("docs/blog/",)
 
 # Conciseness ceilings for enduring agent/engineering docs (overrideable only via
 # `<!-- doc-hygiene-allow-long: <reason> -->`).
@@ -223,7 +224,10 @@ def _is_ignored_md(rel: str) -> bool:
 
 
 def _is_legal_exempt(rel: str) -> bool:
-    return _norm_rel(rel) in LEGAL_OR_CHANGELOG_EXEMPT
+    norm = _norm_rel(rel)
+    if norm in LEGAL_OR_CHANGELOG_EXEMPT:
+        return True
+    return any(norm.startswith(prefix) for prefix in PUBLIC_CONTENT_EXEMPT_PREFIXES)
 
 
 def _is_agent_or_rule_doc(rel: str) -> bool:
@@ -812,13 +816,23 @@ def _run_self_test() -> int:
             encoding="utf-8",
         )
         (root / "PRIVACY.md").write_text("# Privacy Policy\n" + ("Line.\n" * 160), encoding="utf-8")
-        (root / "docs").mkdir(parents=True)
+        (root / "docs" / "blog" / "2026-12-08-demo").mkdir(parents=True)
+        (root / "docs" / "blog" / "2026-12-08-demo" / "index.md").write_text(
+            "---\ntitle: Demo Post\n---\n\n# Demo Post\n" + ("Blog paragraph.\n" * 160),
+            encoding="utf-8",
+        )
         (root / "docs" / "ANDROID_PLAY_RELEASE.md").write_text(
             "# Android Play Release Runbook\n\nUpload signed `.aab` in Google Play Console.\n",
             encoding="utf-8",
         )
         res = inspect_doc_hygiene(root)
         assert res["passed"], f"Clean synthetic repo unexpectedly failed: {res['violations']}"
+        blog_new_violations = _check_markdown_file(
+            root,
+            root / "docs" / "blog" / "2026-12-08-demo" / "index.md",
+            is_new_in_pr=True,
+        )
+        assert not blog_new_violations, f"Long blog post should be exempt from DOC-BLOAT-001: {blog_new_violations}"
 
     # 2. Bad synthetic repo triggers every single rule class cleanly (including skills, Gradle refs & retired terms)
     with tempfile.TemporaryDirectory(prefix="ag-doc-hygiene-bad-") as tmp:
