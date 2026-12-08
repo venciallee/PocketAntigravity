@@ -1747,6 +1747,131 @@ public object DirectOnePlatformCodec {
         }
     }.toByteArray()
 
+    /**
+     * Encodes `GetTurnDiffRequest` (`LanguageServerService` & `JetskiRemoteAgentProxyService`):
+     * - field 1 (`string`): `conversation_id`
+     * - field 2 (`uint32`): `step_index`
+     * - field 3 (`bool`): `stats_only`
+     * - field 4 (`repeated string`): `file_uris`
+     */
+    public fun encodeGetTurnDiffRequest(
+        conversationId: String,
+        stepIndex: Int? = null,
+        statsOnly: Boolean = false,
+        fileUris: List<String> = emptyList(),
+    ): ByteArray = ProtoWriter().apply {
+        writeStringField(1, conversationId)
+        if (stepIndex != null && stepIndex > 0) {
+            writeInt32Field(2, stepIndex)
+        }
+        if (statsOnly) {
+            writeBoolField(3, true)
+        }
+        for (uri in fileUris) {
+            if (uri.isNotEmpty()) {
+                writeStringField(4, uri)
+            }
+        }
+    }.toByteArray()
+
+    public data class DecodedTurnFileDiff(
+        public val uri: String,
+        public val additions: Int = 0,
+        public val deletions: Int = 0,
+        public val originalContents: String = "",
+        public val modifiedContents: String = "",
+        public val isArtifactFile: Boolean = false,
+    )
+
+    public data class DecodedGetTurnDiffResponse(
+        public val fileDiffs: List<DecodedTurnFileDiff> = emptyList(),
+        public val totalAdditions: Int = 0,
+        public val totalDeletions: Int = 0,
+        public val turnStartIndex: Int = 0,
+        public val turnEndIndexExclusive: Int = 0,
+    )
+
+    /**
+     * Decodes `GetTurnDiffResponse` (`LanguageServerService` & `JetskiRemoteAgentProxyService`):
+     * - field 1 (`map<string, FileDiffData>`): `file_diffs` (entry: #1 `key`, #2 `value`)
+     *   - `FileDiffData`: #1 `additions`, #2 `deletions`, #3 `original_contents`, #4 `modified_contents`, #5 `is_artifact_file`
+     * - field 2 (`int32`): `total_additions`
+     * - field 3 (`int32`): `total_deletions`
+     * - field 5 (`int32`): `turn_start_index`
+     * - field 6 (`int32`): `turn_end_index_exclusive`
+     */
+    public fun decodeGetTurnDiffResponse(data: ByteArray): DecodedGetTurnDiffResponse {
+        val r = Reader(data)
+        val entries = mutableListOf<DecodedTurnFileDiff>()
+        var totalAdditions = 0
+        var totalDeletions = 0
+        var turnStartIndex = 0
+        var turnEndIndexExclusive = 0
+        while (r.hasRemaining) {
+            val (field, wire) = r.readTag() ?: break
+            when {
+                field == 1 && wire == 2 -> {
+                    val entryBytes = r.readLengthDelimited() ?: continue
+                    decodeTurnDiffMapEntry(entryBytes)?.let { entries.add(it) }
+                }
+                field == 2 && wire == 0 -> totalAdditions = r.readVarint()?.toInt() ?: 0
+                field == 3 && wire == 0 -> totalDeletions = r.readVarint()?.toInt() ?: 0
+                field == 5 && wire == 0 -> turnStartIndex = r.readVarint()?.toInt() ?: 0
+                field == 6 && wire == 0 -> turnEndIndexExclusive = r.readVarint()?.toInt() ?: 0
+                else -> r.skipField(wire)
+            }
+        }
+        return DecodedGetTurnDiffResponse(
+            fileDiffs = entries,
+            totalAdditions = totalAdditions,
+            totalDeletions = totalDeletions,
+            turnStartIndex = turnStartIndex,
+            turnEndIndexExclusive = turnEndIndexExclusive,
+        )
+    }
+
+    private fun decodeTurnDiffMapEntry(data: ByteArray): DecodedTurnFileDiff? {
+        val r = Reader(data)
+        var key = ""
+        var valueBytes: ByteArray? = null
+        while (r.hasRemaining) {
+            val (field, wire) = r.readTag() ?: break
+            when {
+                field == 1 && wire == 2 -> key = r.readString() ?: ""
+                field == 2 && wire == 2 -> valueBytes = r.readLengthDelimited()
+                else -> r.skipField(wire)
+            }
+        }
+        if (key.isEmpty()) return null
+        var additions = 0
+        var deletions = 0
+        var originalContents = ""
+        var modifiedContents = ""
+        var isArtifactFile = false
+        if (valueBytes != null) {
+            val vr = Reader(valueBytes)
+            while (vr.hasRemaining) {
+                val (vField, vWire) = vr.readTag() ?: break
+                when {
+                    vField == 1 && vWire == 0 -> additions = vr.readVarint()?.toInt() ?: 0
+                    vField == 2 && vWire == 0 -> deletions = vr.readVarint()?.toInt() ?: 0
+                    vField == 3 && vWire == 2 -> originalContents = vr.readString() ?: ""
+                    vField == 4 && vWire == 2 -> modifiedContents = vr.readString() ?: ""
+                    vField == 5 && vWire == 0 -> isArtifactFile = (vr.readVarint() ?: 0UL) != 0UL
+                    else -> vr.skipField(vWire)
+                }
+            }
+        }
+        return DecodedTurnFileDiff(
+            uri = key,
+            additions = additions,
+            deletions = deletions,
+            originalContents = originalContents,
+            modifiedContents = modifiedContents,
+            isArtifactFile = isArtifactFile,
+        )
+    }
+
     public data class DecodedReadFileResponse(
         public val content: ByteArray,
         public val truncated: Boolean,

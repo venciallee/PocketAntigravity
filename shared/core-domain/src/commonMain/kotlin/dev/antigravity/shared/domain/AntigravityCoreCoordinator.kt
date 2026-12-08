@@ -6348,10 +6348,16 @@ public class AntigravityCoreCoordinator(
                 cascadeId = cascadeId,
                 fallbackSteps = activeSteps,
             )
+            val matchedSummary = conversationSyncStore.state.value.summaries.firstOrNull {
+                it.cascadeId == cascadeId ||
+                    AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, cascadeId)
+            }
             val diffs = reviewStore.refreshTurnDiff(
                 client = client,
                 cascadeId = cascadeId,
                 fallbackSteps = activeSteps,
+                instanceUuidOverride = matchedSummary?.originInstanceUuid,
+                isCloudHint = matchedSummary?.isCloud == true,
             ).ifEmpty {
                 FilePatchDiff.synthesizeFromSteps(activeSteps)
             }
