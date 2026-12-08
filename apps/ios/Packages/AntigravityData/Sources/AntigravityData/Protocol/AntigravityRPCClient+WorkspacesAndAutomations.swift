@@ -1264,13 +1264,11 @@ extension AntigravityRPCClient {
         }
 
         var localItems: [AutomationItem] = []
-        var anyLocalSucceeded = false
         var localError: Error? = nil
 
         if localTargetUuids.count == 1 {
             do {
                 localItems = try await fetchLocalSidecars(for: localTargetUuids[0])
-                anyLocalSucceeded = true
             } catch {
                 // Only fall back to legacy `ListAutomations` on direct LAN mock/sandbox servers that don't expose `GetSidecars`.
                 if channel == .directHost && Self.isMethodUnimplementedError(error) {
@@ -1298,7 +1296,6 @@ extension AntigravityRPCClient {
             for outcome in results {
                 switch outcome {
                 case .success(let items):
-                    anyLocalSucceeded = true
                     localItems.append(contentsOf: items)
                 case .failure(let err):
                     if localError == nil {
@@ -1309,7 +1306,10 @@ extension AntigravityRPCClient {
         }
 
         let cloudTriggers = await cloudTriggersTask
-        if localItems.isEmpty && !anyLocalSucceeded && !cloudTriggers.succeeded, let localError {
+        // Never swallow a local Desktop `GetSidecars` failure into an empty `[]` list just because
+        // Direct Cloud `ListTriggers` returned 0 cloud triggers (`succeeded == true`) or a peer host
+        // returned 0 sidecars — doing so silently wipes cached local automations to empty state.
+        if localItems.isEmpty && cloudTriggers.items.isEmpty, let localError {
             throw localError
         }
 

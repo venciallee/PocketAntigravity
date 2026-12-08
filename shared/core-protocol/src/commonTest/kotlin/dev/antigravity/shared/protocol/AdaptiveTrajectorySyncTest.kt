@@ -7030,4 +7030,79 @@ class AdaptiveTrajectorySyncTest {
             assertEquals(1, listModelsCalls, "Cloud model catalog should reuse 5-minute TTL cache")
         }
     }
+
+    @Test
+    fun testListAutomationsPropagatesLocalGetSidecarsFailureWhenCloudTriggersEmpty() = runTest {
+        withContext(Dispatchers.Default) {
+            val instanceUuid = "a1b2c3d4-0077-4000-8000-000000000077"
+            var listTriggersCalls = 0
+            var getSidecarsCalls = 0
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                val bytes = (request.body as? ByteArrayContent)?.bytes() ?: ByteArray(0)
+                when {
+                    path.endsWith("/ListInstances") -> respond(
+                        content = """[[["$instanceUuid",["demo-mac","2.36.0",true],1,[1740000000,0]]],5]""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                    )
+                    path.endsWith("/ListTriggers") -> {
+                        listTriggersCalls += 1
+                        respond(
+                            content = ByteArray(0),
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/x-protobuf"),
+                        )
+                    }
+                    path.endsWith("/ProxyCommand") -> {
+                        val (_, rpcPath, _) = decodeProxyCommandInner(bytes.decodeToString())
+                        if (rpcPath.endsWith("/GetSidecars")) {
+                            getSidecarsCalls += 1
+                            respond(
+                                content = "internal server error",
+                                status = HttpStatusCode.InternalServerError,
+                                headers = headersOf(HttpHeaders.ContentType, "text/plain"),
+                            )
+                        } else {
+                            respond(
+                                content = encodeJspbProxyResponse("{}"),
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                            )
+                        }
+                    }
+                    else -> respond("{}", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                }
+            }
+
+            val client = AntigravityKmpRpcClient(
+                host = RemoteHostInstance(
+                    instanceId = instanceUuid,
+                    hostname = "demo-mac",
+                    channel = RemoteConnectionChannel.CLOUD_RELAY,
+                    endpointUrl = "https://antigravity.google.com/r/$instanceUuid",
+                    isOnline = true,
+                ),
+                sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                resolvedInstanceUuid = instanceUuid,
+                relayApiKey = "AI" + "zaSyVALIDKEY0000000000000000000000000",
+                httpClientOverride = HttpClient(engine),
+            )
+            client.listRelayInstances()
+
+            var caught: Throwable? = null
+            try {
+                client.listAutomations(includeAllOnlineLocalHosts = true)
+            } catch (e: Throwable) {
+                caught = e
+            }
+
+            assertNotNull(
+                caught,
+                "listAutomations must propagate local GetSidecars failure instead of swallowing it into emptyList() when Cloud ListTriggers returns 0 items",
+            )
+            assertEquals(1, listTriggersCalls)
+            assertEquals(1, getSidecarsCalls)
+        }
+    }
 }

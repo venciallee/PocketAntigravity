@@ -948,7 +948,7 @@ public enum AutomationScheduleCodec: Sendable {
         for part in field.split(separator: ",") {
             let token = String(part)
             let stepParts = token.split(separator: "/", maxSplits: 1).map(String.init)
-            let rangeSpec = stepParts[0]
+            guard let rangeSpec = stepParts.first else { return nil }
             let step: Int = {
                 if stepParts.count == 2, let s = Int(stepParts[1]), s > 0 { return s }
                 return 1

@@ -14433,19 +14433,20 @@ public class AntigravityKmpRpcClient(
             cloudDeferred.await() to localDeferreds.map { it.await() }
         }
 
-        val (cloudItems, cloudSucceeded) = cloudResult
+        val (cloudItems, _) = cloudResult
         val localItems = mutableListOf<AutomationItem>()
-        var anyLocalSucceeded = false
         var firstLocalErr: Throwable? = null
         for (outcome in localOutcomes) {
             if (outcome.isSuccess) {
-                anyLocalSucceeded = true
                 localItems.addAll(outcome.getOrNull().orEmpty())
             } else if (firstLocalErr == null) {
                 firstLocalErr = outcome.exceptionOrNull()
             }
         }
-        if (localItems.isEmpty() && !anyLocalSucceeded && !cloudSucceeded && firstLocalErr != null) {
+        // Never swallow a local Desktop `GetSidecars` failure into an empty list just because
+        // Direct Cloud `ListTriggers` returned 0 cloud triggers (`cloudSucceeded == true`) or
+        // a peer host returned 0 sidecars — doing so silently wipes cached local automations.
+        if (localItems.isEmpty() && cloudItems.isEmpty() && firstLocalErr != null) {
             throw firstLocalErr
         }
 
