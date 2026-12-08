@@ -44,7 +44,7 @@
 
   <rect x="408" y="186" width="166" height="66" rx="8" fill="#1B222E" stroke="#2E384A" stroke-width="1"/>
   <text x="420" y="205" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#F0F3F8">Native Ergonomics</text>
-  <text x="420" y="222" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" fill="#B4BDCC">Liquid Glass Shell, Face ID,</text>
+  <text x="420" y="222" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" fill="#B4BDCC">Liquid Glass Shell, Live Activity,</text>
   <text x="420" y="237" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" fill="#B4BDCC">Voice Dictation &amp; Swipes</text>
 
   <!-- Android Native Client Box -->
@@ -61,7 +61,7 @@
 
   <rect x="800" y="186" width="166" height="66" rx="8" fill="#1B222E" stroke="#2E384A" stroke-width="1"/>
   <text x="812" y="205" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#F0F3F8">Android OS Services</text>
-  <text x="812" y="222" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" fill="#B4BDCC">BiometricPrompt Approvals,</text>
+  <text x="812" y="222" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" fill="#B4BDCC">One-Tap Command Approvals,</text>
   <text x="812" y="237" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" fill="#B4BDCC">Live Progress Notifications</text>
 
   <rect x="974" y="186" width="166" height="66" rx="8" fill="#1B222E" stroke="#2E384A" stroke-width="1"/>
@@ -72,7 +72,7 @@
   <!-- Shared Design System Strip inside Layer 1 -->
   <rect x="44" y="274" width="1112" height="28" rx="8" fill="#151B24" stroke="#6B9BFF" stroke-opacity="0.45" stroke-width="1"/>
   <text x="60" y="292" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#D9E7FF">Design System &amp; Tokens:</text>
-  <text x="216" y="292" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" fill="#B4BDCC">Matte Obsidian #090A0D  ·  Periwinkle CTA #8EB4FF  ·  Face ID Amber #EBB365  ·  SemanticIcon (SF Symbols / Material)</text>
+  <text x="216" y="292" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" fill="#B4BDCC">Matte Obsidian #090A0D  ·  Periwinkle CTA #8EB4FF  ·  Approval Amber #EBB365  ·  SemanticIcon (SF Symbols / Material)</text>
 
 
   <!-- Connector Layer 1 -> Layer 2 -->
@@ -114,7 +114,7 @@
   <rect x="890" y="392" width="266" height="106" rx="10" fill="#151B24" stroke="#2B3444" stroke-width="1.1" filter="url(#cardShadow)"/>
   <text x="904" y="413" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.8" font-weight="700" fill="#F0F3F8">Approvals &amp; OS Services</text>
   <text x="904" y="430" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10" font-weight="600" fill="#CCF5E8">Gate · LiveActivity · Voice</text>
-  <text x="904" y="449" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.8" fill="#B4BDCC">•  Biometric approval &amp; Q&amp;A wizard</text>
+  <text x="904" y="449" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.8" fill="#B4BDCC">•  Command approval &amp; Q&amp;A wizard</text>
   <text x="904" y="466" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.8" fill="#B4BDCC">•  Dynamic Island &amp; Push sync</text>
   <text x="904" y="483" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.8" fill="#B4BDCC">•  Voice dictation &amp; App Group bridge</text>
 
@@ -164,7 +164,7 @@
   <text x="904" y="644" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.6" fill="#B4BDCC">•  SecretStore (Keychain / Keystore)</text>
   <text x="904" y="660" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.6" fill="#B4BDCC">•  NetworkReachabilityMonitoring</text>
   <text x="904" y="676" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.6" fill="#B4BDCC">•  PowerState &amp; PreferencesStore</text>
-  <text x="904" y="692" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.6" fill="#B4BDCC">•  Biometrics (LAContext / Prompt)</text>
+  <text x="904" y="692" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.6" fill="#B4BDCC">•  Keychain &amp; Keystore Storage</text>
 
 
   <!-- Bidirectional links to backends -->

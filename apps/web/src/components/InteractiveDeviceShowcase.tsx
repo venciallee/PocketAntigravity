@@ -98,7 +98,7 @@ const IOS_SCREENS: Record<string, ScreenNode> = {
       { id: 'overview', label: 'Conversation Overview', left: '86%', top: '6.5%', width: '12%', height: '7%', target: 'overview' },
       { id: 'plan', label: 'Implementation Plan', left: '4%', top: '24%', width: '92%', height: '8%', target: 'plan' },
       { id: 'deny', label: 'Deny Command', left: '5%', top: '61.5%', width: '44%', height: '7%', action: 'deny' },
-      { id: 'allow', label: 'Allow Command (Face ID)', left: '51%', top: '61.5%', width: '44%', height: '7%', action: 'approve' },
+      { id: 'allow', label: 'Allow Command', left: '51%', top: '61.5%', width: '44%', height: '7%', action: 'approve' },
       { id: 'add-context', label: 'Add Context', left: '4%', top: '88%', width: '13%', height: '7%', target: 'addContext' },
       { id: 'model', label: 'Model & Thinking Effort', left: '17%', top: '88%', width: '42%', height: '7%', target: 'model' },
       { id: 'perms', label: 'Permissions Preset', left: '60%', top: '88%', width: '14%', height: '7%', target: 'permissions' },

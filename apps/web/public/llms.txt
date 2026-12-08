@@ -8,7 +8,7 @@ PocketIon lets you pair with Google Antigravity Desktop or Cloud in one QR scan 
 ## Key Capabilities
 - **One-Tap QR Pairing**: Scan the Remote Control QR code in Antigravity Desktop to connect across Wi-Fi and 5G without port forwarding or extra scripts.
 - **Lock Screen & Wrist Progress**: Follow active runs at a glance on iOS Dynamic Island, Live Activities, Android Live Updates, and Apple Watch.
-- **One-Tap Command Approval**: Allow or deny terminal commands in a tap using Face ID, fingerprint, or your Apple Watch.
+- **One-Tap Command Approval**: Allow or skip terminal commands in a tap right from your phone, Dynamic Island, or Apple Watch.
 - **Code Diff Review & Offline Demo**: Inspect changed files and leave line comments on the go, or try Offline Demo Mode before pairing a computer.
 - **Simple & Private by Design**: No developer servers, no ads, and no tracking SDKs. Your credentials stay on your device in Apple Keychain and Android Keystore.
 

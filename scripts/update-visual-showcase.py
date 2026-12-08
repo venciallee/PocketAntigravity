@@ -60,7 +60,7 @@ PHONE_SCREEN_CATALOG: list[tuple[str, str, str]] = [
     ("ue06-automations", "Automations Hub", "Scheduled, Always On & Paused workflows"),
     ("ue06b-automation-detail", "Automation Detail", "Prompt summary, schedule & recent runs"),
     ("ue06c-automation-edit", "Edit Schedule & Prompt", "Recurrence, trigger & model configuration"),
-    ("ue07-chat-and-composer", "Cascade Chat & Biometric", "7-segment progress & biometric command gate"),
+    ("ue07-chat-and-composer", "Cascade Chat & Approval", "7-segment progress & command approval"),
     ("ue07-chat-and-composer-light", "Cascade Chat (Light)", "Light mode conversation & approval gate"),
     ("ue07b-permissions-preset", "Permissions Preset", "Per-conversation Request Review / Auto / Turbo"),
     ("ue07c-conversation-overview", "Conversation Overview", "Changed files, artifacts & pull requests"),
@@ -94,14 +94,14 @@ WATCH_SCREEN_CATALOG: list[tuple[str, str, str]] = [
 
 IOS_HERO_SLUGS = [
     ("ue01-agents-home", "Agents Home", "Host switcher, approval banner & composer"),
-    ("ue07-chat-and-composer", "Cascade Chat & Face ID", "7-segment progress & command approval"),
+    ("ue07-chat-and-composer", "Cascade Chat & Approval", "7-segment progress & command approval"),
     ("ue13c-dynamic-island-expanded", "Dynamic Island (Live)", "Real ActivityKit island on Home Screen"),
     ("ue12-turn-diff-review", "Changed Files & Diff", "All changed files, sticky headers & line comments"),
 ]
 
 ANDROID_HERO_SLUGS = [
     ("ue01-agents-home", "Agents Home", "Material 3 greeting & composer"),
-    ("ue07-chat-and-composer", "Cascade Chat & Biometric", "Progress bar & BiometricPrompt gate"),
+    ("ue07-chat-and-composer", "Cascade Chat & Approval", "Progress bar & command approval"),
     ("ue13b-live-update-notification", "Live Update (System Shade)", "Real Android ProgressStyle notification"),
     ("ue09-model-and-mode", "Model & Thinking Effort", "Claude-style model sheet & effort chips"),
 ]

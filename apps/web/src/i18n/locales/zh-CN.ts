@@ -4,7 +4,7 @@ export const zhCN: TranslationSchema = {
   meta: {
     siteTitle: 'PocketIon — Antigravity 原生移动客户端',
     siteDescription:
-      '你的个人研发 Agent，原生搭配 Google Antigravity 使用。MIT 开源 iOS、Apple Watch 与 Android 客户端，支持灵动岛进度、代码 Diff 评审与面容/指纹一键审批。',
+      '你的个人研发 Agent，原生搭配 Google Antigravity 使用。MIT 开源 iOS、Apple Watch 与 Android 客户端，支持灵动岛进度、代码 Diff 评审与一键命令审批。',
     changelogTitle: '更新日志 — PocketIon',
     changelogDescription:
       'PocketIon iOS、Apple Watch 与 Android 三端的版本发布记录、更新说明与实机截图。',
@@ -61,7 +61,7 @@ export const zhCN: TranslationSchema = {
       {
         number: '3',
         title: '一键安全审批',
-        description: '锁屏随时查看任务进度，通过面容、指纹或手表一键允许或拒绝命令。',
+        description: '锁屏随时查看任务进度，在手机或手表上一键允许或跳过命令。',
       },
     ],
     features: [

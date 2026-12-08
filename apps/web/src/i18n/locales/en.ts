@@ -64,7 +64,7 @@ export const en: TranslationSchema = {
         number: '3',
         title: 'One-Tap Approval',
         description:
-          'Monitor progress on your lock screen and approve commands with Face ID, fingerprint, or Apple Watch.',
+          'Monitor progress on your lock screen and approve or skip commands from your phone or Apple Watch.',
       },
     ],
     features: [
