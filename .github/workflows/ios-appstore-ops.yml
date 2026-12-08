@@ -1,4 +1,4 @@
-name: iOS App Store Operations (Status / Submit / Release / Phased Rollout)
+name: iOS App Store Operations (Status / Submit / Release / Phased / Devices)
 
 on:
   workflow_dispatch:
@@ -15,6 +15,8 @@ on:
           - phased-pause
           - phased-resume
           - phased-complete
+          - devices
+          - register-device
       version_name:
         description: "Target iOS version (e.g. 0.1.0; blank = root VERSION for submit, or auto-detect for release/phased)"
         required: false
@@ -40,6 +42,14 @@ on:
         description: "Optional What's New text for submit"
         required: false
         default: ""
+      device_udid:
+        description: "Physical iPhone UDID (required when operation=register-device)"
+        required: false
+        default: ""
+      device_name:
+        description: "Device label when operation=register-device"
+        required: false
+        default: "PocketIon Dev iPhone"
       bundle_id:
         description: "iOS primary Bundle ID"
         required: false
@@ -99,6 +109,8 @@ jobs:
           RELEASE_TYPE: ${{ inputs.release_type }}
           PHASED_RELEASE: ${{ inputs.phased_release }}
           WHATS_NEW: ${{ inputs.whats_new }}
+          DEVICE_UDID: ${{ inputs.device_udid }}
+          DEVICE_NAME: ${{ inputs.device_name }}
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
@@ -138,6 +150,20 @@ jobs:
               PH_ARGS=()
               [ -n "${VERSION_NAME}" ] && PH_ARGS+=(--version "${VERSION_NAME}")
               python3 scripts/asc_release.py "${COMMON_ARGS[@]}" phased "${ACTION}" "${PH_ARGS[@]}" "${DRY_ARGS[@]}"
+              ;;
+            devices)
+              python3 scripts/asc_release.py "${COMMON_ARGS[@]}" devices --platform IOS
+              ;;
+            register-device)
+              if [ -z "${DEVICE_UDID}" ]; then
+                echo "::error::device_udid is required when operation=register-device."
+                exit 1
+              fi
+              python3 scripts/asc_release.py "${COMMON_ARGS[@]}" register-device \
+                --udid "${DEVICE_UDID}" \
+                --name "${DEVICE_NAME:-PocketIon Dev iPhone}" \
+                --platform IOS \
+                "${DRY_ARGS[@]}"
               ;;
             *)
               echo "::error::Unsupported operation: ${OP}"

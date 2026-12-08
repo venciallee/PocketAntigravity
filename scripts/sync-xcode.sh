@@ -386,6 +386,7 @@ DEFAULT_BUNDLE_PREFIX = "com.thousandtimes.pocketion"
 TEAM_RE = re.compile(r"^[A-Z0-9]{10}$")
 BUNDLE_PREFIX_RE = re.compile(r"^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$")
 DERIVED_BUNDLE_SUFFIXES = (
+    ".watchkitapp.widgets",
     ".watchkitapp.uitests",
     ".watchkitapp",
     ".LiveActivity",

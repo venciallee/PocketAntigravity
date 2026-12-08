@@ -60,6 +60,7 @@ ANDROID_GRADLE_TASKS = [
 
 PY_COMPILE_FILES = [
     "scripts/verify.py",
+    "scripts/asc_release.py",
     "scripts/release_version.py",
     "scripts/sync-antigravity-docs.py",
     "scripts/run-doc-sync-agent.py",
@@ -185,6 +186,13 @@ SUITE_SPECS: dict[str, SuiteSpec] = {
 }
 
 
+def _safe_path_exists(path: Path) -> bool:
+    try:
+        return path.exists()
+    except OSError:
+        return False
+
+
 def detect_toolchains() -> dict[str, bool]:
     is_macos = platform.system() == "Darwin"
     has_chromium = any(
@@ -192,7 +200,7 @@ def detect_toolchains() -> dict[str, bool]:
         for bin_name in ("google-chrome", "chromium", "chromium-browser")
     ) or (
         is_macos
-        and Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome").exists()
+        and _safe_path_exists(Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"))
     )
     has_java = shutil.which("java") is not None and (REPO_ROOT / "gradlew").exists()
     android_sdk_env = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT") or ""

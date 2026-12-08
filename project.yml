@@ -173,6 +173,7 @@ targets:
         INFOPLIST_KEY_CFBundleDisplayName: "PocketIon Complications"
         TARGETED_DEVICE_FAMILY: "4"
         SKIP_INSTALL: YES
+        ENABLE_DEBUG_DYLIB: NO
         SWIFT_VERSION: "6.0"
         CODE_SIGN_STYLE: Automatic
 
@@ -206,6 +207,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: $(ANTIGRAVITY_BUNDLE_PREFIX).LiveActivity
         INFOPLIST_KEY_CFBundleDisplayName: "PocketIon Live Activity"
         SKIP_INSTALL: YES
+        ENABLE_DEBUG_DYLIB: NO
         MARKETING_VERSION: "0.0.1"
         CURRENT_PROJECT_VERSION: "1"
         SWIFT_VERSION: "6.0"
@@ -248,6 +250,7 @@ targets:
         INFOPLIST_KEY_CFBundleDisplayName: "Send to PocketIon"
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) ANTIGRAVITY_SHARE_EXTENSION"
         SKIP_INSTALL: YES
+        ENABLE_DEBUG_DYLIB: NO
         MARKETING_VERSION: "0.0.1"
         CURRENT_PROJECT_VERSION: "1"
         SWIFT_VERSION: "6.0"

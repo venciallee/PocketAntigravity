@@ -1,9 +1,16 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# PocketIon — Build, Sign & Install on Physical iPhone + Start Live Bridge
-# Usage on your Mac (with iPhone connected via USB or same Wi-Fi):
+# PocketIon — Install Cloud-Signed CI IPA OR Build/Sign Locally onto Physical iPhone
+#
+# Zero-Personal-Cert CI IPA Modes (Recommended — uses CI Apple Developer certificate):
+#   bash scripts/install-on-iphone.sh --print-udid              # Print connected iPhone UDID (for CI registration)
+#   bash scripts/install-on-iphone.sh --from-ci                 # Download latest CI-signed IPA & install on iPhone
+#   bash scripts/install-on-iphone.sh --from-ci --debug         # Download latest Debug CI IPA & install on iPhone
+#   bash scripts/install-on-iphone.sh --from-ci --release       # Download latest Release CI IPA & install on iPhone
+#   bash scripts/install-on-iphone.sh --ipa ~/Downloads/App.ipa # Install a downloaded CI-signed .ipa directly
+#
+# Local Xcode Build & Sign Mode:
 #   bash scripts/install-on-iphone.sh
-# Optional overrides:
 #   TEAM_ID=ABCDE12345 BUNDLE_PREFIX=com.thousandtimes.pocketion bash scripts/install-on-iphone.sh
 # ==============================================================================
 set -euo pipefail
@@ -12,17 +19,73 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
 WITH_BRIDGE=0
+PRINT_UDID=0
+FROM_CI=0
+CI_FLAVOR=""
+CI_RUN_ID=""
+CI_REPO="${GITHUB_REPOSITORY:-venciallee/PocketIon}"
+IPA_PATH=""
 SYNC_ARGS=()
-for arg in "$@"; do
+
+usage() {
+  cat <<'EOF'
+Usage: bash scripts/install-on-iphone.sh [options]
+
+Cloud-Signed CI IPA Options (No Local Certificate / No Xcode Build Needed):
+  --print-udid            Print connected physical iPhone Name & UDID (paste into CI device_udid once)
+  --ipa <PATH>            Install a downloaded CI-signed .ipa directly onto the connected iPhone
+  --from-ci               Download the latest CI-signed IPA artifact from ios-release.yml via `gh` and install
+  --debug                 With --from-ci, filter for Debug development-ipa artifacts
+  --release               With --from-ci, filter for Release artifacts
+  --run-id <RUN_ID>       With --from-ci, download from a specific GitHub Actions workflow run ID
+
+Local Build Options:
+  --with-bridge           Start Mac Companion Bridge after installing
+  --swift-only            Skip Gradle KMP XCFramework build (pure-Swift fallback)
+  --rebuild-kmp           Force rebuild KMP AntigravityShared.xcframework
+  --clean                 Clean PocketIon.xcodeproj & DerivedData before building
+  -h, --help              Show this help message
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+  arg="$1"
   case "$arg" in
     --with-bridge) WITH_BRIDGE=1 ;;
+    --print-udid) PRINT_UDID=1 ;;
+    --from-ci) FROM_CI=1 ;;
+    --debug) CI_FLAVOR="debug" ;;
+    --release) CI_FLAVOR="release" ;;
+    --run-id)
+      [[ $# -ge 2 ]] || { echo "[!] --run-id requires a GitHub Actions run ID" >&2; exit 2; }
+      CI_RUN_ID="$2"
+      shift
+      ;;
+    --run-id=*)
+      CI_RUN_ID="${arg#*=}"
+      ;;
+    --ipa)
+      [[ $# -ge 2 ]] || { echo "[!] --ipa requires a path to a signed .ipa file" >&2; exit 2; }
+      IPA_PATH="$2"
+      shift
+      ;;
+    --ipa=*)
+      IPA_PATH="${arg#*=}"
+      ;;
     --swift-only|--rebuild-kmp|--clean|--require-kmp) SYNC_ARGS+=("$arg") ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "[!] Unknown option: $arg" >&2
+      usage >&2
+      exit 2
+      ;;
   esac
+  shift
 done
 
-bash "$ROOT_DIR/scripts/sync-xcode.sh" ${SYNC_ARGS[@]+"${SYNC_ARGS[@]}"}
-
-# 1. Detect connected physical iPhone FIRST (excluding Xcode 26/27 DeviceHub Simulators!)
 IPHONE_INFO_FILE="$(mktemp "${TMPDIR:-/tmp}/agy-iphone.XXXXXX")"
 SIM_LIST_FILE="$(mktemp "${TMPDIR:-/tmp}/agy-sims.XXXXXX")"
 DEST_INFO_FILE="$(mktemp "${TMPDIR:-/tmp}/agy-dests.XXXXXX")"
@@ -30,6 +93,7 @@ SIGN_PLAN_FILE="$(mktemp "${TMPDIR:-/tmp}/agy-signplan.XXXXXX")"
 SETTINGS_JSON_FILE=""
 trap 'rm -f "$IPHONE_INFO_FILE" "$SIM_LIST_FILE" "$DEST_INFO_FILE" "$SIGN_PLAN_FILE" ${SETTINGS_JSON_FILE:+"$SETTINGS_JSON_FILE"}' EXIT
 
+# 1. Detect connected physical iPhone FIRST (excluding Xcode 26/27 DeviceHub Simulators!)
 xcrun devicectl list devices --json-output "$IPHONE_INFO_FILE" >/dev/null 2>&1 || true
 xcrun simctl list devices -j >"$SIM_LIST_FILE" 2>/dev/null || true
 
@@ -98,7 +162,7 @@ for dev in data.get("result", {}).get("devices", []):
         )
         candidates.append((prio, udid, core_id, name, transport or tunnel))
     else:
-        unavailable_notes.append(f"{name} (pairing={pairing or 'unknown'}, tunnel={tunnel or 'unknown'}, transport={transport or 'none'})")
+        unavailable_notes.append(f"{name} (udid={udid}, pairing={pairing or 'unknown'}, tunnel={tunnel or 'unknown'})")
 
 if candidates:
     candidates.sort(key=lambda item: item[0])
@@ -113,6 +177,135 @@ DEVICE_LINE=""
 if [[ "$DEVICE_REPORT" == READY\|* ]]; then
   DEVICE_LINE="${DEVICE_REPORT#READY|}"
 fi
+
+if [[ "$PRINT_UDID" -eq 1 ]]; then
+  if [[ -n "$DEVICE_LINE" ]]; then
+    IFS='|' read -r P_UDID _ P_NAME P_VIA <<< "$DEVICE_LINE"
+    echo "[+] Connected Physical iPhone: ${P_NAME} (via ${P_VIA})"
+    echo "    UDID: ${P_UDID}"
+    echo ""
+    echo "    Build a Debug CI IPA covering this iPhone (registers UDID once automatically):"
+    echo "      gh workflow run ios-release.yml -R ${CI_REPO} -f build_configuration=Debug -f distribution_channel=development-ipa -f device_udid=${P_UDID}"
+    exit 0
+  fi
+  echo "[!] No reachable paired physical iPhone detected. Plug in & unlock your iPhone (trust this Mac), then re-run '--print-udid'." >&2
+  if [[ "$DEVICE_REPORT" == UNAVAILABLE\|* ]]; then
+    echo "    Seen offline/unpaired iOS hardware: ${DEVICE_REPORT#UNAVAILABLE|}" >&2
+  fi
+  exit 1
+fi
+
+# Direct CI IPA Download & Install Mode (Zero Xcode build, Zero local certificate!)
+if [[ "$FROM_CI" -eq 1 || -n "$IPA_PATH" ]]; then
+  if [[ -z "$DEVICE_LINE" ]]; then
+    echo "[!] No reachable paired physical iPhone detected." >&2
+    if [[ "$DEVICE_REPORT" == UNAVAILABLE\|* ]]; then
+      echo "    Seen offline/unpaired iOS hardware: ${DEVICE_REPORT#UNAVAILABLE|}" >&2
+    fi
+    echo "    Please plug in & unlock your physical iPhone (enable Settings > Privacy & Security > Developer Mode), then retry." >&2
+    exit 1
+  fi
+
+  IFS='|' read -r DEVICE_UDID CORE_DEVICE_ID DEVICE_NAME DEVICE_VIA <<< "$DEVICE_LINE"
+  echo "[+] Detected Physical iPhone: ${DEVICE_NAME} (UDID=${DEVICE_UDID}, via=${DEVICE_VIA})"
+
+  if [[ "$FROM_CI" -eq 1 ]]; then
+    if ! command -v gh >/dev/null 2>&1; then
+      echo "[!] GitHub CLI ('gh') is required for --from-ci. Install with 'brew install gh' or pass '--ipa <downloaded.ipa>'." >&2
+      exit 1
+    fi
+    CI_DL_DIR="$ROOT_DIR/.build/ci-ipa"
+    rm -rf "$CI_DL_DIR"
+    mkdir -p "$CI_DL_DIR"
+
+    if [[ -z "$CI_RUN_ID" ]]; then
+      echo "[*] Searching latest completed ios-release.yml run in ${CI_REPO}..."
+      CI_RUN_ID="$(gh run list -R "$CI_REPO" -w ios-release.yml --status success -L 15 --json databaseId,displayTitle,headBranch \
+        | python3 -c '
+import json, sys
+flavor = sys.argv[1].lower()
+runs = json.load(sys.stdin)
+for r in runs:
+    title = str(r.get("displayTitle") or "").lower()
+    if flavor and flavor not in title:
+        continue
+    print(r["databaseId"])
+    sys.exit(0)
+if runs and not flavor:
+    print(runs[0]["databaseId"])
+' "$CI_FLAVOR")"
+    fi
+
+    if [[ -z "$CI_RUN_ID" ]]; then
+      echo "[!] No successful ios-release.yml run found${CI_FLAVOR:+ matching --${CI_FLAVOR}}." >&2
+      echo "    Trigger a cloud-signed Debug IPA on CI first:" >&2
+      echo "      gh workflow run ios-release.yml -R ${CI_REPO} -f build_configuration=Debug -f distribution_channel=development-ipa -f device_udid=${DEVICE_UDID}" >&2
+      exit 1
+    fi
+
+    echo "[*] Downloading cloud-signed IPA artifact from GitHub Actions run #${CI_RUN_ID}..."
+    DL_PATTERN="pocketion-ios-*"
+    if [[ -n "$CI_FLAVOR" ]]; then
+      DL_PATTERN="pocketion-ios-${CI_FLAVOR}-*"
+    fi
+    gh run download "$CI_RUN_ID" -R "$CI_REPO" -p "$DL_PATTERN" -D "$CI_DL_DIR"
+    IPA_PATH="$(find "$CI_DL_DIR" -name '*.ipa' | head -n 1 || true)"
+    if [[ -z "$IPA_PATH" || ! -f "$IPA_PATH" ]]; then
+      echo "[!] Run #${CI_RUN_ID} did not contain a downloadable .ipa artifact (was it an unsigned dry-run?)." >&2
+      echo "    Trigger a signed IPA build with:" >&2
+      echo "      gh workflow run ios-release.yml -R ${CI_REPO} -f build_configuration=Debug -f distribution_channel=development-ipa -f device_udid=${DEVICE_UDID}" >&2
+      exit 1
+    fi
+  fi
+
+  if [[ ! -f "$IPA_PATH" ]]; then
+    echo "[!] IPA file not found: $IPA_PATH" >&2
+    exit 1
+  fi
+
+  ACTUAL_BUNDLE_ID="$(python3 - "$IPA_PATH" <<'PY'
+import plistlib, sys, zipfile
+
+ipa = sys.argv[1]
+try:
+    with zipfile.ZipFile(ipa, "r") as zf:
+        for name in zf.namelist():
+            if name.startswith("Payload/") and name.endswith(".app/Info.plist") and name.count("/") == 2:
+                pl = plistlib.loads(zf.read(name))
+                print(pl.get("CFBundleIdentifier") or "com.thousandtimes.pocketion")
+                sys.exit(0)
+except Exception:
+    pass
+print("com.thousandtimes.pocketion")
+PY
+)"
+
+  echo "[*] Installing cloud-signed IPA ($(basename "$IPA_PATH"), bundle=${ACTUAL_BUNDLE_ID}) onto ${DEVICE_NAME}..."
+  INSTALL_ERR_FILE="$(mktemp "${TMPDIR:-/tmp}/agy-ipa-install.XXXXXX")"
+  if ! xcrun devicectl device install app --device "$CORE_DEVICE_ID" "$IPA_PATH" 2>"$INSTALL_ERR_FILE"; then
+    cat "$INSTALL_ERR_FILE" >&2
+    rm -f "$INSTALL_ERR_FILE"
+    echo "" >&2
+    echo "[!] Installation failed. If this iPhone's UDID (${DEVICE_UDID}) was not yet registered when CI signed the IPA:" >&2
+    echo "    Re-run CI once with device_udid=${DEVICE_UDID} so Apple includes your iPhone in the provisioning profile:" >&2
+    echo "      gh workflow run ios-release.yml -R ${CI_REPO} -f build_configuration=Debug -f distribution_channel=development-ipa -f device_udid=${DEVICE_UDID}" >&2
+    exit 1
+  fi
+  rm -f "$INSTALL_ERR_FILE"
+
+  if ! xcrun devicectl device process launch --device "$CORE_DEVICE_ID" "$ACTUAL_BUNDLE_ID" >/dev/null 2>&1; then
+    echo "[!] Installed on ${DEVICE_NAME}! Ensure Developer Mode is enabled on iPhone (Settings > Privacy & Security > Developer Mode), then tap PocketIon."
+  fi
+
+  echo "[PASS] Cloud-signed PocketIon (${ACTUAL_BUNDLE_ID}) installed on ${DEVICE_NAME} (zero local Xcode signing needed)!"
+  if [[ "$WITH_BRIDGE" -eq 1 ]]; then
+    echo "[*] Starting optional Mac Companion Bridge (--with-bridge)..."
+    exec python3 -u scripts/mac-companion-bridge.py
+  fi
+  exit 0
+fi
+
+bash "$ROOT_DIR/scripts/sync-xcode.sh" ${SYNC_ARGS[@]+"${SYNC_ARGS[@]}"}
 
 # 2. Build ordered list of Signing Plans: (TEAM_ID, BUNDLE_PREFIX, REASON)
 #    - Auto-reads Xcode Accounts (`IDEProvisioningTeams` / `IDEProvisioningTeamByIdentifier`) via live `defaults export`
@@ -153,7 +346,7 @@ if local_xcconfig_path.is_file():
         elif k == "ANTIGRAVITY_BUNDLE_PREFIX" and re.fullmatch(r"[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+", v):
             saved_prefix = v
 
-# Derive a deterministic per-Mac unique prefix (`io.agy.dev<8hex>`) that never collides with corporate namespaces
+# Derive a deterministic per-Mac unique prefix that never collides with corporate namespaces
 hw_seed = ""
 try:
     ioreg_out = subprocess.check_output(
@@ -286,7 +479,6 @@ except Exception:
     pass
 
 # 2c. Inspect local cached Provisioning Profiles (Xcode 16/26/27 UserData + Legacy MobileDevice)
-#     Also captures Personal Team IDs from cached profile `TeamName` (`(Personal Team)`) even if plist schema changed.
 profile_dirs = [
     Path.home() / "Library/Developer/Xcode/UserData/Provisioning Profiles",
     Path.home() / "Library/MobileDevice/Provisioning Profiles",
@@ -340,8 +532,18 @@ if not all_teams:
     sys.exit(0)
 
 team_active_profile_count = {t: 0 for t in all_teams}
-exact_prefixes_by_team = {}  # (team, prefix) -> set of matched suffixes ("", ".LiveActivity", ".Share")
+exact_prefixes_by_team = {}  # (team, prefix) -> set of matched suffixes
 wildcard_plans_by_team = {}  # team -> list[(rank, cand_prefix, reason)]
+KNOWN_EXT_SUFFIXES = (
+    ".watchkitapp.widgets",
+    ".watchkitapp.uitests",
+    ".watchkitapp",
+    ".LiveActivity",
+    ".Share",
+    ".uitests",
+)
+REQUIRED_5_SUFFIXES = {"", ".LiveActivity", ".Share", ".watchkitapp", ".watchkitapp.widgets"}
+REQUIRED_3_SUFFIXES = {"", ".LiveActivity", ".Share"}
 
 for tid, pl in parsed_profiles:
     if tid not in all_teams:
@@ -354,7 +556,6 @@ for tid, pl in parsed_profiles:
             continue
 
     ent = pl.get("Entitlements") or {}
-    # Only Development profiles (`get-task-allow == True`) can sign Debug iphoneos builds
     if ent.get("get-task-allow") is not True:
         continue
 
@@ -381,7 +582,7 @@ for tid, pl in parsed_profiles:
             wildcard_plans_by_team.setdefault(tid, []).append((1, env_prefix, f"cached '{ns}.*' wildcard profile"))
     else:
         matched_ext = False
-        for suffix in (".LiveActivity", ".Share"):
+        for suffix in KNOWN_EXT_SUFFIXES:
             if pattern.endswith(suffix):
                 base_p = pattern[: -len(suffix)]
                 if not env_prefix or env_prefix == base_p:
@@ -408,24 +609,27 @@ def describe_team(tid: str, fallback: str) -> str:
     return fallback
 
 def enqueue_team_plans(tid: str, tier_label: str):
-    # Exact cached 3-target profiles for this team first
+    # Full 5-target cached profiles first (reuses existing App IDs without touching 10-App-ID 7-day quota!)
     for (t, base_p), suffixes in exact_prefixes_by_team.items():
-        if t == tid and {"", ".LiveActivity", ".Share"}.issubset(suffixes):
+        if t == tid and REQUIRED_5_SUFFIXES.issubset(suffixes):
+            add_plan(tid, base_p, describe_team(tid, f"{tier_label} · cached 5-target profiles"))
+    for (t, base_p), suffixes in exact_prefixes_by_team.items():
+        if t == tid and REQUIRED_3_SUFFIXES.issubset(suffixes):
             add_plan(tid, base_p, describe_team(tid, f"{tier_label} · cached exact profiles"))
-    # Wildcard profiles for this team
     for _, cand_p, reason in sorted(wildcard_plans_by_team.get(tid, []), key=lambda x: x[0]):
         add_plan(tid, cand_p, describe_team(tid, f"{tier_label} · {reason}"))
-    # Automatic signing with unique per-Mac prefix
     add_plan(tid, default_prefix, describe_team(tid, f"{tier_label} · Automatic Signing"))
 
-# Priority 0: Saved machine-local signing in local.signing.xcconfig (if not overridden by conflicting env TEAM_ID)
+# Priority 0: Saved machine-local signing in local.signing.xcconfig (preferring already-cached 5-target profiles if no explicit prefix saved)
 if saved_team and (not env_team or env_team == saved_team):
-    saved_first_prefix = env_prefix or saved_prefix or "com.thousandtimes.pocketion"
-    add_plan(saved_team, saved_first_prefix, describe_team(saved_team, "Saved local.signing.xcconfig"))
-    if not env_prefix and saved_first_prefix == "com.thousandtimes.pocketion":
-        add_plan(saved_team, f"com.thousandtimes.pocketion.dev{mac_hash}", describe_team(saved_team, "Saved Team · per-Mac Bundle ID"))
+    if env_prefix or saved_prefix:
+        saved_first_prefix = env_prefix or saved_prefix
+        add_plan(saved_team, saved_first_prefix, describe_team(saved_team, "Saved local.signing.xcconfig"))
+    else:
+        enqueue_team_plans(saved_team, "Saved Team")
+        add_plan(saved_team, "com.thousandtimes.pocketion", describe_team(saved_team, "Saved local.signing.xcconfig"))
 
-# Priority 1: Signed-in Xcode Personal Teams (auto-read from Xcode Accounts — avoids corporate Keychain collisions!)
+# Priority 1: Signed-in Xcode Personal Teams
 for tid in xcode_personal_teams:
     enqueue_team_plans(tid, "Xcode Personal Team")
 
@@ -437,7 +641,7 @@ sorted_other_xcode = sorted(
 for tid in sorted_other_xcode:
     enqueue_team_plans(tid, "Xcode Account Team")
 
-# Priority 3: Keychain-only Teams without an active Xcode Account (last-resort offline fallback)
+# Priority 3: Keychain-only Teams without an active Xcode Account
 sorted_keychain_only = sorted(
     keychain_only_teams,
     key=lambda t: (0 if t in dev_teams else 1, -team_active_profile_count.get(t, 0)),
@@ -445,7 +649,6 @@ sorted_keychain_only = sorted(
 for tid in sorted_keychain_only:
     enqueue_team_plans(tid, "Keychain-only Team")
 
-# Explicit TEAM_ID override if not already in the discovered lists
 if env_team and env_team not in (xcode_personal_teams + xcode_other_account_teams + keychain_only_teams):
     enqueue_team_plans(env_team, "Explicit TEAM_ID")
 
@@ -515,9 +718,8 @@ PY
 
 FIRST_PLAN="$(head -n 1 "$SIGN_PLAN_FILE" || true)"
 if [[ -z "$FIRST_PLAN" ]]; then
-  echo "[!] 未检测到 Xcode 已登录的 Personal Team 或本地签名证书。"
-  echo "    正在打开 PocketIon.xcodeproj —— 请按 Cmd + , 打开 Xcode Settings -> Accounts 登录你的 Apple ID，"
-  echo "    然后重新运行 'bash scripts/install-on-iphone.sh'（脚本将自动读取你的 Personal Team），或在 Xcode 顶部选你的 iPhone 按 Cmd + R。"
+  echo "[!] 未检测到 Xcode 已登录的本地证书 —— 你也可以直接使用 CI 云端开发者证书打包并一键安装（无需个人证书）："
+  echo "    bash scripts/install-on-iphone.sh --from-ci"
   open PocketIon.xcodeproj
   if [[ "$WITH_BRIDGE" -eq 1 ]]; then
     exec python3 -u scripts/mac-companion-bridge.py
@@ -539,7 +741,7 @@ if [[ -z "$DEVICE_LINE" ]]; then
   grep -E "platform:iOS[, }]" "$DEST_INFO_FILE" | grep -v "DVTiPhonePlaceholder" | sed 's/^/    Xcode destination: /' || true
   echo ""
   echo "    Please plug in & unlock your physical iPhone (trust this Mac + enable Settings > Privacy & Security > Developer Mode),"
-  echo "    then re-run 'bash scripts/install-on-iphone.sh', or select your iPhone in Xcode (opening project now)..."
+  echo "    then re-run 'bash scripts/install-on-iphone.sh' (or '--from-ci' to install a CI-signed IPA)..."
   open PocketIon.xcodeproj
   if [[ "$WITH_BRIDGE" -eq 1 ]]; then
     exec python3 -u scripts/mac-companion-bridge.py
@@ -593,34 +795,40 @@ done 3< "$SIGN_PLAN_FILE"
 rm -f "$ATTEMPT_LOG"
 
 if [[ "$BUILD_SUCCEEDED" -ne 1 ]]; then
-  # Ensure local.signing.xcconfig is seeded (if empty) with top-priority team before opening Xcode
   persist_local_signing_xcconfig "$FIRST_TEAM_ID" "$FIRST_BUNDLE_PREFIX" 1
   echo ""
   EXPIRED_ACCOUNT="$(sed -n "s/.*Unable to log in with account '\([^']*\)'.*/\1/p" "$BUILD_LOG" | head -n 1 || true)"
   if [[ -n "$EXPIRED_ACCOUNT" ]]; then
-    echo "[!] Xcode Apple ID 登录会话已过期 (${EXPIRED_ACCOUNT})，无法自动向 Apple 申请真机描述文件。"
-    echo "    工程已自动预填唯一 Bundle ID (${FIRST_BUNDLE_PREFIX}) 与 Team (${FIRST_TEAM_ID})，只需两步即可恢复："
-    echo "      1. 在即将弹出的 Xcode 中按 Cmd + , 打开 Settings -> Accounts"
-    echo "      2. 选中 '${EXPIRED_ACCOUNT}'，点击 'Sign In Again' 重新输入 Apple ID 密码完成登录"
-    echo "      3. 重新执行: bash scripts/install-on-iphone.sh （或直接在 Xcode 顶部选中 ${DEVICE_NAME} 按 Cmd + R）"
+    echo "[!] Xcode Apple ID 登录会话已过期 (${EXPIRED_ACCOUNT})。"
+    echo "    你无需修复个人证书，也可以直接通过 CI 开发者证书出包并安装："
+    echo "      gh workflow run ios-release.yml -R ${CI_REPO} -f build_configuration=Debug -f distribution_channel=development-ipa -f device_udid=${DEVICE_UDID}"
+    echo "      bash scripts/install-on-iphone.sh --from-ci --debug"
     open PocketIon.xcodeproj
     exit 1
   fi
 
-  if grep -qE "maximum number of App IDs|App ID limit|cannot be registered to your development team" "$BUILD_LOG"; then
-    echo "[!] 免费 Personal Team 的 7 天 App ID 配额受限或 Bundle ID 冲突。"
-    echo "    请换一个未占用的自定义前缀重试，例如："
+  if grep -qE "maximum number of App IDs|App ID limit" "$BUILD_LOG"; then
+    echo "[!] 免费 Personal Team 的 7 天 10 个 App ID 新建配额已满（新建任意未注册前缀都会失败）。"
+    echo "    解决方案（二选一）："
+    echo "      1. 推荐：直接用 CI 上的付费开发者证书打 Debug 包并下载安装（完全不占个人配额）："
+    echo "         gh workflow run ios-release.yml -R ${CI_REPO} -f build_configuration=Debug -f distribution_channel=development-ipa -f device_udid=${DEVICE_UDID}"
+    echo "         bash scripts/install-on-iphone.sh --from-ci --debug"
+    echo "      2. 本地复用该 Team 过去 7 天已注册过的旧前缀（例如 bash scripts/sync-xcode.sh --bundle-prefix <已注册前缀>）。"
+    exit 1
+  fi
+
+  if grep -qE "cannot be registered to your development team" "$BUILD_LOG"; then
+    echo "[!] 当前 Bundle ID 已被其他开发者占用，请换一个未占用的自定义前缀："
     echo "      BUNDLE_PREFIX=com.thousandtimes.pocketion.personal1 bash scripts/install-on-iphone.sh"
     exit 1
   fi
 
   MISSING_TEAM="$(sed -n 's/.*No Account for Team "\([^"]*\)".*/\1/p' "$BUILD_LOG" | head -n 1 || true)"
   if [[ -n "$MISSING_TEAM" ]]; then
-    echo "[!] Xcode Accounts 中未登录 Team '${MISSING_TEAM}' 对应的 Apple ID（也未找到可用的 Personal Team 登录态）。"
-    echo "    请按以下步骤登录你的个人 Apple ID（Personal Team）："
-    echo "      1. 在即将弹出的 Xcode 中按 Cmd + , 打开 Settings -> Accounts -> 左下角 '+' -> Apple Account"
-    echo "      2. 登录你的个人 Apple ID 后等待 Personal Team 出现"
-    echo "      3. 回到终端重新执行: bash scripts/install-on-iphone.sh（脚本会自动读取并优先使用你的 Personal Team）"
+    echo "[!] Xcode Accounts 中未登录 Team '${MISSING_TEAM}' 对应的 Apple ID。"
+    echo "    你可以直接使用 CI 云端开发者证书出包并安装（无需本地登录 Apple ID）："
+    echo "      gh workflow run ios-release.yml -R ${CI_REPO} -f build_configuration=Debug -f distribution_channel=development-ipa -f device_udid=${DEVICE_UDID}"
+    echo "      bash scripts/install-on-iphone.sh --from-ci --debug"
     open PocketIon.xcodeproj
     exit 1
   fi
@@ -632,7 +840,7 @@ if [[ "$BUILD_SUCCEEDED" -ne 1 ]]; then
   exit 1
 fi
 
-# Resolve actual PocketIon.app output location (handles Xcode Custom/Legacy Build Locations & Xcode 27 layouts)
+# Resolve actual PocketIon.app output location
 SETTINGS_JSON_FILE="$(mktemp "${TMPDIR:-/tmp}/agy-buildsettings.XXXXXX")"
 if ! xcodebuild \
   -project PocketIon.xcodeproj \
@@ -681,7 +889,6 @@ def is_iphoneos_app(app_dir: str) -> bool:
     except Exception:
         return True
 
-# 1. Exact path reported by xcodebuild -showBuildSettings -json
 try:
     raw = Path(settings_path).read_text(encoding="utf-8", errors="ignore")
     bracket_idx = raw.find("[")
@@ -704,7 +911,6 @@ try:
 except Exception:
     pass
 
-# 2. Fallback: scan DerivedData, project build dirs, and Xcode custom build locations
 search_roots = [
     (os.path.join(derived_data, "Build", "Products"), False),
     (derived_data, False),

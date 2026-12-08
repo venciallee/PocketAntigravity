@@ -1,8 +1,35 @@
-name: iOS Release Archive & TestFlight Upload (ASC API Key)
+name: iOS Packaging & TestFlight Release (Debug / Release IPA)
 
 on:
   workflow_dispatch:
     inputs:
+      build_configuration:
+        description: "Build configuration: Debug (dev debugging) or Release (production)"
+        required: false
+        default: "Release"
+        type: choice
+        options:
+          - Debug
+          - Release
+      distribution_channel:
+        description: "Channel: auto | development-ipa (Debug download) | ad-hoc-ipa (Release download) | testflight | unsigned-dry-run"
+        required: false
+        default: "auto"
+        type: choice
+        options:
+          - auto
+          - development-ipa
+          - ad-hoc-ipa
+          - testflight
+          - unsigned-dry-run
+      device_udid:
+        description: "Optional physical iPhone UDID to auto-register in Apple Developer Portal before signing downloadable IPA"
+        required: false
+        default: ""
+      device_name:
+        description: "Optional label when registering device_udid"
+        required: false
+        default: "PocketIon Dev iPhone"
       version_name:
         description: "Semantic version name (e.g. 0.0.1); leave blank to use root VERSION"
         required: false
@@ -12,12 +39,12 @@ on:
         required: false
         default: ""
       upload_testflight:
-        description: "Sign with ios-production ASC API Key & upload IPA to TestFlight (false = unsigned Release archive dry-run)"
+        description: "Legacy shortcut: true = Release + testflight (when distribution_channel=auto)"
         required: false
         type: boolean
         default: false
       skip_e2e_gate:
-        description: "Bypass pre-release full E2E green check (bootstrap / hotfix only)"
+        description: "Bypass pre-release full E2E green check on production TestFlight uploads (bootstrap / hotfix only)"
         required: false
         type: boolean
         default: false
@@ -29,35 +56,84 @@ on:
 permissions: {}
 
 concurrency:
-  group: ios-release-${{ github.ref }}
+  group: ios-release-${{ github.ref }}-${{ inputs.build_configuration || 'Release' }}-${{ inputs.distribution_channel || 'auto' }}
   cancel-in-progress: false
 
 jobs:
   verify-release-e2e-passed:
-    name: Enforce Pre-Release Full E2E Green Gate
+    name: Resolve Packaging Mode & Enforce Production Release E2E Gate
     runs-on: ubuntu-latest
     timeout-minutes: 85
     permissions:
       contents: read
       actions: read
+    outputs:
+      build_config: ${{ steps.plan.outputs.build_config }}
+      channel: ${{ steps.plan.outputs.channel }}
+      requires_signing: ${{ steps.plan.outputs.requires_signing }}
     steps:
-      - name: Verify Full Release E2E Passed for Release Commit SHA
+      - name: Resolve Build Configuration & Distribution Channel
+        id: plan
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_CONFIG: ${{ inputs.build_configuration || 'Release' }}
+          INPUT_CHANNEL: ${{ inputs.distribution_channel || 'auto' }}
+          UPLOAD_TF: ${{ inputs.upload_testflight || 'false' }}
+        run: |
+          set -euo pipefail
+          if [ "${EVENT_NAME}" = "push" ]; then
+            BUILD_CONFIG="Release"
+            CHANNEL="testflight"
+          else
+            BUILD_CONFIG="${INPUT_CONFIG}"
+            CHANNEL="${INPUT_CHANNEL}"
+            if [ "${CHANNEL}" = "auto" ]; then
+              if [ "${UPLOAD_TF}" = "true" ]; then
+                CHANNEL="testflight"
+              elif [ "${BUILD_CONFIG}" = "Debug" ]; then
+                CHANNEL="development-ipa"
+              else
+                CHANNEL="unsigned-dry-run"
+              fi
+            fi
+          fi
+
+          if [ "${BUILD_CONFIG}" != "Debug" ] && [ "${BUILD_CONFIG}" != "Release" ]; then
+            echo "::error::Invalid build_configuration '${BUILD_CONFIG}' (expected Debug or Release)."
+            exit 1
+          fi
+
+          if [ "${CHANNEL}" = "testflight" ] && [ "${BUILD_CONFIG}" != "Release" ]; then
+            echo "::error::Production TestFlight / App Store Connect uploads require build_configuration=Release. Use distribution_channel=development-ipa (or ad-hoc-ipa) for Debug builds."
+            exit 1
+          fi
+
+          REQUIRES_SIGNING="true"
+          if [ "${CHANNEL}" = "unsigned-dry-run" ]; then
+            REQUIRES_SIGNING="false"
+          fi
+
+          echo "Resolved iOS CI packaging plan: config=${BUILD_CONFIG}, channel=${CHANNEL}, requires_signing=${REQUIRES_SIGNING}"
+          echo "build_config=${BUILD_CONFIG}" >> "$GITHUB_OUTPUT"
+          echo "channel=${CHANNEL}" >> "$GITHUB_OUTPUT"
+          echo "requires_signing=${REQUIRES_SIGNING}" >> "$GITHUB_OUTPUT"
+
+      - name: Verify Full Release E2E Passed for Production TestFlight Commit SHA
         env:
           GH_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           TARGET_SHA: ${{ github.sha }}
-          EVENT_NAME: ${{ github.event_name }}
-          UPLOAD_TF: ${{ inputs.upload_testflight || 'false' }}
+          CHANNEL: ${{ steps.plan.outputs.channel }}
           SKIP_E2E_GATE: ${{ inputs.skip_e2e_gate || 'false' }}
         run: |
           set -euo pipefail
-          if [ "${SKIP_E2E_GATE}" = "true" ]; then
-            echo "::warning::Pre-release E2E gate bypassed via skip_e2e_gate=true."
+          if [ "${CHANNEL}" != "testflight" ]; then
+            echo "[INFO] Non-production channel (${CHANNEL}) selected; skipping blocking Release Full E2E gate for fast IPA delivery."
             exit 0
           fi
 
-          if [ "${EVENT_NAME}" = "workflow_dispatch" ] && [ "${UPLOAD_TF}" != "true" ]; then
-            echo "[INFO] Unsigned Release archive dry-run requested; skipping blocking E2E gate."
+          if [ "${SKIP_E2E_GATE}" = "true" ]; then
+            echo "::warning::Pre-release E2E gate bypassed via skip_e2e_gate=true."
             exit 0
           fi
 
@@ -104,9 +180,9 @@ jobs:
           exit 1
 
   unsigned-release-archive-dry-run:
-    name: Unsigned Release Archive Dry-Run (No Apple Cert Required)
+    name: Unsigned Archive Dry-Run (${{ needs.verify-release-e2e-passed.outputs.build_config }}, No Apple Cert Required)
     needs: verify-release-e2e-passed
-    if: github.event_name == 'workflow_dispatch' && inputs.upload_testflight != true
+    if: needs.verify-release-e2e-passed.outputs.requires_signing == 'false'
     runs-on: macos-26
     timeout-minutes: 45
     permissions:
@@ -142,33 +218,50 @@ jobs:
           fi
           VERSION_NAME="${VERSION_NAME:-0.0.1}"
           BUILD_NUM="${INPUT_BUILD_NUMBER:-${GITHUB_RUN_NUMBER}}"
+          if ! [[ "${VERSION_NAME}" =~ ^[0-9A-Za-z._-]+$ ]]; then
+            echo "::error::Invalid version_name format: ${VERSION_NAME}"
+            exit 1
+          fi
+          if ! [[ "${BUILD_NUM}" =~ ^[0-9]+$ ]]; then
+            echo "::error::Invalid integer build_number: ${BUILD_NUM}"
+            exit 1
+          fi
           echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
           echo "build_number=${BUILD_NUM}" >> "$GITHUB_OUTPUT"
 
-      - name: Build Release KMP XCFramework & Generate Xcode Project
+      - name: Build KMP XCFramework & Generate Xcode Project
+        env:
+          BUILD_CONFIG: ${{ needs.verify-release-e2e-passed.outputs.build_config }}
         run: |
           set -euo pipefail
           if ! command -v xcodegen >/dev/null 2>&1; then
             brew install xcodegen
           fi
-          bash scripts/sync-xcode.sh --release-kmp --require-kmp
+          if [ "${BUILD_CONFIG}" = "Release" ]; then
+            bash scripts/sync-xcode.sh --release-kmp --require-kmp
+          else
+            bash scripts/sync-xcode.sh --require-kmp
+          fi
 
-      - name: Archive PocketIon (Release, Unsigned)
+      - name: Archive PocketIon (Unsigned Dry-Run)
         env:
+          BUILD_CONFIG: ${{ needs.verify-release-e2e-passed.outputs.build_config }}
           VERSION_NAME: ${{ steps.meta.outputs.version_name }}
           BUILD_NUM: ${{ steps.meta.outputs.build_number }}
         run: |
           set -euo pipefail
-          ARCHIVE_PATH="${RUNNER_TEMP}/PocketIon-dryrun.xcarchive"
+          ARCHIVE_PATH="${RUNNER_TEMP}/PocketIon-${BUILD_CONFIG}-dryrun.xcarchive"
           xcodebuild archive \
             -project PocketIon.xcodeproj \
             -scheme PocketIon \
-            -configuration Release \
+            -configuration "${BUILD_CONFIG}" \
             -destination "generic/platform=iOS" \
             -archivePath "${ARCHIVE_PATH}" \
             -derivedDataPath "${RUNNER_TEMP}/DerivedData" \
             MARKETING_VERSION="${VERSION_NAME}" \
             CURRENT_PROJECT_VERSION="${BUILD_NUM}" \
+            ENABLE_DEBUG_DYLIB=NO \
+            ONLY_ACTIVE_ARCH=NO \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
@@ -196,9 +289,9 @@ jobs:
           PY
 
   build-and-upload-testflight:
-    name: Sign with ASC API Key & Upload IPA to TestFlight
+    name: Sign IPA with ASC API Key (${{ needs.verify-release-e2e-passed.outputs.build_config }} · ${{ needs.verify-release-e2e-passed.outputs.channel }})
     needs: verify-release-e2e-passed
-    if: github.event_name == 'push' || inputs.upload_testflight == true
+    if: needs.verify-release-e2e-passed.outputs.requires_signing == 'true'
     environment: ios-production
     runs-on: macos-26
     timeout-minutes: 50
@@ -226,6 +319,8 @@ jobs:
         env:
           INPUT_VERSION_NAME: ${{ inputs.version_name }}
           INPUT_BUILD_NUMBER: ${{ inputs.build_number }}
+          BUILD_CONFIG: ${{ needs.verify-release-e2e-passed.outputs.build_config }}
+          CHANNEL: ${{ needs.verify-release-e2e-passed.outputs.channel }}
           GITHUB_REF_NAME: ${{ github.ref_name }}
           GITHUB_RUN_NUMBER: ${{ github.run_number }}
           ASC_API_KEY_P8_BASE64: ${{ secrets.ASC_API_KEY_P8_BASE64 }}
@@ -251,16 +346,36 @@ jobs:
           VERSION_NAME="${VERSION_NAME:-0.0.1}"
           BUILD_NUM="${INPUT_BUILD_NUMBER:-${GITHUB_RUN_NUMBER}}"
 
+          if ! [[ "${VERSION_NAME}" =~ ^[0-9A-Za-z._-]+$ ]]; then
+            echo "::error::Invalid version_name format: ${VERSION_NAME}"
+            exit 1
+          fi
+          if ! [[ "${BUILD_NUM}" =~ ^[0-9]+$ ]]; then
+            echo "::error::Invalid integer build_number: ${BUILD_NUM}"
+            exit 1
+          fi
+
+          CONFIG_LOWER="$(printf '%s' "${BUILD_CONFIG}" | tr '[:upper:]' '[:lower:]')"
+          ARTIFACT_NAME="pocketion-ios-${CONFIG_LOWER}-v${VERSION_NAME}-b${BUILD_NUM}-${CHANNEL}"
+
           echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
           echo "build_number=${BUILD_NUM}" >> "$GITHUB_OUTPUT"
+          echo "artifact_name=${ARTIFACT_NAME}" >> "$GITHUB_OUTPUT"
 
-      - name: Decode ASC API Key & prepare ExportOptions.plist
+      - name: Decode ASC API Key, optional Device UDID Registration & ExportOptions.plist
         env:
           ASC_API_KEY_P8_BASE64: ${{ secrets.ASC_API_KEY_P8_BASE64 }}
           ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+          ASC_API_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          BUILD_CONFIG: ${{ needs.verify-release-e2e-passed.outputs.build_config }}
+          CHANNEL: ${{ needs.verify-release-e2e-passed.outputs.channel }}
+          DEVICE_UDID: ${{ inputs.device_udid }}
+          DEVICE_NAME: ${{ inputs.device_name }}
         run: |
           set -euo pipefail
+          python3 scripts/asc_release.py --self-test
+
           KEY_DIR="${HOME}/.appstoreconnect/private_keys"
           mkdir -p "${KEY_DIR}"
           chmod 700 "${KEY_DIR}"
@@ -268,25 +383,50 @@ jobs:
           printf '%s' "${ASC_API_KEY_P8_BASE64}" | base64 --decode > "${KEY_PATH}"
           chmod 600 "${KEY_PATH}"
 
+          if [ -n "${DEVICE_UDID}" ]; then
+            python3 scripts/asc_release.py \
+              --key-path "${KEY_PATH}" \
+              --key-id "${ASC_API_KEY_ID}" \
+              --issuer-id "${ASC_API_ISSUER_ID}" \
+              --github-step-summary "${GITHUB_STEP_SUMMARY}" \
+              register-device \
+              --udid "${DEVICE_UDID}" \
+              --name "${DEVICE_NAME:-PocketIon Dev iPhone}" \
+              --platform IOS
+          fi
+
           EXPORT_PLIST="${RUNNER_TEMP}/ExportOptions.plist"
-          sed "s/__APPLE_TEAM_ID__/${APPLE_TEAM_ID}/g" apps/ios/Config/ExportOptions.plist > "${EXPORT_PLIST}"
+          python3 scripts/asc_release.py export-options \
+            --output "${EXPORT_PLIST}" \
+            --team-id "${APPLE_TEAM_ID}" \
+            --channel "${CHANNEL}" \
+            --build-config "${BUILD_CONFIG}"
           plutil -lint "${EXPORT_PLIST}"
 
           echo "ASC_KEY_PATH=${KEY_PATH}" >> "$GITHUB_ENV"
           echo "EXPORT_OPTIONS_PLIST=${EXPORT_PLIST}" >> "$GITHUB_ENV"
 
-      - name: Build Release KMP XCFramework & Generate Xcode Project
+      - name: Build KMP XCFramework & Generate Xcode Project
+        env:
+          BUILD_CONFIG: ${{ needs.verify-release-e2e-passed.outputs.build_config }}
         run: |
           set -euo pipefail
           if ! command -v xcodegen >/dev/null 2>&1; then
             brew install xcodegen
           fi
-          bash scripts/sync-xcode.sh --release-kmp --require-kmp
+          if [ "${BUILD_CONFIG}" = "Release" ]; then
+            bash scripts/sync-xcode.sh --release-kmp --require-kmp
+          else
+            bash scripts/sync-xcode.sh --require-kmp
+          fi
 
-      - name: Archive, Export Signed IPA & Upload to TestFlight
+      - name: Archive, Export Cloud-Signed IPA & Optional TestFlight Upload
         env:
+          BUILD_CONFIG: ${{ needs.verify-release-e2e-passed.outputs.build_config }}
+          CHANNEL: ${{ needs.verify-release-e2e-passed.outputs.channel }}
           VERSION_NAME: ${{ steps.meta.outputs.version_name }}
           BUILD_NUM: ${{ steps.meta.outputs.build_number }}
+          ARTIFACT_NAME: ${{ steps.meta.outputs.artifact_name }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
           ASC_API_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
@@ -294,18 +434,21 @@ jobs:
           set -euo pipefail
           ARCHIVE_PATH="${RUNNER_TEMP}/PocketIon.xcarchive"
           EXPORT_DIR="${RUNNER_TEMP}/export"
-          mkdir -p "${EXPORT_DIR}"
+          DIST_DIR="${RUNNER_TEMP}/ios-ipa-dist"
+          mkdir -p "${EXPORT_DIR}" "${DIST_DIR}"
 
           xcodebuild archive \
             -project PocketIon.xcodeproj \
             -scheme PocketIon \
-            -configuration Release \
+            -configuration "${BUILD_CONFIG}" \
             -destination "generic/platform=iOS" \
             -archivePath "${ARCHIVE_PATH}" \
             -derivedDataPath "${RUNNER_TEMP}/DerivedData" \
             DEVELOPMENT_TEAM="${APPLE_TEAM_ID}" \
             MARKETING_VERSION="${VERSION_NAME}" \
             CURRENT_PROJECT_VERSION="${BUILD_NUM}" \
+            ENABLE_DEBUG_DYLIB=NO \
+            ONLY_ACTIVE_ARCH=NO \
             -authenticationKeyPath "${ASC_KEY_PATH}" \
             -authenticationKeyID "${ASC_API_KEY_ID}" \
             -authenticationKeyIssuerID "${ASC_API_ISSUER_ID}" \
@@ -326,15 +469,48 @@ jobs:
             exit 1
           fi
 
-          xcrun altool --upload-app \
-            --type ios \
-            --file "${IPA_PATH}" \
-            --apiKey "${ASC_API_KEY_ID}" \
-            --apiIssuer "${ASC_API_ISSUER_ID}"
+          STAGED_IPA_NAME="PocketIon-${BUILD_CONFIG}-v${VERSION_NAME}-b${BUILD_NUM}-${CHANNEL}.ipa"
+          cp "${IPA_PATH}" "${DIST_DIR}/${STAGED_IPA_NAME}"
+          (cd "${DIST_DIR}" && shasum -a 256 "${STAGED_IPA_NAME}" > SHA256SUMS.txt)
+          ls -lh "${DIST_DIR}"
 
-          echo "Uploaded $(basename "${IPA_PATH}") v${VERSION_NAME} (${BUILD_NUM}) to TestFlight."
+          if [ "${CHANNEL}" = "testflight" ]; then
+            xcrun altool --upload-app \
+              --type ios \
+              --file "${IPA_PATH}" \
+              --apiKey "${ASC_API_KEY_ID}" \
+              --apiIssuer "${ASC_API_ISSUER_ID}"
+            echo "Uploaded ${STAGED_IPA_NAME} to TestFlight."
+          fi
+
+          {
+            echo "## iOS Cloud-Signed IPA Ready"
+            echo ""
+            echo "| Field | Value |"
+            echo "| :--- | :--- |"
+            echo "| Build Configuration | \`${BUILD_CONFIG}\` |"
+            echo "| Distribution Channel | \`${CHANNEL}\` |"
+            echo "| Version / Build | \`${VERSION_NAME}\` (\`${BUILD_NUM}\`) |"
+            echo "| Artifact Name | \`${ARTIFACT_NAME}\` |"
+            echo "| IPA Filename | \`${STAGED_IPA_NAME}\` |"
+            echo ""
+            if [ "${CHANNEL}" != "testflight" ]; then
+              echo "### Install on Physical iPhone (No Local Personal Cert / No Xcode Build Needed)"
+              echo "1. Plug in your iPhone (or pair over Wi-Fi) and run:"
+              echo "   \`bash scripts/install-on-iphone.sh --from-ci\`"
+              echo "2. Or download \`${ARTIFACT_NAME}\` from **Artifacts** below, unzip it, and drag \`${STAGED_IPA_NAME}\` onto your iPhone in Finder (or run \`bash scripts/install-on-iphone.sh --ipa ~/Downloads/${STAGED_IPA_NAME}\`)."
+            fi
+          } >> "${GITHUB_STEP_SUMMARY}"
 
       - name: Clean up ASC API Key & temporary signing files
         if: always()
         run: |
           rm -rf "${HOME}/.appstoreconnect/private_keys" "${RUNNER_TEMP}/ExportOptions.plist"
+
+      - name: Upload Cloud-Signed iOS IPA Artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ steps.meta.outputs.artifact_name }}
+          path: ${{ runner.temp }}/ios-ipa-dist/
+          if-no-files-found: error
+          retention-days: 30

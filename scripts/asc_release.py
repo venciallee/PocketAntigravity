@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
-"""Zero-dependency App Store Connect REST API CLI for PocketIon.
+"""Zero-dependency App Store Connect REST API & ExportOptions CLI for PocketIon.
 
 Uses the same App Store Connect API Key (.p8) configured for CI signing to:
-  - status : Inspect iOS App Store versions, review state, builds, and phased rollout.
-  - submit : Attach the latest VALID TestFlight build, update What's New, and submit for App Review.
-  - release: Trigger immediate manual release for a version in PENDING_DEVELOPER_RELEASE.
-  - phased : Pause, resume, or complete (100% rollout) an active 7-day Phased Release.
+  - status         : Inspect iOS App Store versions, review state, builds, and phased rollout.
+  - submit         : Attach the latest VALID TestFlight build, update What's New, and submit for App Review.
+  - release        : Trigger immediate manual release for a version in PENDING_DEVELOPER_RELEASE.
+  - phased         : Pause, resume, or complete (100% rollout) an active 7-day Phased Release.
+  - devices        : List registered physical iOS/watchOS test devices in Apple Developer Portal.
+  - register-device: Idempotently register or re-enable a physical iPhone/Watch UDID so CI can sign
+                     directly installable Development (Debug) and Ad Hoc (Release) .ipa artifacts.
+  - export-options : Generate a validated ExportOptions.plist for development-ipa, ad-hoc-ipa, or testflight.
 
 Zero external Python packages required (signs ES256 JWTs via system `openssl`).
 """
@@ -16,6 +20,8 @@ import argparse
 import base64
 import json
 import os
+import plistlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -28,6 +34,10 @@ from typing import Any
 
 ASC_API_BASE = "https://api.appstoreconnect.apple.com"
 DEFAULT_BUNDLE_ID = "com.thousandtimes.pocketion"
+TEAM_ID_RE = re.compile(r"^[A-Z0-9]{10}$")
+DEVICE_UDID_RE = re.compile(r"^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{16}$|^[0-9A-Fa-f]{40}$|^[0-9A-Fa-f-]{24,64}$")
+SUPPORTED_EXPORT_CHANNELS = ("development-ipa", "ad-hoc-ipa", "testflight")
+SUPPORTED_BUILD_CONFIGS = ("Debug", "Release")
 EDITABLE_STATES = {
     "PREPARE_FOR_SUBMISSION",
     "DEVELOPER_REJECTED",
@@ -102,6 +112,85 @@ def generate_asc_jwt(key_path: Path, key_id: str, issuer_id: str, ttl_seconds: i
         raise RuntimeError(f"openssl ES256 signing failed: {proc.stderr.decode('utf-8', 'ignore').strip()}")
     raw_sig = der_ecdsa_to_raw_rs(proc.stdout, coord_size=32)
     return f"{signing_input.decode('ascii')}.{b64url_encode(raw_sig)}"
+
+
+def validate_device_udid(raw_udid: str) -> str:
+    cleaned = raw_udid.strip()
+    if not cleaned or not DEVICE_UDID_RE.fullmatch(cleaned):
+        raise ValueError(
+            f"Invalid Apple device UDID {raw_udid!r}. Expected 24-64 hex/hyphen characters "
+            "(e.g. 00008130-001A2B3C4D5E6F70)."
+        )
+    return cleaned.upper() if "-" in cleaned else cleaned
+
+
+def mask_udid(udid: str) -> str:
+    cleaned = udid.strip()
+    if len(cleaned) <= 12:
+        return "***"
+    return f"{cleaned[:6]}...{cleaned[-4:]}"
+
+
+def build_export_options_dict(
+    team_id: str,
+    channel: str,
+    build_config: str = "Release",
+) -> dict[str, Any]:
+    norm_team = team_id.strip().upper()
+    if not TEAM_ID_RE.fullmatch(norm_team):
+        raise ValueError(f"Invalid 10-character Apple Team ID: {team_id!r}")
+    if channel not in SUPPORTED_EXPORT_CHANNELS:
+        raise ValueError(f"Unsupported export channel {channel!r}; expected one of {SUPPORTED_EXPORT_CHANNELS}")
+    if build_config not in SUPPORTED_BUILD_CONFIGS:
+        raise ValueError(f"Unsupported build configuration {build_config!r}; expected Debug or Release")
+
+    if channel == "testflight":
+        if build_config != "Release":
+            raise ValueError("TestFlight / App Store Connect distribution requires Release build configuration")
+        return {
+            "destination": "export",
+            "manageAppVersionAndBuildNumber": False,
+            "method": "app-store-connect",
+            "signingStyle": "automatic",
+            "stripSwiftSymbols": True,
+            "teamID": norm_team,
+            "uploadSymbols": True,
+        }
+
+    if channel == "ad-hoc-ipa":
+        return {
+            "compileBitcode": False,
+            "destination": "export",
+            "manageAppVersionAndBuildNumber": False,
+            "method": "release-testing",
+            "signingStyle": "automatic",
+            "stripSwiftSymbols": build_config == "Release",
+            "teamID": norm_team,
+        }
+
+    # development-ipa: Cloud-Managed Apple Development cert + Development profile (`get-task-allow = true`)
+    return {
+        "compileBitcode": False,
+        "destination": "export",
+        "manageAppVersionAndBuildNumber": False,
+        "method": "debugging",
+        "signingStyle": "automatic",
+        "stripSwiftSymbols": False,
+        "teamID": norm_team,
+    }
+
+
+def write_export_options_plist(
+    out_path: Path,
+    team_id: str,
+    channel: str,
+    build_config: str = "Release",
+) -> dict[str, Any]:
+    payload = build_export_options_dict(team_id=team_id, channel=channel, build_config=build_config)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    with out_path.open("wb") as fp:
+        plistlib.dump(payload, fp, sort_keys=True)
+    return payload
 
 
 class AscClient:
@@ -185,6 +274,83 @@ class AscClient:
             },
         )
         return resp.get("data") or []
+
+    def list_devices(self, platform: str | None = "IOS", limit: int = 100) -> list[dict[str, Any]]:
+        params: dict[str, str] = {"limit": str(limit)}
+        if platform and platform.upper() != "ALL":
+            params["filter[platform]"] = platform.upper()
+        resp = self.request("GET", "/v1/devices", params=params)
+        return resp.get("data") or []
+
+    def ensure_device_registered(
+        self,
+        udid: str,
+        name: str = "PocketIon Dev iPhone",
+        platform: str = "IOS",
+        dry_run: bool = False,
+    ) -> tuple[str, dict[str, Any]]:
+        norm_udid = validate_device_udid(udid)
+        norm_name = (name or "PocketIon Dev iPhone").strip() or "PocketIon Dev iPhone"
+        norm_platform = (platform or "IOS").strip().upper()
+
+        resp = self.request("GET", "/v1/devices", params={"filter[udid]": norm_udid, "limit": "10"})
+        matches = [
+            d
+            for d in (resp.get("data") or [])
+            if str((d.get("attributes") or {}).get("udid") or "").strip().lower() == norm_udid.lower()
+        ]
+        if matches:
+            existing = matches[0]
+            attr = existing.get("attributes") or {}
+            if str(attr.get("status") or "").upper() == "ENABLED":
+                return "already_enabled", existing
+            if dry_run:
+                return "would_reenable", existing
+            updated = self.request(
+                "PATCH",
+                f"/v1/devices/{existing['id']}",
+                body={
+                    "data": {
+                        "type": "devices",
+                        "id": existing["id"],
+                        "attributes": {
+                            "name": norm_name,
+                            "status": "ENABLED",
+                        },
+                    }
+                },
+            )
+            return "reenabled", updated.get("data") or existing
+
+        if dry_run:
+            return (
+                "would_create",
+                {
+                    "id": "dry-run",
+                    "attributes": {
+                        "name": norm_name,
+                        "platform": norm_platform,
+                        "status": "ENABLED",
+                        "udid": norm_udid,
+                    },
+                },
+            )
+
+        created = self.request(
+            "POST",
+            "/v1/devices",
+            body={
+                "data": {
+                    "type": "devices",
+                    "attributes": {
+                        "name": norm_name,
+                        "platform": norm_platform,
+                        "udid": norm_udid,
+                    },
+                }
+            },
+        )
+        return "created", created.get("data") or {}
 
 
 def write_summary(lines: list[str], summary_path: str | None) -> None:
@@ -504,10 +670,74 @@ def cmd_phased(client: AscClient, args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_devices(client: AscClient, args: argparse.Namespace) -> int:
+    devices = client.list_devices(platform=args.platform, limit=100)
+    lines = [
+        f"## Apple Developer Registered Devices (`{args.platform}`)",
+        "",
+        f"Total registered devices returned: **{len(devices)}**",
+        "",
+        "| Name | Platform | Class | Model | Status | UDID (masked) |",
+        "| :--- | :--- | :--- | :--- | :--- | :--- |",
+    ]
+    for dev in devices:
+        attr = dev.get("attributes") or {}
+        raw_udid = str(attr.get("udid") or "")
+        lines.append(
+            f"| {attr.get('name', '-')} | `{attr.get('platform', '-')}` "
+            f"| {attr.get('deviceClass', '-')} | {attr.get('model', '-')} "
+            f"| **{attr.get('status', '?')}** | `{mask_udid(raw_udid)}` |"
+        )
+    write_summary(lines, args.github_step_summary)
+    return 0
+
+
+def cmd_register_device(client: AscClient, args: argparse.Namespace) -> int:
+    action, record = client.ensure_device_registered(
+        udid=args.udid,
+        name=args.name,
+        platform=args.platform,
+        dry_run=args.dry_run,
+    )
+    attr = record.get("attributes") or {}
+    masked = mask_udid(str(attr.get("udid") or args.udid))
+    dev_name = attr.get("name") or args.name
+    status_label = {
+        "already_enabled": "already registered & ENABLED",
+        "reenabled": "re-enabled (ENABLED)",
+        "created": "newly registered & ENABLED",
+        "would_reenable": "[DRY-RUN] would re-enable",
+        "would_create": "[DRY-RUN] would register",
+    }.get(action, action)
+    write_summary(
+        [
+            f"Device **{dev_name}** (`{masked}`, platform=`{args.platform}`): **{status_label}**.",
+        ],
+        args.github_step_summary,
+    )
+    return 0
+
+
+def cmd_export_options(args: argparse.Namespace) -> int:
+    out_path = Path(args.output)
+    payload = write_export_options_plist(
+        out_path=out_path,
+        team_id=args.team_id,
+        channel=args.channel,
+        build_config=args.build_config,
+    )
+    print(
+        f"Wrote ExportOptions.plist ({out_path}): channel={args.channel}, "
+        f"config={args.build_config}, method={payload['method']}"
+    )
+    return 0
+
+
 def run_self_test() -> int:
     print("=== Running asc_release.py offline self-tests ===")
     with tempfile.TemporaryDirectory() as td:
-        key_path = Path(td) / "ephemeral.p8"
+        td_path = Path(td)
+        key_path = td_path / "ephemeral.p8"
         subprocess.run(
             ["openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(key_path)],
             check=True,
@@ -523,13 +753,82 @@ def run_self_test() -> int:
         assert header == {"alg": "ES256", "kid": "TESTKEY123", "typ": "JWT"}, f"Bad header: {header}"
         assert payload["aud"] == "appstoreconnect-v1", f"Bad aud: {payload}"
         assert len(sig_bytes) == 64, f"Expected 64-byte raw ES256 R||S signature, got {len(sig_bytes)}"
-    print("[PASS] asc_release.py ES256 JWT & DER->R||S self-tests passed!")
+
+        # ExportOptions.plist generation across Debug / Release and all 3 distribution channels
+        dev_plist = td_path / "ExportOptions-dev.plist"
+        dev_dict = write_export_options_plist(dev_plist, "AB12CD34EF", "development-ipa", "Debug")
+        assert dev_dict["method"] == "debugging" and dev_dict["stripSwiftSymbols"] is False
+        assert plistlib.loads(dev_plist.read_bytes())["teamID"] == "AB12CD34EF"
+
+        adhoc_plist = td_path / "ExportOptions-adhoc.plist"
+        adhoc_dict = write_export_options_plist(adhoc_plist, "AB12CD34EF", "ad-hoc-ipa", "Release")
+        assert adhoc_dict["method"] == "release-testing" and adhoc_dict["stripSwiftSymbols"] is True
+
+        tf_plist = td_path / "ExportOptions-tf.plist"
+        tf_dict = write_export_options_plist(tf_plist, "AB12CD34EF", "testflight", "Release")
+        assert tf_dict["method"] == "app-store-connect" and tf_dict["uploadSymbols"] is True
+
+        try:
+            write_export_options_plist(td_path / "bad.plist", "AB12CD34EF", "testflight", "Debug")
+            raise AssertionError("Expected TestFlight + Debug combination to be rejected")
+        except ValueError:
+            pass
+
+        # Device UDID validation, masking & idempotent registration state machine
+        sample_udid = "00008130-001a2b3c4d5e6f70"
+        assert validate_device_udid(sample_udid) == "00008130-001A2B3C4D5E6F70"
+        assert mask_udid("00008130-001A2B3C4D5E6F70") == "000081...6F70"
+
+        class FakeAscClient(AscClient):
+            def __init__(self) -> None:
+                super().__init__(key_path, "TESTKEY123", "00000000-0000-0000-0000-000000000000")
+                self.store: list[dict[str, Any]] = []
+
+            def request(
+                self,
+                method: str,
+                path: str,
+                params: dict[str, str] | None = None,
+                body: dict[str, Any] | None = None,
+            ) -> dict[str, Any]:
+                if method == "GET" and path == "/v1/devices":
+                    return {"data": list(self.store)}
+                if method == "POST" and path == "/v1/devices":
+                    attr = ((body or {}).get("data") or {}).get("attributes") or {}
+                    rec = {
+                        "id": "dev-1",
+                        "type": "devices",
+                        "attributes": {
+                            "name": attr["name"],
+                            "platform": attr["platform"],
+                            "udid": attr["udid"],
+                            "status": "ENABLED",
+                        },
+                    }
+                    self.store.append(rec)
+                    return {"data": rec}
+                if method == "PATCH" and path.startswith("/v1/devices/"):
+                    attr = ((body or {}).get("data") or {}).get("attributes") or {}
+                    self.store[0]["attributes"].update(attr)
+                    return {"data": self.store[0]}
+                raise AssertionError(f"Unexpected call: {method} {path}")
+
+        fake = FakeAscClient()
+        act1, _ = fake.ensure_device_registered(sample_udid, "My iPhone")
+        assert act1 == "created", f"Expected created, got {act1}"
+        act2, _ = fake.ensure_device_registered(sample_udid, "My iPhone")
+        assert act2 == "already_enabled", f"Expected already_enabled, got {act2}"
+        fake.store[0]["attributes"]["status"] = "DISABLED"
+        act3, _ = fake.ensure_device_registered(sample_udid, "My iPhone")
+        assert act3 == "reenabled" and fake.store[0]["attributes"]["status"] == "ENABLED"
+
+    print("[PASS] asc_release.py ES256 JWT, ExportOptions & device registration self-tests passed!")
     return 0
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="App Store Connect Release Automation CLI")
-    parser.add_argument("--self-test", action="store_true", help="Run offline JWT/DER self-tests")
+    parser = argparse.ArgumentParser(description="App Store Connect & iOS Cloud Signing CLI")
+    parser.add_argument("--self-test", action="store_true", help="Run offline JWT/ExportOptions/device self-tests")
     parser.add_argument("--bundle-id", default=os.environ.get("ASC_BUNDLE_ID", DEFAULT_BUNDLE_ID))
     parser.add_argument("--key-path", default=os.environ.get("ASC_KEY_PATH", ""))
     parser.add_argument("--key-id", default=os.environ.get("ASC_API_KEY_ID", ""))
@@ -558,6 +857,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_phased.add_argument("--version", default="")
     p_phased.add_argument("--dry-run", action="store_true")
 
+    p_devices = sub.add_parser("devices", help="List registered physical devices in Apple Developer Portal")
+    p_devices.add_argument("--platform", choices=["IOS", "MAC_OS", "ALL"], default="IOS")
+
+    p_reg = sub.add_parser("register-device", help="Idempotently register or re-enable a physical device UDID")
+    p_reg.add_argument("--udid", required=True, help="Physical iPhone/iPad/Watch UDID")
+    p_reg.add_argument("--name", default="PocketIon Dev iPhone", help="Human-readable device label")
+    p_reg.add_argument("--platform", choices=["IOS", "MAC_OS"], default="IOS")
+    p_reg.add_argument("--dry-run", action="store_true")
+
+    p_exp = sub.add_parser("export-options", help="Generate ExportOptions.plist offline without API credentials")
+    p_exp.add_argument("--output", required=True, help="Destination ExportOptions.plist path")
+    p_exp.add_argument("--team-id", required=True, help="10-char Apple Developer Team ID")
+    p_exp.add_argument("--channel", choices=list(SUPPORTED_EXPORT_CHANNELS), required=True)
+    p_exp.add_argument("--build-config", choices=list(SUPPORTED_BUILD_CONFIGS), default="Release")
+
     return parser
 
 
@@ -569,6 +883,9 @@ def main() -> int:
     if not args.command:
         parser.print_help()
         return 2
+    if args.command == "export-options":
+        return cmd_export_options(args)
+
     if not args.key_path or not args.key_id or not args.issuer_id:
         print(
             "error: --key-path (ASC_KEY_PATH), --key-id (ASC_API_KEY_ID), and --issuer-id (ASC_API_ISSUER_ID) are required.",
@@ -585,6 +902,10 @@ def main() -> int:
         return cmd_release(client, args)
     if args.command == "phased":
         return cmd_phased(client, args)
+    if args.command == "devices":
+        return cmd_devices(client, args)
+    if args.command == "register-device":
+        return cmd_register_device(client, args)
     return 2
 
 
