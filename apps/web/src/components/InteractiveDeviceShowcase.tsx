@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Check, Pointer, RotateCcw, XCircle } from 'lucide-react';
+import { Check, Eye, Pointer, RotateCcw, XCircle } from 'lucide-react';
 
 import iosHomeImg from '@repo/docs/images/screenshots/ios/ue01-agents-home.png';
 import iosDrawerImg from '@repo/docs/images/screenshots/ios/ue01b-sidebar-drawer.png';
@@ -45,7 +45,6 @@ interface Hotspot {
   height: string;
   target?: string;
   action?: 'approve' | 'deny';
-  /** Subtle backdrop tap areas (e.g. closing sheets) don't need a hover outline */
   subtle?: boolean;
 }
 
@@ -56,21 +55,53 @@ interface ScreenNode {
   hotspots: Hotspot[];
 }
 
+interface QuickPill {
+  key: string;
+  en: string;
+  zh: string;
+}
+
+const IOS_QUICK_PILLS: QuickPill[] = [
+  { key: 'chat', en: 'Chat', zh: '对话审批' },
+  { key: 'home', en: 'Home', zh: '主页' },
+  { key: 'diff', en: 'Diff', zh: 'Diff' },
+  { key: 'plan', en: 'Plan', zh: '计划' },
+  { key: 'drawer', en: 'Drawer', zh: '抽屉' },
+  { key: 'settings', en: 'Settings', zh: '设置' },
+];
+
+const ANDROID_QUICK_PILLS: QuickPill[] = [
+  { key: 'home', en: 'Home', zh: '主页' },
+  { key: 'chat', en: 'Chat', zh: '对话审批' },
+  { key: 'diff', en: 'Diff', zh: 'Diff' },
+  { key: 'plan', en: 'Plan', zh: '计划' },
+  { key: 'drawer', en: 'Drawer', zh: '抽屉' },
+  { key: 'settings', en: 'Settings', zh: '设置' },
+];
+
+const WATCH_QUICK_PILLS: QuickPill[] = [
+  { key: 'approval', en: 'Approval', zh: '审批' },
+  { key: 'sessions', en: 'Sessions', zh: '会话' },
+  { key: 'changes', en: 'Changes', zh: '变更' },
+  { key: 'voice', en: 'Voice', zh: '语音' },
+  { key: 'devices', en: 'Devices', zh: '设备' },
+];
+
 const IOS_SCREENS: Record<string, ScreenNode> = {
   chat: {
     src: iosChatImg,
     labelEn: 'iOS · Cascade Chat & Approval',
     labelZh: 'iOS · 对话流与审批门控',
     hotspots: [
-      { id: 'back', label: 'Back to Home', left: '3%', top: '7.5%', width: '12%', height: '5.5%', target: 'home' },
-      { id: 'diff', label: 'Changed Files (+128 -14)', left: '63%', top: '7.5%', width: '23%', height: '5.5%', target: 'diff' },
-      { id: 'overview', label: 'Conversation Overview', left: '87%', top: '7.5%', width: '10%', height: '5.5%', target: 'overview' },
-      { id: 'plan', label: 'Implementation Plan', left: '4%', top: '24.5%', width: '92%', height: '7%', target: 'plan' },
-      { id: 'deny', label: 'Deny Command', left: '6%', top: '62%', width: '43%', height: '5.5%', action: 'deny' },
-      { id: 'allow', label: 'Allow Command (Face ID)', left: '51%', top: '62%', width: '43%', height: '5.5%', action: 'approve' },
-      { id: 'add-context', label: 'Add Context', left: '6%', top: '89%', width: '10%', height: '5%', target: 'addContext' },
-      { id: 'model', label: 'Model & Thinking Effort', left: '17%', top: '89%', width: '40%', height: '5%', target: 'model' },
-      { id: 'perms', label: 'Permissions Preset', left: '62%', top: '89%', width: '10%', height: '5%', target: 'permissions' },
+      { id: 'back', label: 'Back to Home', left: '2%', top: '6.5%', width: '15%', height: '7%', target: 'home' },
+      { id: 'diff', label: 'Changed Files (+128 -14)', left: '61%', top: '6.5%', width: '25%', height: '7%', target: 'diff' },
+      { id: 'overview', label: 'Conversation Overview', left: '86%', top: '6.5%', width: '12%', height: '7%', target: 'overview' },
+      { id: 'plan', label: 'Implementation Plan', left: '4%', top: '24%', width: '92%', height: '8%', target: 'plan' },
+      { id: 'deny', label: 'Deny Command', left: '5%', top: '61.5%', width: '44%', height: '7%', action: 'deny' },
+      { id: 'allow', label: 'Allow Command (Face ID)', left: '51%', top: '61.5%', width: '44%', height: '7%', action: 'approve' },
+      { id: 'add-context', label: 'Add Context', left: '4%', top: '88%', width: '13%', height: '7%', target: 'addContext' },
+      { id: 'model', label: 'Model & Thinking Effort', left: '17%', top: '88%', width: '42%', height: '7%', target: 'model' },
+      { id: 'perms', label: 'Permissions Preset', left: '60%', top: '88%', width: '14%', height: '7%', target: 'permissions' },
     ],
   },
   home: {
@@ -78,12 +109,12 @@ const IOS_SCREENS: Record<string, ScreenNode> = {
     labelEn: 'iOS · Agents Home',
     labelZh: 'iOS · 主页',
     hotspots: [
-      { id: 'drawer', label: 'Sidebar Drawer', left: '2%', top: '8%', width: '13%', height: '5.5%', target: 'drawer' },
-      { id: 'search', label: 'Global Search', left: '85%', top: '8%', width: '13%', height: '5.5%', target: 'search' },
-      { id: 'approval', label: 'Needs Approval → Chat', left: '4%', top: '64.5%', width: '92%', height: '6%', target: 'chat' },
-      { id: 'add-context', label: 'Add Context', left: '6%', top: '88.5%', width: '11%', height: '5%', target: 'addContext' },
-      { id: 'model', label: 'Model & Thinking Effort', left: '18%', top: '88.5%', width: '38%', height: '5%', target: 'model' },
-      { id: 'perms', label: 'Permissions Preset', left: '62%', top: '88.5%', width: '10%', height: '5%', target: 'permissions' },
+      { id: 'drawer', label: 'Sidebar Drawer', left: '2%', top: '7%', width: '15%', height: '7%', target: 'drawer' },
+      { id: 'search', label: 'Global Search', left: '83%', top: '7%', width: '15%', height: '7%', target: 'search' },
+      { id: 'approval', label: 'Needs Approval → Chat', left: '4%', top: '64%', width: '92%', height: '7%', target: 'chat' },
+      { id: 'add-context', label: 'Add Context', left: '4%', top: '88%', width: '13%', height: '7%', target: 'addContext' },
+      { id: 'model', label: 'Model & Thinking Effort', left: '18%', top: '88%', width: '40%', height: '7%', target: 'model' },
+      { id: 'perms', label: 'Permissions Preset', left: '60%', top: '88%', width: '14%', height: '7%', target: 'permissions' },
     ],
   },
   drawer: {
@@ -91,12 +122,12 @@ const IOS_SCREENS: Record<string, ScreenNode> = {
     labelEn: 'iOS · Sidebar Drawer',
     labelZh: 'iOS · 侧边会话抽屉',
     hotspots: [
-      { id: 'close-icon', label: 'Close Drawer', left: '3%', top: '8%', width: '12%', height: '5%', target: 'home' },
-      { id: 'search', label: 'Global Search', left: '69%', top: '8%', width: '12%', height: '5%', target: 'search' },
-      { id: 'automations', label: 'Automations', left: '3%', top: '20.5%', width: '76%', height: '5%', target: 'automations' },
-      { id: 'plugins', label: 'Plugins & Skills', left: '3%', top: '26.5%', width: '76%', height: '5%', target: 'plugins' },
-      { id: 'session', label: 'Add rate limiter → Chat', left: '3%', top: '55%', width: '76%', height: '5.5%', target: 'chat' },
-      { id: 'settings', label: 'Settings', left: '3%', top: '90%', width: '76%', height: '6%', target: 'settings' },
+      { id: 'close-icon', label: 'Close Drawer', left: '2%', top: '7%', width: '15%', height: '6.5%', target: 'home' },
+      { id: 'search', label: 'Global Search', left: '67%', top: '7%', width: '15%', height: '6.5%', target: 'search' },
+      { id: 'automations', label: 'Automations', left: '3%', top: '20%', width: '76%', height: '6%', target: 'automations' },
+      { id: 'plugins', label: 'Plugins & Skills', left: '3%', top: '26.5%', width: '76%', height: '6%', target: 'plugins' },
+      { id: 'session', label: 'Add rate limiter → Chat', left: '3%', top: '54.5%', width: '76%', height: '6.5%', target: 'chat' },
+      { id: 'settings', label: 'Settings', left: '3%', top: '89%', width: '76%', height: '7%', target: 'settings' },
       { id: 'scrim', label: 'Back to Home', left: '82%', top: '0%', width: '18%', height: '100%', target: 'home', subtle: true },
     ],
   },
@@ -105,9 +136,9 @@ const IOS_SCREENS: Record<string, ScreenNode> = {
     labelEn: 'iOS · Conversation Overview',
     labelZh: 'iOS · 对话概览',
     hotspots: [
-      { id: 'done', label: 'Done', left: '77%', top: '7%', width: '20%', height: '6%', target: 'chat' },
-      { id: 'diff', label: 'View All Changed Files', left: '6%', top: '38%', width: '88%', height: '6.5%', target: 'diff' },
-      { id: 'plan', label: 'Implementation Plan', left: '6%', top: '52%', width: '88%', height: '8%', target: 'plan' },
+      { id: 'done', label: 'Done', left: '74%', top: '6.5%', width: '23%', height: '7%', target: 'chat' },
+      { id: 'diff', label: 'View All Changed Files', left: '6%', top: '37.5%', width: '88%', height: '7.5%', target: 'diff' },
+      { id: 'plan', label: 'Implementation Plan', left: '6%', top: '52%', width: '88%', height: '8.5%', target: 'plan' },
     ],
   },
   diff: {
@@ -115,7 +146,7 @@ const IOS_SCREENS: Record<string, ScreenNode> = {
     labelEn: 'iOS · Changed Files & Diff',
     labelZh: 'iOS · 变更文件与 Diff',
     hotspots: [
-      { id: 'back', label: 'Back to Chat', left: '3%', top: '7.5%', width: '14%', height: '5.5%', target: 'chat' },
+      { id: 'back', label: 'Back to Chat', left: '2%', top: '6.5%', width: '18%', height: '7%', target: 'chat' },
     ],
   },
   plan: {
@@ -123,8 +154,8 @@ const IOS_SCREENS: Record<string, ScreenNode> = {
     labelEn: 'iOS · Implementation Plan',
     labelZh: 'iOS · 实施计划评审',
     hotspots: [
-      { id: 'back', label: 'Back to Chat', left: '3%', top: '7.5%', width: '14%', height: '5.5%', target: 'chat' },
-      { id: 'proceed', label: 'Proceed', left: '4%', top: '89%', width: '92%', height: '6.5%', target: 'chat' },
+      { id: 'back', label: 'Back to Chat', left: '2%', top: '6.5%', width: '18%', height: '7%', target: 'chat' },
+      { id: 'proceed', label: 'Proceed', left: '4%', top: '88%', width: '92%', height: '8%', target: 'chat' },
     ],
   },
   automations: {
@@ -132,7 +163,7 @@ const IOS_SCREENS: Record<string, ScreenNode> = {
     labelEn: 'iOS · Automations Hub',
     labelZh: 'iOS · 自动化任务',
     hotspots: [
-      { id: 'back', label: 'Back to Home', left: '3%', top: '7.5%', width: '15%', height: '5.5%', target: 'home' },
+      { id: 'back', label: 'Back to Home', left: '2%', top: '6.5%', width: '18%', height: '7%', target: 'home' },
     ],
   },
   plugins: {
@@ -140,7 +171,7 @@ const IOS_SCREENS: Record<string, ScreenNode> = {
     labelEn: 'iOS · Rules, Skills & Plugins',
     labelZh: 'iOS · 规则与插件',
     hotspots: [
-      { id: 'back', label: 'Back to Home', left: '3%', top: '7.5%', width: '15%', height: '5.5%', target: 'home' },
+      { id: 'back', label: 'Back to Home', left: '2%', top: '6.5%', width: '18%', height: '7%', target: 'home' },
     ],
   },
   settings: {
@@ -148,7 +179,7 @@ const IOS_SCREENS: Record<string, ScreenNode> = {
     labelEn: 'iOS · Settings',
     labelZh: 'iOS · 设置',
     hotspots: [
-      { id: 'back', label: 'Back to Home', left: '3%', top: '7.5%', width: '15%', height: '5.5%', target: 'home' },
+      { id: 'back', label: 'Back to Home', left: '2%', top: '6.5%', width: '18%', height: '7%', target: 'home' },
     ],
   },
   search: {
@@ -195,12 +226,12 @@ const ANDROID_SCREENS: Record<string, ScreenNode> = {
     labelEn: 'Android · Material 3 Home',
     labelZh: 'Android · Material 3 主页',
     hotspots: [
-      { id: 'drawer', label: 'Sidebar Drawer', left: '4%', top: '6.5%', width: '12%', height: '5.5%', target: 'drawer' },
-      { id: 'search', label: 'Global Search', left: '84%', top: '6.5%', width: '12%', height: '5.5%', target: 'search' },
-      { id: 'approval', label: 'Needs Approval → Chat', left: '4%', top: '71.5%', width: '92%', height: '6%', target: 'chat' },
-      { id: 'add-context', label: 'Add Context', left: '6%', top: '89%', width: '11%', height: '5.5%', target: 'addContext' },
-      { id: 'model', label: 'Model & Effort', left: '18%', top: '89%', width: '42%', height: '5.5%', target: 'model' },
-      { id: 'perms', label: 'Permissions Preset', left: '62%', top: '89%', width: '10%', height: '5.5%', target: 'permissions' },
+      { id: 'drawer', label: 'Sidebar Drawer', left: '2%', top: '5.5%', width: '16%', height: '7%', target: 'drawer' },
+      { id: 'search', label: 'Global Search', left: '82%', top: '5.5%', width: '16%', height: '7%', target: 'search' },
+      { id: 'approval', label: 'Needs Approval → Chat', left: '4%', top: '71%', width: '92%', height: '7%', target: 'chat' },
+      { id: 'add-context', label: 'Add Context', left: '4%', top: '88%', width: '14%', height: '7%', target: 'addContext' },
+      { id: 'model', label: 'Model & Effort', left: '18%', top: '88%', width: '42%', height: '7%', target: 'model' },
+      { id: 'perms', label: 'Permissions Preset', left: '61%', top: '88%', width: '13%', height: '7%', target: 'permissions' },
     ],
   },
   chat: {
@@ -208,13 +239,13 @@ const ANDROID_SCREENS: Record<string, ScreenNode> = {
     labelEn: 'Android · Cascade Chat & Approval',
     labelZh: 'Android · 对话流与审批',
     hotspots: [
-      { id: 'back', label: 'Back to Home', left: '3%', top: '6.5%', width: '13%', height: '5.5%', target: 'home' },
-      { id: 'diff', label: 'Changed Files', left: '62%', top: '6.5%', width: '24%', height: '5.5%', target: 'diff' },
-      { id: 'plan', label: 'Implementation Plan', left: '4%', top: '24%', width: '92%', height: '7%', target: 'plan' },
-      { id: 'deny', label: 'Deny Command', left: '6%', top: '60%', width: '43%', height: '6%', action: 'deny' },
-      { id: 'allow', label: 'Allow Command', left: '51%', top: '60%', width: '43%', height: '6%', action: 'approve' },
-      { id: 'model', label: 'Model & Effort', left: '16%', top: '89%', width: '42%', height: '5.5%', target: 'model' },
-      { id: 'perms', label: 'Permissions Preset', left: '62%', top: '89%', width: '10%', height: '5.5%', target: 'permissions' },
+      { id: 'back', label: 'Back to Home', left: '2%', top: '5.5%', width: '16%', height: '7%', target: 'home' },
+      { id: 'diff', label: 'Changed Files', left: '60%', top: '5.5%', width: '26%', height: '7%', target: 'diff' },
+      { id: 'plan', label: 'Implementation Plan', left: '4%', top: '24%', width: '92%', height: '7.5%', target: 'plan' },
+      { id: 'deny', label: 'Deny Command', left: '5%', top: '59.5%', width: '44%', height: '7%', action: 'deny' },
+      { id: 'allow', label: 'Allow Command', left: '51%', top: '59.5%', width: '44%', height: '7%', action: 'approve' },
+      { id: 'model', label: 'Model & Effort', left: '16%', top: '88%', width: '43%', height: '7%', target: 'model' },
+      { id: 'perms', label: 'Permissions Preset', left: '60%', top: '88%', width: '14%', height: '7%', target: 'permissions' },
     ],
   },
   drawer: {
@@ -222,10 +253,10 @@ const ANDROID_SCREENS: Record<string, ScreenNode> = {
     labelEn: 'Android · Sidebar Drawer',
     labelZh: 'Android · 侧边会话抽屉',
     hotspots: [
-      { id: 'automations', label: 'Automations', left: '3%', top: '20%', width: '76%', height: '5.5%', target: 'automations' },
-      { id: 'plugins', label: 'Plugins & Skills', left: '3%', top: '26%', width: '76%', height: '5.5%', target: 'plugins' },
-      { id: 'session', label: 'Add rate limiter → Chat', left: '3%', top: '53%', width: '76%', height: '6%', target: 'chat' },
-      { id: 'settings', label: 'Settings', left: '3%', top: '88%', width: '76%', height: '7%', target: 'settings' },
+      { id: 'automations', label: 'Automations', left: '3%', top: '19.5%', width: '76%', height: '6%', target: 'automations' },
+      { id: 'plugins', label: 'Plugins & Skills', left: '3%', top: '26%', width: '76%', height: '6%', target: 'plugins' },
+      { id: 'session', label: 'Add rate limiter → Chat', left: '3%', top: '52.5%', width: '76%', height: '6.5%', target: 'chat' },
+      { id: 'settings', label: 'Settings', left: '3%', top: '88%', width: '76%', height: '7.5%', target: 'settings' },
       { id: 'scrim', label: 'Back to Home', left: '82%', top: '0%', width: '18%', height: '100%', target: 'home', subtle: true },
     ],
   },
@@ -234,7 +265,7 @@ const ANDROID_SCREENS: Record<string, ScreenNode> = {
     labelEn: 'Android · Changed Files & Diff',
     labelZh: 'Android · 变更文件与 Diff',
     hotspots: [
-      { id: 'back', label: 'Back to Chat', left: '3%', top: '6.5%', width: '14%', height: '5.5%', target: 'chat' },
+      { id: 'back', label: 'Back to Chat', left: '2%', top: '5.5%', width: '18%', height: '7%', target: 'chat' },
     ],
   },
   plan: {
@@ -242,8 +273,8 @@ const ANDROID_SCREENS: Record<string, ScreenNode> = {
     labelEn: 'Android · Implementation Plan',
     labelZh: 'Android · 实施计划评审',
     hotspots: [
-      { id: 'back', label: 'Back to Chat', left: '3%', top: '6.5%', width: '14%', height: '5.5%', target: 'chat' },
-      { id: 'proceed', label: 'Proceed', left: '4%', top: '89%', width: '92%', height: '6.5%', target: 'chat' },
+      { id: 'back', label: 'Back to Chat', left: '2%', top: '5.5%', width: '18%', height: '7%', target: 'chat' },
+      { id: 'proceed', label: 'Proceed', left: '4%', top: '88%', width: '92%', height: '8%', target: 'chat' },
     ],
   },
   automations: {
@@ -251,7 +282,7 @@ const ANDROID_SCREENS: Record<string, ScreenNode> = {
     labelEn: 'Android · Automations Hub',
     labelZh: 'Android · 自动化任务',
     hotspots: [
-      { id: 'back', label: 'Back to Home', left: '3%', top: '6.5%', width: '15%', height: '5.5%', target: 'home' },
+      { id: 'back', label: 'Back to Home', left: '2%', top: '5.5%', width: '18%', height: '7%', target: 'home' },
     ],
   },
   plugins: {
@@ -259,7 +290,7 @@ const ANDROID_SCREENS: Record<string, ScreenNode> = {
     labelEn: 'Android · Rules, Skills & Plugins',
     labelZh: 'Android · 规则与插件',
     hotspots: [
-      { id: 'back', label: 'Back to Home', left: '3%', top: '6.5%', width: '15%', height: '5.5%', target: 'home' },
+      { id: 'back', label: 'Back to Home', left: '2%', top: '5.5%', width: '18%', height: '7%', target: 'home' },
     ],
   },
   settings: {
@@ -267,7 +298,7 @@ const ANDROID_SCREENS: Record<string, ScreenNode> = {
     labelEn: 'Android · Settings',
     labelZh: 'Android · 设置',
     hotspots: [
-      { id: 'back', label: 'Back to Home', left: '3%', top: '6.5%', width: '15%', height: '5.5%', target: 'home' },
+      { id: 'back', label: 'Back to Home', left: '2%', top: '5.5%', width: '18%', height: '7%', target: 'home' },
     ],
   },
   search: {
@@ -314,9 +345,9 @@ const WATCH_SCREENS: Record<string, ScreenNode> = {
     labelEn: 'Apple Watch · Wrist Approval',
     labelZh: 'Apple Watch · 抬手审批',
     hotspots: [
-      { id: 'details', label: 'Show Details → Changed Files', left: '8%', top: '55%', width: '58%', height: '12%', target: 'changes' },
-      { id: 'allow', label: 'Allow → Sessions', left: '6%', top: '71%', width: '88%', height: '14%', target: 'sessions' },
-      { id: 'deny', label: 'Deny → Sessions', left: '6%', top: '86%', width: '88%', height: '13%', target: 'sessions' },
+      { id: 'details', label: 'Show Details → Changed Files', left: '6%', top: '54%', width: '62%', height: '14%', target: 'changes' },
+      { id: 'allow', label: 'Allow → Sessions', left: '5%', top: '70%', width: '90%', height: '15%', target: 'sessions' },
+      { id: 'deny', label: 'Deny → Sessions', left: '5%', top: '86%', width: '90%', height: '13%', target: 'sessions' },
     ],
   },
   sessions: {
@@ -324,8 +355,8 @@ const WATCH_SCREENS: Record<string, ScreenNode> = {
     labelEn: 'Apple Watch · Active Sessions',
     labelZh: 'Apple Watch · 活跃会话',
     hotspots: [
-      { id: 'devices', label: 'Online Devices', left: '4%', top: '14%', width: '22%', height: '16%', target: 'devices' },
-      { id: 'voice', label: 'Voice Task', left: '76%', top: '14%', width: '20%', height: '16%', target: 'voice' },
+      { id: 'devices', label: 'Online Devices', left: '3%', top: '13%', width: '25%', height: '18%', target: 'devices' },
+      { id: 'voice', label: 'Voice Task', left: '74%', top: '13%', width: '24%', height: '18%', target: 'voice' },
       { id: 'approval', label: 'Rate Limiter → Approve', left: '4%', top: '39%', width: '92%', height: '20%', target: 'approval' },
       { id: 'chat', label: 'Chat Stream', left: '4%', top: '60%', width: '92%', height: '19%', target: 'chat' },
     ],
@@ -370,6 +401,7 @@ function InteractiveScreen({
   onDecision,
   decision,
   onClearDecision,
+  showHotspots,
   isZh,
   frameClass,
   imgClass,
@@ -379,6 +411,7 @@ function InteractiveScreen({
   onDecision?: (decision: 'approve' | 'deny') => void;
   decision?: 'approve' | 'deny' | null;
   onClearDecision?: () => void;
+  showHotspots: boolean;
   isZh: boolean;
   frameClass: string;
   imgClass: string;
@@ -411,11 +444,14 @@ function InteractiveScreen({
               top: spot.top,
               width: spot.width,
               height: spot.height,
+              WebkitTapHighlightColor: 'transparent',
             }}
-            className={`absolute cursor-pointer rounded-lg transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 ${
+            className={`absolute cursor-pointer touch-manipulation rounded-lg transition-all active:bg-blue-400/30 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 ${
               spot.subtle
                 ? 'hover:bg-white/5'
-                : 'group-hover/device:ring-1 group-hover/device:ring-blue-400/30 hover:bg-blue-400/15 hover:!ring-blue-400/80'
+                : showHotspots
+                  ? 'bg-blue-400/10 ring-1 ring-blue-400/60 hover:bg-blue-400/20'
+                  : 'group-hover/device:ring-1 group-hover/device:ring-blue-400/30 hover:bg-blue-400/15 hover:!ring-blue-400/80'
             }`}
           />
         ))}
@@ -426,7 +462,7 @@ function InteractiveScreen({
             type="button"
             onClick={onClearDecision}
             style={{ left: '5%', top: '61%', width: '90%' }}
-            className={`absolute flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-[11px] font-semibold shadow-lg backdrop-blur-md transition-opacity hover:opacity-90 ${
+            className={`absolute flex touch-manipulation items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-[11px] font-semibold shadow-lg backdrop-blur-md transition-opacity hover:opacity-90 ${
               decision === 'approve'
                 ? 'border-emerald-400/40 bg-emerald-950/95 text-emerald-200'
                 : 'border-amber-400/40 bg-amber-950/95 text-amber-200'
@@ -450,9 +486,43 @@ function InteractiveScreen({
   );
 }
 
+function QuickPillBar({
+  pills,
+  activeKey,
+  onSelect,
+  isZh,
+}: {
+  pills: QuickPill[];
+  activeKey: string;
+  onSelect: (key: string) => void;
+  isZh: boolean;
+}) {
+  return (
+    <div className="mt-3 flex flex-wrap items-center justify-center gap-1.5 md:hidden">
+      {pills.map((pill) => (
+        <button
+          key={pill.key}
+          type="button"
+          onClick={() => onSelect(pill.key)}
+          className={`touch-manipulation rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
+            activeKey === pill.key
+              ? 'border-blue-500/60 bg-blue-500/15 text-blue-300'
+              : 'border-obsidian-700 bg-obsidian-850 text-slate-400 active:bg-obsidian-800'
+          }`}
+        >
+          {isZh ? pill.zh : pill.en}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 export function InteractiveDeviceShowcase() {
   const { locale } = useI18n();
   const isZh = locale === 'zh-CN';
+
+  const [mobileDevice, setMobileDevice] = useState<'ios' | 'android' | 'watch'>('ios');
+  const [showHotspots, setShowHotspots] = useState(false);
 
   const [iosKey, setIosKey] = useState('chat');
   const [androidKey, setAndroidKey] = useState('home');
@@ -481,32 +551,75 @@ export function InteractiveDeviceShowcase() {
 
   return (
     <section className="mx-auto max-w-5xl px-4 pb-16 sm:px-6">
-      {/* Interactive Hint Bar */}
-      <div className="mb-6 flex flex-wrap items-center justify-center gap-3">
+      {/* Mobile-Only Device Switcher (prevents endless vertical scrolling on phones) */}
+      <div className="mb-4 flex justify-center md:hidden">
+        <div className="inline-flex rounded-xl border border-obsidian-700 bg-obsidian-850 p-1">
+          {(
+            [
+              { id: 'ios', label: 'iOS' },
+              { id: 'android', label: 'Android' },
+              { id: 'watch', label: 'Apple Watch' },
+            ] as const
+          ).map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setMobileDevice(tab.id)}
+              className={`touch-manipulation rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors ${
+                mobileDevice === tab.id
+                  ? 'bg-obsidian-800 text-white shadow-sm'
+                  : 'text-slate-400'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Interactive Hint & Controls */}
+      <div className="mb-6 flex flex-wrap items-center justify-center gap-2">
         <span className="inline-flex items-center gap-2 rounded-full border border-obsidian-700 bg-obsidian-850 px-3.5 py-1.5 text-xs text-slate-300">
           <Pointer className="h-3.5 w-3.5 text-blue-400" />
-          <span>
+          <span className="hidden md:inline">
             {isZh
               ? '移入设备查看可点区域，体验真实 App 交互'
               : 'Hover a device to reveal interactive areas and try real app flows'}
           </span>
+          <span className="md:hidden">
+            {isZh ? '点击屏幕按钮或下方标签体验真实交互' : 'Tap buttons inside the screen or pills below'}
+          </span>
         </span>
+
+        <button
+          type="button"
+          onClick={() => setShowHotspots((v) => !v)}
+          className={`inline-flex touch-manipulation items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors ${
+            showHotspots
+              ? 'border-blue-500/60 bg-blue-500/15 text-blue-300'
+              : 'border-obsidian-700 bg-obsidian-850 text-slate-300 hover:border-slate-500 hover:text-white'
+          }`}
+        >
+          <Eye className="h-3 w-3" />
+          <span>{isZh ? (showHotspots ? '隐藏热区' : '显示可点区') : showHotspots ? 'Hide hints' : 'Show tap areas'}</span>
+        </button>
+
         {isModified && (
           <button
             type="button"
             onClick={resetAll}
-            className="inline-flex items-center gap-1.5 rounded-full border border-obsidian-700 bg-obsidian-850 px-3 py-1.5 text-xs font-medium text-slate-300 transition-colors hover:border-slate-500 hover:text-white"
+            className="inline-flex touch-manipulation items-center gap-1.5 rounded-full border border-obsidian-700 bg-obsidian-850 px-3 py-1.5 text-xs font-medium text-slate-300 transition-colors hover:border-slate-500 hover:text-white"
           >
             <RotateCcw className="h-3 w-3" />
-            <span>{isZh ? '重置视图' : 'Reset'}</span>
+            <span>{isZh ? '重置' : 'Reset'}</span>
           </button>
         )}
       </div>
 
-      {/* Tightly Spaced 3-Device Trio */}
-      <div className="flex flex-wrap items-end justify-center gap-5 md:flex-nowrap lg:gap-7">
+      {/* Responsive Showcase: 1 large active device on mobile, 3 tight devices side-by-side on desktop */}
+      <div className="flex flex-col items-center justify-center gap-5 md:flex-row md:items-end lg:gap-7">
         {/* iOS */}
-        <figure className="flex flex-col items-center">
+        <figure className={`flex-col items-center ${mobileDevice === 'ios' ? 'flex' : 'hidden md:flex'}`}>
           <InteractiveScreen
             screen={iosScreen}
             onNavigate={(target) => {
@@ -516,17 +629,27 @@ export function InteractiveDeviceShowcase() {
             onDecision={setIosDecision}
             decision={iosKey === 'chat' ? iosDecision : null}
             onClearDecision={() => setIosDecision(null)}
+            showHotspots={showHotspots}
             isZh={isZh}
-            frameClass="overflow-hidden rounded-[2rem] border-2 border-obsidian-700 bg-black p-1.5 shadow-2xl shadow-black/60"
-            imgClass="w-[230px] rounded-[1.6rem] sm:w-[242px]"
+            frameClass="overflow-hidden rounded-[2.1rem] border-2 border-obsidian-700 bg-black p-1.5 shadow-2xl shadow-black/60"
+            imgClass="w-[280px] rounded-[1.7rem] md:w-[238px] md:rounded-[1.6rem]"
           />
           <figcaption className="mt-3 text-xs font-medium text-slate-400">
             {isZh ? iosScreen.labelZh : iosScreen.labelEn}
           </figcaption>
+          <QuickPillBar
+            pills={IOS_QUICK_PILLS}
+            activeKey={iosKey}
+            onSelect={(k) => {
+              setIosDecision(null);
+              setIosKey(k);
+            }}
+            isZh={isZh}
+          />
         </figure>
 
         {/* Android */}
-        <figure className="flex flex-col items-center">
+        <figure className={`flex-col items-center ${mobileDevice === 'android' ? 'flex' : 'hidden md:flex'}`}>
           <InteractiveScreen
             screen={androidScreen}
             onNavigate={(target) => {
@@ -536,27 +659,44 @@ export function InteractiveDeviceShowcase() {
             onDecision={setAndroidDecision}
             decision={androidKey === 'chat' ? androidDecision : null}
             onClearDecision={() => setAndroidDecision(null)}
+            showHotspots={showHotspots}
             isZh={isZh}
-            frameClass="overflow-hidden rounded-[2rem] border-2 border-blue-500/30 bg-black p-1.5 shadow-2xl shadow-blue-950/30"
-            imgClass="w-[230px] rounded-[1.6rem] sm:w-[242px]"
+            frameClass="overflow-hidden rounded-[2.1rem] border-2 border-blue-500/30 bg-black p-1.5 shadow-2xl shadow-blue-950/30"
+            imgClass="w-[280px] rounded-[1.7rem] md:w-[238px] md:rounded-[1.6rem]"
           />
           <figcaption className="mt-3 text-xs font-medium text-slate-400">
             {isZh ? androidScreen.labelZh : androidScreen.labelEn}
           </figcaption>
+          <QuickPillBar
+            pills={ANDROID_QUICK_PILLS}
+            activeKey={androidKey}
+            onSelect={(k) => {
+              setAndroidDecision(null);
+              setAndroidKey(k);
+            }}
+            isZh={isZh}
+          />
         </figure>
 
         {/* Apple Watch */}
-        <figure className="flex flex-col items-center">
+        <figure className={`flex-col items-center ${mobileDevice === 'watch' ? 'flex' : 'hidden md:flex'}`}>
           <InteractiveScreen
             screen={watchScreen}
             onNavigate={setWatchKey}
+            showHotspots={showHotspots}
             isZh={isZh}
-            frameClass="overflow-hidden rounded-[2.25rem] border-2 border-obsidian-700 bg-black p-2 shadow-2xl shadow-black/60"
-            imgClass="w-[180px] rounded-[1.75rem] sm:w-[192px]"
+            frameClass="overflow-hidden rounded-[2.35rem] border-2 border-obsidian-700 bg-black p-2 shadow-2xl shadow-black/60"
+            imgClass="w-[220px] rounded-[1.85rem] md:w-[190px] md:rounded-[1.75rem]"
           />
           <figcaption className="mt-3 text-xs font-medium text-slate-400">
             {isZh ? watchScreen.labelZh : watchScreen.labelEn}
           </figcaption>
+          <QuickPillBar
+            pills={WATCH_QUICK_PILLS}
+            activeKey={watchKey}
+            onSelect={setWatchKey}
+            isZh={isZh}
+          />
         </figure>
       </div>
     </section>
