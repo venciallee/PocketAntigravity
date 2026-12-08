@@ -111,6 +111,127 @@ public enum MarkdownEmbedKind: String, Sendable, Equatable {
     }
 }
 
+/// Classifies markdown link destinations that target Antigravity Desktop-only UI panels
+/// (such as the Swarm UI sidecar or auxiliary plugin panes) so mobile clients can prompt
+/// the user to open the conversation on Desktop instead of silently failing or copying
+/// opaque query fragments like `?auto_open=false`.
+public enum MarkdownDesktopOnlyLinkKind: String, Sendable, Equatable, Hashable {
+    case swarmUI = "swarm_ui"
+    case desktopPanel = "desktop_panel"
+
+    public func alertTitle(language: AppLanguage) -> String {
+        switch self {
+        case .swarmUI:
+            return language.t(
+                "View Swarm UI on Desktop",
+                "请在电脑端查看 Swarm UI"
+            )
+        case .desktopPanel:
+            return language.t(
+                "View on Desktop",
+                "请在电脑端查看"
+            )
+        }
+    }
+
+    public func alertMessage(language: AppLanguage) -> String {
+        switch self {
+        case .swarmUI:
+            return language.t(
+                "Swarm UI is only available in Antigravity on your computer. Open this conversation on Desktop to view it.",
+                "Swarm UI 仅支持在电脑端打开，请前往电脑端 Antigravity 查看此对话。"
+            )
+        case .desktopPanel:
+            return language.t(
+                "This UI panel is only available in Antigravity on your computer. Open this conversation on Desktop to view it.",
+                "此界面面板仅支持在电脑端打开，请前往电脑端 Antigravity 查看此对话。"
+            )
+        }
+    }
+
+    public static func fromQueryToken(_ token: String?) -> MarkdownDesktopOnlyLinkKind {
+        let clean = token?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if clean == Self.swarmUI.rawValue {
+            return .swarmUI
+        }
+        return .desktopPanel
+    }
+
+    public static func detect(destination: String, label: String? = nil) -> MarkdownDesktopOnlyLinkKind? {
+        let trimmed = destination.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let lowerDest = trimmed.lowercased()
+        let lowerLabel = label?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+
+        // Never hijack regular web, mail, phone, mobile-app, file, or data links.
+        if lowerDest.hasPrefix("https://")
+            || lowerDest.hasPrefix("http://")
+            || lowerDest.hasPrefix("mailto:")
+            || lowerDest.hasPrefix("tel:")
+            || lowerDest.hasPrefix("sms:")
+            || lowerDest.hasPrefix("pocketagy://")
+            || lowerDest.hasPrefix("file://")
+            || lowerDest.hasPrefix("data:") {
+            return nil
+        }
+
+        let isSwarmHint = lowerDest.contains("swarm") || lowerLabel.contains("swarm")
+
+        let swarmSchemes = ["swarm://", "swarm-ui://"]
+        if swarmSchemes.contains(where: { lowerDest.hasPrefix($0) }) {
+            return .swarmUI
+        }
+
+        let desktopPanelSchemes = [
+            "sidecar://",
+            "plugin://",
+            "ui-plugin://",
+            "mcp-app://",
+            "panel://",
+            "auxpane://",
+            "vscode://",
+            "vscode-insiders://",
+            "cursor://"
+        ]
+        let antigravityDesktopPrefixes = [
+            "antigravity://swarm",
+            "antigravity://sidecar",
+            "antigravity://panel",
+            "antigravity://plugin",
+            "antigravity://ui-plugin",
+            "antigravity://mcp-app",
+            "antigravity://auxpane"
+        ]
+        if desktopPanelSchemes.contains(where: { lowerDest.hasPrefix($0) })
+            || antigravityDesktopPrefixes.contains(where: { lowerDest.hasPrefix($0) }) {
+            return isSwarmHint ? .swarmUI : .desktopPanel
+        }
+
+        // Desktop auxiliary-pane query triggers (e.g. `?auto_open=false`, `/?auto_open=false`,
+        // or any non-web custom URI carrying `auto_open=`).
+        if lowerDest.hasPrefix("?auto_open=")
+            || lowerDest.hasPrefix("/?auto_open=")
+            || lowerDest.contains("?auto_open=")
+            || lowerDest.contains("&auto_open=") {
+            return isSwarmHint ? .swarmUI : .desktopPanel
+        }
+
+        // Catch any future custom desktop swarm scheme (`<scheme>://...`) outside standard schemes.
+        if let range = lowerDest.range(of: "://") {
+            let scheme = String(lowerDest[..<range.lowerBound])
+            let nonDesktopSchemes: Set<String> = [
+                "http", "https", "mailto", "tel", "sms", "file",
+                "pocketagy", "antigravity", "data", "cloud", "conversation"
+            ]
+            if !scheme.isEmpty && !nonDesktopSchemes.contains(scheme) && isSwarmHint {
+                return .swarmUI
+            }
+        }
+
+        return nil
+    }
+}
+
 public struct MarkdownFootnoteItem: Sendable, Equatable, Identifiable {
     public let id: String
     public let label: String
