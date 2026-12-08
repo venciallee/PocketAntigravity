@@ -10,6 +10,8 @@ export interface TranslationSchema {
   meta: {
     siteTitle: string;
     siteDescription: string;
+    blogTitle: string;
+    blogDescription: string;
     changelogTitle: string;
     changelogDescription: string;
     privacyTitle: string;
@@ -19,6 +21,7 @@ export interface TranslationSchema {
   };
   nav: {
     home: string;
+    blog: string;
     changelog: string;
     privacy: string;
     support: string;
@@ -66,6 +69,21 @@ export interface TranslationSchema {
       close: string;
     };
   };
+  blog: {
+    pill: string;
+    title: string;
+    subtitle: string;
+    readTime: string;
+    readArticle: string;
+    backToBlog: string;
+    moreComingDesc: string;
+    moreComingTag: string;
+    notFoundTitle: string;
+    notFoundDesc: string;
+    closingTitle: string;
+    closingDesc: string;
+    viewOnGithub: string;
+  };
   changelog: {
     pill: string;
     title: string;
@@ -109,6 +127,7 @@ export interface TranslationSchema {
   footer: {
     tagline: string;
     disclaimer: string;
+    blog: string;
     changelog: string;
     privacy: string;
     support: string;

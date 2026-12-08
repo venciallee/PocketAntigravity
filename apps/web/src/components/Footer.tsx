@@ -24,6 +24,13 @@ export function Footer({ onNavigate }: FooterProps) {
           <div className="flex flex-wrap items-center gap-5 text-xs text-brand-inkSec">
             <button
               type="button"
+              onClick={() => onNavigate('/blog')}
+              className="transition-colors hover:text-brand-ink"
+            >
+              {t.footer.blog}
+            </button>
+            <button
+              type="button"
               onClick={() => onNavigate('/changelog')}
               className="transition-colors hover:text-brand-ink"
             >

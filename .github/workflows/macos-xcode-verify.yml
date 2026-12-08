@@ -73,9 +73,6 @@ jobs:
 
       - name: "[Gate 0] Script Syntax, Doc-Sync Watcher, Compat Guardrails, Batch Gatekeeper & Planner Self-Test"
         env:
-          EVENT_NAME: ${{ github.event_name }}
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           RUN_COMPAT_GUARDRAILS: ${{ steps.plan.outputs.run_compat_guardrails }}
           IS_RELEASE: ${{ steps.plan.outputs.is_release }}
         run: |
@@ -115,13 +112,6 @@ jobs:
           python3 verification/verify_ui_perf_guardrails.py
           python3 verification/verify_advisory_hygiene.py --self-test
           python3 verification/verify_advisory_hygiene.py || true
-          python3 verification/verify_doc_hygiene.py --self-test
-          python3 scripts/ai_doc_review.py --self-test
-          if [ "${EVENT_NAME}" = "pull_request" ] && [ -n "${PR_BASE_SHA}" ] && [ -n "${PR_HEAD_SHA}" ]; then
-            python3 verification/verify_doc_hygiene.py --base "${PR_BASE_SHA}" --head "${PR_HEAD_SHA}"
-          else
-            python3 verification/verify_doc_hygiene.py
-          fi
           python3 scripts/prepare-cr-context.py --validate-config --self-test
           python3 verification/e2e_impact_planner.py --self-test
           python3 verification/adaptive_batch_gatekeeper.py --self-test

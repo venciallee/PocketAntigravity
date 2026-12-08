@@ -97,6 +97,7 @@ Agents can read source code, Gradle/Xcode files, and directory listings directly
 - Concise, human-readable setup, showcase, build, and verification instructions in root `README.md`.
 - Non-obvious cross-cutting engineering invariants and safety rules in `AGENTS.md`, `.agents/skills/*/SKILL.md`, and `.github/cr-rules/*.md`.
 - Legal/store policies (`PRIVACY.md`, `LICENSE`, `NOTICE`) or external operational runbooks (signing keys, Play Store/App Store console setup) whose steps cannot be inferred from source code.
+- Public website blog posts under `docs/blog/**` (user-facing editorial content rendered by `apps/web`, not internal engineering plans/specs).
 - Pure wording, grammar, formatting, or stylistic nitpicks.
 
 ## Severity Calibration
