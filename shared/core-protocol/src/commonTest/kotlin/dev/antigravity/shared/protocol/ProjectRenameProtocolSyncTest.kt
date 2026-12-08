@@ -21,9 +21,9 @@ import kotlin.test.assertTrue
 
 class ProjectRenameProtocolSyncTest {
 
-    private fun encodeJspbProxyResponse(innerJson: String, statusCode: Int = 200): String {
-        val b64 = innerJson.encodeToByteArray().toByteString().base64()
-        return """[[$statusCode,[["content-type","application/json"]],"$b64"]]"""
+    private fun encodeJspbProxyResponse(jsonPayload: String): String {
+        val b64 = jsonPayload.encodeToByteArray().toByteString().base64()
+        return """["$b64",[["content-type","application/json"]]]"""
     }
 
     @Test

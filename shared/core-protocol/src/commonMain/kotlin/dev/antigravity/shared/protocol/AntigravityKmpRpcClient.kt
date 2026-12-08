@@ -13794,6 +13794,14 @@ public class AntigravityKmpRpcClient(
                 val normUri = normalizeLocalWorkspaceUriKey(s.workspaceUri)
                 if (normUri.isEmpty()) continue
                 val hostKey = hostCapabilityKey(s.originInstanceUuid ?: defaultInstanceUuid)
+                val hostPrefix = "$hostKey|"
+                val authoritativeIdsForUri = cachedLocalProjectsByHostAndId.entries
+                    .filter { (k, v) -> k.startsWith(hostPrefix) && v.normalizedUriKey == normUri }
+                    .map { it.value.id }
+                    .toSet()
+                if (authoritativeIdsForUri.isNotEmpty() && pid !in authoritativeIdsForUri) {
+                    continue
+                }
                 val uriKey = "$hostKey|$normUri"
                 val prevUpdated = observedLocalProjectUpdatedMsByHostAndUri[uriKey] ?: Long.MIN_VALUE
                 if (s.updatedAtEpochMs >= prevUpdated) {
