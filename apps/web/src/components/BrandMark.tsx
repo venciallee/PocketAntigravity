@@ -1,8 +1,8 @@
 import appIconUrl from '@repo/assets/brand/app-icon.svg';
 
 /**
- * Canonical PocketIon Obsidian-Sapphire squircle badge matching `assets/brand/icon-spec.json`.
- * Preserves deep obsidian contrast in both Obsidian Dark and Ion Porcelain Light modes.
+ * Canonical PocketIon Obsidian micro-gradient squircle badge matching `assets/brand/icon-spec.json`.
+ * Preserves deep obsidian contrast with a focused Ion Blue orbital glow in both Dark and Light modes.
  */
 export function PocketIonBrandBadge({ className = 'h-7 w-7' }: { className?: string }) {
   return (
@@ -10,8 +10,8 @@ export function PocketIonBrandBadge({ className = 'h-7 w-7' }: { className?: str
       className={`relative inline-flex shrink-0 items-center justify-center overflow-hidden rounded-[22.4%] shadow-sm ${className}`}
       style={{
         background:
-          'radial-gradient(circle at 50% 47.6%, rgba(91,146,255,0.28) 0%, rgba(47,91,224,0.12) 48%, transparent 72%), linear-gradient(180deg, #182542 0%, #0F172D 52%, #090D18 100%)',
-        boxShadow: 'inset 0 0 0 1px rgba(198, 220, 255, 0.26)',
+          'radial-gradient(circle at 50% 47.6%, rgba(91,146,255,0.22) 0%, rgba(49,91,224,0.09) 48%, transparent 72%), linear-gradient(180deg, #151820 0%, #0D0F15 52%, #07080C 100%)',
+        boxShadow: 'inset 0 0 0 1px rgba(255, 255, 255, 0.16)',
       }}
       aria-hidden="true"
     >

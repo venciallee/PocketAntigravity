@@ -2,7 +2,7 @@
     <style name="Theme.Antigravity" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">#090A0D</item>
         <item name="android:windowSplashScreenBackground">#090A0D</item>
-        <item name="android:windowSplashScreenIconBackgroundColor">#0E1526</item>
+        <item name="android:windowSplashScreenIconBackgroundColor">#0B0D12</item>
         <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
