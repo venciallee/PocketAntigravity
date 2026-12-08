@@ -1527,7 +1527,7 @@ public struct RemotePairingViewController: View {
                     }
                 }
 
-                if let privacyURL = URL(string: "https://github.com/venciallee/PocketAntigravity/blob/main/PRIVACY.md") {
+                if let privacyURL = URL(string: "https://github.com/venciallee/PocketIon/blob/main/PRIVACY.md") {
                     Link(destination: privacyURL) {
                         HStack(spacing: 8) {
                             Text(lang.t("Privacy Policy", "隐私政策"))

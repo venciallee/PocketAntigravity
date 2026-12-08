@@ -848,7 +848,7 @@ def run_self_test() -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="scripts/verify.py",
-        description="Unified Agent-First & Human-Friendly Verification CLI for PocketAntigravity.",
+        description="Unified Agent-First & Human-Friendly Verification CLI for PocketIon.",
     )
     mode_group = parser.add_mutually_exclusive_group()
     mode_group.add_argument(

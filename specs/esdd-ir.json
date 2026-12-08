@@ -1,6 +1,6 @@
 {
   "specVersion": "2.1.0",
-  "project": "PocketAntigravity",
+  "project": "PocketIon",
   "targetPlatform": {
     "os": "iOS 18.0+",
     "swiftVersion": "6.0",

@@ -59,7 +59,7 @@ def build_agent_prompt(delta_report: dict, delta_summary_md: str, max_tier: str)
     )
     version = f"v{raw_ver}" if raw_ver and raw_ver[0].isdigit() else raw_ver
     skill_text = SKILL_PATH.read_text(encoding="utf-8") if SKILL_PATH.exists() else ""
-    return f"""You are running in automated pure-cloud GitHub Actions Doc-Sync mode for `venciallee/PocketAntigravity`.
+    return f"""You are running in automated pure-cloud GitHub Actions Doc-Sync mode for `venciallee/PocketIon`.
 
 Follow EVERY rule in `.agents/skills/antigravity-doc-sync/SKILL.md` and `AGENTS.md`:
 
@@ -126,7 +126,7 @@ async def run_with_python_sdk(prompt: str) -> int:
     cfg = LocalAgentConfig(
         vertex=use_vertex,
         api_key=api_key,
-        system_instructions="You are an expert Swift 6 iOS, Android Compose, KMP & Connect-RPC engineer maintaining PocketAntigravity.",
+        system_instructions="You are an expert Swift 6 iOS, Android Compose, KMP & Connect-RPC engineer maintaining PocketIon.",
     )
     async with Agent(cfg) as agent:
         response = await agent.chat(prompt)
