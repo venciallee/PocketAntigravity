@@ -7,6 +7,7 @@ import { ChangelogPage } from './pages/ChangelogPage';
 import { HomePage } from './pages/HomePage';
 import { PrivacyPage } from './pages/PrivacyPage';
 import { SupportPage } from './pages/SupportPage';
+import { ThemeProvider } from './theme';
 
 function normalizePath(pathname: string): string {
   const clean = pathname.replace(/\/+$/, '') || '/';
@@ -97,7 +98,7 @@ function AppShell() {
   }, [path]);
 
   return (
-    <div className="flex min-h-screen flex-col">
+    <div className="flex min-h-screen flex-col text-brand-ink">
       <Navbar currentPath={path} onNavigate={navigate} />
       <main className="flex-1">
         {path === '/changelog' ? (
@@ -117,8 +118,10 @@ function AppShell() {
 
 export default function App() {
   return (
-    <I18nProvider>
-      <AppShell />
-    </I18nProvider>
+    <ThemeProvider>
+      <I18nProvider>
+        <AppShell />
+      </I18nProvider>
+    </ThemeProvider>
   );
 }

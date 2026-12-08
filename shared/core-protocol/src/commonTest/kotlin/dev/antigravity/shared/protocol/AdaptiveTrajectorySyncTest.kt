@@ -3366,6 +3366,7 @@ class AdaptiveTrajectorySyncTest {
                 pbLen(2, "Bad request: Origin doesn't match Host for XD3.".encodeToByteArray())
 
             val seenMethods = mutableListOf<String>()
+            val seenMutex = Mutex()
             var sendBodySize = 0
             var relayCalls = 0
 
@@ -3391,8 +3392,10 @@ class AdaptiveTrajectorySyncTest {
                         )
                     }
                     val rpc = path.substringAfterLast('/')
-                    seenMethods.add(rpc)
-                    if (rpc == "SendUserCascadeMessage") sendBodySize = bodyBytes.size
+                    seenMutex.withLock {
+                        seenMethods.add(rpc)
+                        if (rpc == "SendUserCascadeMessage") sendBodySize = bodyBytes.size
+                    }
                     if (rpc == "ListProjects") {
                         // Return safety-encoded base64 to verify ESF `X-Goog-Safety-Encoding: base64` unwrapping.
                         return@MockEngine respond(
@@ -3420,7 +3423,7 @@ class AdaptiveTrajectorySyncTest {
                     )
                 } else {
                     if (path.endsWith("/ProxyCommand") || path.endsWith("/StreamProxyCommand")) {
-                        relayCalls += 1
+                        seenMutex.withLock { relayCalls += 1 }
                     }
                     respond("Mac mini offline", HttpStatusCode.ServiceUnavailable)
                 }

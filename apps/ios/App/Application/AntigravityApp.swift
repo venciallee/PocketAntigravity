@@ -140,10 +140,14 @@ public struct AntigravityApp: App {
         defer {
             store.isInitialSessionCheckComplete = true
         }
-        // Initialize Kotlin/Native KMP coordinator off the main thread in parallel with
-        // instant disk hydration so UILaunchScreen & Frame 0 enter Conversations immediately.
+        let env = ProcessInfo.processInfo.environment
+        let hasEnvEndpoint = !(env["ANTIGRAVITY_RELAY_URL"] ?? "").isEmpty
+            || !(env["ANTIGRAVITY_BACKEND_URL"] ?? "").isEmpty
+        // Prioritize KMP bring-up at `.userInitiated` only when restoring a paired host or env target;
+        // on fresh unpaired installs, run at `.utility` so Kotlin/Native GC init never contends with Frame 0 layout.
+        let kmpBootPriority: TaskPriority = (store.hasPairedBackend || hasEnvEndpoint) ? .userInitiated : .utility
         let kmpInitTask: Task<(any AntigravityKmpEnginePort)?, Never>? = (store.kmpEngine == nil)
-            ? Task.detached(priority: .userInitiated) {
+            ? Task.detached(priority: kmpBootPriority) {
                 KmpCoreEngineAdapter.makeDefault()
             }
             : nil
@@ -157,10 +161,10 @@ public struct AntigravityApp: App {
         #else
         let isForegroundAtLaunch = (scenePhase != .background)
         #endif
-        // Set foreground state synchronously BEFORE disk hydration / network handshake fires
-        // `.onChange` bursts, preventing 20+ redundant ActivityKit updates on cold launch
-        // (even when SwiftUI's `scenePhase` is transiently `.inactive` on Frame 0).
+        // Set foreground flag synchronously BEFORE disk hydration / network handshake fires
+        // `.onChange` bursts, while yielding Frame 0 before querying ActivityKit XPC (`Activity.activities`).
         activeStore.isAppInForeground = isForegroundAtLaunch
+        await Task.yield()
         LiveActivityCoordinator.shared.setAppForeground(isForegroundAtLaunch, store: activeStore)
         Task(priority: .utility) {
             await activeStore.loadPersistedV233Preferences()
@@ -172,7 +176,6 @@ public struct AntigravityApp: App {
             NotificationCoordinator.shared.attach(store: activeStore)
             WatchConnectivityBridge.shared.attach(store: activeStore)
         }
-        let env = ProcessInfo.processInfo.environment
         if let relayURL = env["ANTIGRAVITY_RELAY_URL"], !relayURL.isEmpty {
             let cookie = env["ANTIGRAVITY_RELAY_COOKIE"] ?? ""
             let authUser = env["ANTIGRAVITY_AUTHUSER"]

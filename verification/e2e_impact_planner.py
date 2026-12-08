@@ -116,10 +116,10 @@ def classify_file(path: str) -> dict[str, Any]:
             res["escalate_full"] = True
             return res
 
-    # 2. Pure documentation / legal / repo metadata (zero runtime impact)
+    # 2. Pure documentation / public web site / legal / repo metadata (zero mobile runtime impact)
     if (
-        norm in {"README.md", "AGENTS.md", "NOTICE", "LICENSE", ".gitignore", ".editorconfig"}
-        or norm.startswith("docs/")
+        norm in {"README.md", "AGENTS.md", "NOTICE", "LICENSE", ".gitignore", ".editorconfig", ".github/workflows/pages.yml"}
+        or norm.startswith(("docs/", "apps/web/", "site/"))
         or (norm.endswith(".md") and not norm.startswith("specs/"))
     ):
         return _empty_impact("docs-meta", "Documentation or repository metadata only")

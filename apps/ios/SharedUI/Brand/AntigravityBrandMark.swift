@@ -132,8 +132,8 @@ public struct AntigravityBrandVectorBadge: View {
     public let size: CGFloat
     public let cornerRadius: CGFloat
 
-    private static let bgTop = Color(red: 0.0941, green: 0.1451, blue: 0.2588)
-    private static let bgBottom = Color(red: 0.0353, green: 0.0510, blue: 0.0941)
+    private static let bgTop = Color(red: 0.0824, green: 0.0941, blue: 0.1255)
+    private static let bgBottom = Color(red: 0.0275, green: 0.0314, blue: 0.0471)
     private static let accent = Color(red: 0.5569, green: 0.7059, blue: 1.0000)
 
     public init(size: CGFloat, cornerRadius: CGFloat? = nil) {

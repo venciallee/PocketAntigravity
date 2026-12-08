@@ -1,30 +1,38 @@
 import { useState } from 'react';
-import { Check, Eye, Pointer, RotateCcw, XCircle } from 'lucide-react';
+import { Check, Eye, Moon, Pointer, RotateCcw, Sun, XCircle } from 'lucide-react';
 
 import iosHomeImg from '@repo/docs/images/screenshots/ios/ue01-agents-home.png';
+import iosHomeLightImg from '@repo/docs/images/screenshots/ios/ue01-agents-home-light.png';
 import iosDrawerImg from '@repo/docs/images/screenshots/ios/ue01b-sidebar-drawer.png';
 import iosSearchImg from '@repo/docs/images/screenshots/ios/ue01c-global-search.png';
 import iosAutomationsImg from '@repo/docs/images/screenshots/ios/ue06-automations.png';
 import iosChatImg from '@repo/docs/images/screenshots/ios/ue07-chat-and-composer.png';
+import iosChatLightImg from '@repo/docs/images/screenshots/ios/ue07-chat-and-composer-light.png';
 import iosPermissionsImg from '@repo/docs/images/screenshots/ios/ue07b-permissions-preset.png';
 import iosOverviewImg from '@repo/docs/images/screenshots/ios/ue07c-conversation-overview.png';
 import iosAddContextImg from '@repo/docs/images/screenshots/ios/ue08-add-context.png';
 import iosModelImg from '@repo/docs/images/screenshots/ios/ue09-model-and-mode.png';
 import iosPlanImg from '@repo/docs/images/screenshots/ios/ue11-plan-review.png';
 import iosDiffImg from '@repo/docs/images/screenshots/ios/ue12-turn-diff-review.png';
+import iosDiffLightImg from '@repo/docs/images/screenshots/ios/ue12-turn-diff-review-light.png';
 import iosSettingsImg from '@repo/docs/images/screenshots/ios/ue15-settings.png';
+import iosSettingsLightImg from '@repo/docs/images/screenshots/ios/ue15-settings-light.png';
 
 import androidHomeImg from '@repo/docs/images/screenshots/android/ue01-agents-home.png';
+import androidHomeLightImg from '@repo/docs/images/screenshots/android/ue01-agents-home-light.png';
 import androidDrawerImg from '@repo/docs/images/screenshots/android/ue01b-sidebar-drawer.png';
 import androidSearchImg from '@repo/docs/images/screenshots/android/ue01c-global-search.png';
 import androidAutomationsImg from '@repo/docs/images/screenshots/android/ue06-automations.png';
 import androidChatImg from '@repo/docs/images/screenshots/android/ue07-chat-and-composer.png';
+import androidChatLightImg from '@repo/docs/images/screenshots/android/ue07-chat-and-composer-light.png';
 import androidPermissionsImg from '@repo/docs/images/screenshots/android/ue07b-permissions-preset.png';
 import androidAddContextImg from '@repo/docs/images/screenshots/android/ue08-add-context.png';
 import androidModelImg from '@repo/docs/images/screenshots/android/ue09-model-and-mode.png';
 import androidPlanImg from '@repo/docs/images/screenshots/android/ue11-plan-review.png';
 import androidDiffImg from '@repo/docs/images/screenshots/android/ue12-turn-diff-review.png';
+import androidDiffLightImg from '@repo/docs/images/screenshots/android/ue12-turn-diff-review-light.png';
 import androidSettingsImg from '@repo/docs/images/screenshots/android/ue15-settings.png';
+import androidSettingsLightImg from '@repo/docs/images/screenshots/android/ue15-settings-light.png';
 
 import watchSessionsImg from '@repo/docs/images/screenshots/watch/w01-sessions.png';
 import watchDevicesImg from '@repo/docs/images/screenshots/watch/w02-devices.png';
@@ -33,6 +41,7 @@ import watchChangesImg from '@repo/docs/images/screenshots/watch/w05-changed-fil
 import watchVoiceImg from '@repo/docs/images/screenshots/watch/w07-voice-input.png';
 import watchApprovalImg from '@repo/docs/images/screenshots/watch/w08-approval-notification.png';
 import { useI18n } from '../i18n';
+import { useTheme } from '../theme';
 
 type PlatformId = 'ios' | 'android' | 'watch';
 type SlotIndex = 0 | 1 | 2;
@@ -51,6 +60,7 @@ interface Hotspot {
 
 interface ScreenNode {
   src: string;
+  lightSrc?: string;
   labelEn: string;
   labelZh: string;
   hotspots: Hotspot[];
@@ -83,6 +93,7 @@ const PLATFORM_SLOTS: Record<PlatformId, [SlotMeta, SlotMeta, SlotMeta]> = {
 const IOS_SCREENS: Record<string, ScreenNode> = {
   chat: {
     src: iosChatImg,
+    lightSrc: iosChatLightImg,
     labelEn: 'iOS · Chat & Approval',
     labelZh: 'iOS · 会话与审批',
     hotspots: [
@@ -99,6 +110,7 @@ const IOS_SCREENS: Record<string, ScreenNode> = {
   },
   home: {
     src: iosHomeImg,
+    lightSrc: iosHomeLightImg,
     labelEn: 'iOS · Home',
     labelZh: 'iOS · 首页',
     hotspots: [
@@ -135,6 +147,7 @@ const IOS_SCREENS: Record<string, ScreenNode> = {
   },
   diff: {
     src: iosDiffImg,
+    lightSrc: iosDiffLightImg,
     labelEn: 'iOS · Code Changes',
     labelZh: 'iOS · 代码改动',
     hotspots: [
@@ -160,6 +173,7 @@ const IOS_SCREENS: Record<string, ScreenNode> = {
   },
   settings: {
     src: iosSettingsImg,
+    lightSrc: iosSettingsLightImg,
     labelEn: 'iOS · Settings',
     labelZh: 'iOS · 设置',
     hotspots: [
@@ -207,6 +221,7 @@ const IOS_SCREENS: Record<string, ScreenNode> = {
 const ANDROID_SCREENS: Record<string, ScreenNode> = {
   home: {
     src: androidHomeImg,
+    lightSrc: androidHomeLightImg,
     labelEn: 'Android · Home',
     labelZh: 'Android · 首页',
     hotspots: [
@@ -220,6 +235,7 @@ const ANDROID_SCREENS: Record<string, ScreenNode> = {
   },
   chat: {
     src: androidChatImg,
+    lightSrc: androidChatLightImg,
     labelEn: 'Android · Chat & Approval',
     labelZh: 'Android · 会话与审批',
     hotspots: [
@@ -245,6 +261,7 @@ const ANDROID_SCREENS: Record<string, ScreenNode> = {
   },
   diff: {
     src: androidDiffImg,
+    lightSrc: androidDiffLightImg,
     labelEn: 'Android · Code Changes',
     labelZh: 'Android · 代码改动',
     hotspots: [
@@ -270,6 +287,7 @@ const ANDROID_SCREENS: Record<string, ScreenNode> = {
   },
   settings: {
     src: androidSettingsImg,
+    lightSrc: androidSettingsLightImg,
     labelEn: 'Android · Settings',
     labelZh: 'Android · 设置',
     hotspots: [
@@ -378,6 +396,7 @@ const PLATFORM_SCREENS: Record<PlatformId, Record<string, ScreenNode>> = {
 
 function InteractiveScreen({
   screen,
+  preferLightScreen,
   onNavigate,
   onDecision,
   decision,
@@ -388,6 +407,7 @@ function InteractiveScreen({
   imgClass,
 }: {
   screen: ScreenNode;
+  preferLightScreen: boolean;
   onNavigate: (target: string) => void;
   onDecision?: (decision: 'approve' | 'deny') => void;
   decision?: 'approve' | 'deny' | null;
@@ -397,11 +417,13 @@ function InteractiveScreen({
   frameClass: string;
   imgClass: string;
 }) {
+  const activeSrc = preferLightScreen && screen.lightSrc ? screen.lightSrc : screen.src;
+
   return (
     <div className={`group/device ${frameClass}`}>
       <div className="relative overflow-hidden rounded-[inherit]">
         <img
-          src={screen.src}
+          src={activeSrc}
           alt={screen.labelEn}
           className={`block select-none ${imgClass}`}
           draggable={false}
@@ -427,12 +449,12 @@ function InteractiveScreen({
               height: spot.height,
               WebkitTapHighlightColor: 'transparent',
             }}
-            className={`absolute cursor-pointer touch-manipulation rounded-lg transition-all active:bg-blue-400/30 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 ${
+            className={`absolute cursor-pointer touch-manipulation rounded-lg transition-all active:bg-[#8EB4FF]/30 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#8EB4FF] ${
               spot.subtle
                 ? 'hover:bg-white/5'
                 : showHotspots
-                  ? 'bg-blue-400/10 ring-1 ring-blue-400/60 hover:bg-blue-400/20'
-                  : 'group-hover/device:ring-1 group-hover/device:ring-blue-400/30 hover:bg-blue-400/15 hover:!ring-blue-400/80'
+                  ? 'bg-[#8EB4FF]/15 ring-1 ring-[#8EB4FF]/70 hover:bg-[#8EB4FF]/25'
+                  : 'group-hover/device:ring-1 group-hover/device:ring-[#8EB4FF]/35 hover:bg-[#8EB4FF]/15 hover:!ring-[#8EB4FF]/85'
             }`}
           />
         ))}
@@ -472,12 +494,18 @@ function AppleWatchHardwareFrame({
   onNavigate,
   showHotspots,
   isZh,
+  isDarkTheme,
 }: {
   screen: ScreenNode;
   onNavigate: (target: string) => void;
   showHotspots: boolean;
   isZh: boolean;
+  isDarkTheme: boolean;
 }) {
+  const watchShadowClass = isDarkTheme
+    ? 'shadow-[0_24px_60px_-12px_rgba(0,0,0,0.85)]'
+    : 'shadow-[0_22px_50px_-12px_rgba(11,14,23,0.32)]';
+
   return (
     <div className="relative flex flex-col items-center py-1">
       <div
@@ -495,10 +523,11 @@ function AppleWatchHardwareFrame({
         />
         <InteractiveScreen
           screen={screen}
+          preferLightScreen={false}
           onNavigate={onNavigate}
           showHotspots={showHotspots}
           isZh={isZh}
-          frameClass="overflow-hidden rounded-[2.45rem] border border-white/[0.16] bg-[#06080D] p-2.5 shadow-[0_24px_60px_-12px_rgba(0,0,0,0.85)] ring-1 ring-inset ring-white/[0.05]"
+          frameClass={`overflow-hidden rounded-[2.45rem] border border-white/[0.16] bg-[#06080D] p-2.5 ring-1 ring-inset ring-white/[0.05] ${watchShadowClass}`}
           imgClass="w-[206px] rounded-[1.85rem] md:w-[184px] md:rounded-[1.7rem]"
         />
       </div>
@@ -512,7 +541,10 @@ function AppleWatchHardwareFrame({
 
 export function InteractiveDeviceShowcase() {
   const { locale } = useI18n();
+  const { theme, toggleTheme } = useTheme();
   const isZh = locale === 'zh-CN';
+  const isDarkTheme = theme === 'dark';
+  const preferLightScreen = theme === 'light';
 
   // Unified platform tabs across Desktop & Mobile (defaults to iOS)
   const [platform, setPlatform] = useState<PlatformId>('ios');
@@ -588,8 +620,14 @@ export function InteractiveDeviceShowcase() {
     }));
   };
 
-  const phoneFrameClass =
-    'overflow-hidden rounded-[2.2rem] border border-white/[0.15] bg-[#06080D] p-1.5 shadow-[0_24px_60px_-15px_rgba(0,0,0,0.85)] ring-1 ring-inset ring-white/[0.04]';
+  const phoneFrameBase =
+    'overflow-hidden rounded-[2.25rem] border p-1.5 ring-1 ring-inset ring-white/[0.10]';
+  const phoneFrameClass = isDarkTheme
+    ? `${phoneFrameBase} border-white/[0.16] bg-gradient-to-b from-[#1C2029] via-[#101218] to-[#08090C] shadow-[inset_0_1px_0_rgba(255,255,255,0.16),0_26px_64px_-16px_rgba(0,0,0,0.92)]`
+    : `${phoneFrameBase} border-[#0B0E17]/18 bg-[#0B0E17] shadow-[0_22px_48px_-14px_rgba(11,14,23,0.26)]`;
+  const centerPhoneFrameClass = isDarkTheme
+    ? `${phoneFrameBase} border-white/[0.24] md:border-white/[0.28] bg-gradient-to-b from-[#252A36] via-[#12151C] to-[#08090C] shadow-[inset_0_1px_0_rgba(255,255,255,0.24),0_30px_76px_-14px_rgba(0,0,0,0.95)]`
+    : `${phoneFrameBase} border-[#0B0E17]/20 md:border-[#0B0E17]/32 bg-[#0B0E17] shadow-[0_24px_54px_-14px_rgba(11,14,23,0.32)]`;
   const phoneImgClass =
     'w-[276px] rounded-[1.75rem] md:h-[492px] md:w-auto md:rounded-[1.7rem]';
 
@@ -600,7 +638,7 @@ export function InteractiveDeviceShowcase() {
         <div
           role="tablist"
           aria-label="Platform"
-          className="inline-flex rounded-xl border border-obsidian-700 bg-obsidian-850 p-1"
+          className="inline-flex rounded-xl border border-brand-border bg-brand-card p-1"
         >
           {(
             [
@@ -617,8 +655,8 @@ export function InteractiveDeviceShowcase() {
               onClick={() => setPlatform(tab.id)}
               className={`touch-manipulation rounded-lg px-4 py-1.5 text-xs font-semibold transition-colors sm:text-sm ${
                 platform === tab.id
-                  ? 'bg-obsidian-800 text-white shadow-sm'
-                  : 'text-slate-400 hover:text-slate-200'
+                  ? 'bg-brand-pillBg text-brand-pillFg shadow-sm'
+                  : 'text-brand-inkSec hover:text-brand-ink'
               }`}
             >
               {tab.label}
@@ -639,8 +677,8 @@ export function InteractiveDeviceShowcase() {
                 onClick={() => setMobileSlot(slotIdx)}
                 className={`touch-manipulation rounded-lg border px-3 py-1 text-xs font-medium transition-colors ${
                   mobileSlot === slotIdx
-                    ? 'border-blue-500/60 bg-blue-500/15 text-blue-300'
-                    : 'border-obsidian-700 bg-obsidian-850 text-slate-400'
+                    ? 'border-brand-accentBorder bg-brand-accentSoft text-brand-accentText'
+                    : 'border-brand-border bg-brand-card text-brand-inkSec'
                 }`}
               >
                 {isZh ? slot.tabZh : slot.tabEn}
@@ -650,10 +688,10 @@ export function InteractiveDeviceShowcase() {
         </div>
       </div>
 
-      {/* Interactive Hint & Controls */}
+      {/* Interactive Hint & Controls (incl. Live Obsidian Dark / Ion Porcelain Light Demo Switcher) */}
       <div className="mb-7 flex flex-wrap items-center justify-center gap-2">
-        <span className="inline-flex items-center gap-2 rounded-full border border-obsidian-700 bg-obsidian-850 px-3.5 py-1.5 text-xs text-slate-300">
-          <Pointer className="h-3.5 w-3.5 text-blue-400" />
+        <span className="inline-flex items-center gap-2 rounded-full border border-brand-border bg-brand-card px-3.5 py-1.5 text-xs text-brand-inkSec">
+          <Pointer className="h-3.5 w-3.5 text-brand-accentText" />
           <span className="hidden md:inline">
             {isZh
               ? '三个界面均可直接点击，体验抽屉、首页与会话交互'
@@ -666,11 +704,32 @@ export function InteractiveDeviceShowcase() {
 
         <button
           type="button"
+          onClick={toggleTheme}
+          className="inline-flex touch-manipulation items-center gap-1.5 rounded-full border border-brand-border bg-brand-card px-3 py-1.5 text-xs font-medium text-brand-inkSec transition-colors hover:border-brand-borderStrong hover:text-brand-ink"
+        >
+          {isDarkTheme ? (
+            <Sun className="h-3 w-3 text-brand-accentText" />
+          ) : (
+            <Moon className="h-3 w-3 text-brand-accentText" />
+          )}
+          <span>
+            {isDarkTheme
+              ? isZh
+                ? '预览冰川白亮色'
+                : 'Preview Porcelain Light'
+              : isZh
+                ? '切回曜石黑主调'
+                : 'Back to Obsidian Dark'}
+          </span>
+        </button>
+
+        <button
+          type="button"
           onClick={() => setShowHotspots((v) => !v)}
           className={`inline-flex touch-manipulation items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors ${
             showHotspots
-              ? 'border-blue-500/60 bg-blue-500/15 text-blue-300'
-              : 'border-obsidian-700 bg-obsidian-850 text-slate-300 hover:border-slate-500 hover:text-white'
+              ? 'border-brand-accentBorder bg-brand-accentSoft text-brand-accentText'
+              : 'border-brand-border bg-brand-card text-brand-inkSec hover:border-brand-borderStrong hover:text-brand-ink'
           }`}
         >
           <Eye className="h-3 w-3" />
@@ -689,7 +748,7 @@ export function InteractiveDeviceShowcase() {
           <button
             type="button"
             onClick={resetCurrentPlatform}
-            className="inline-flex touch-manipulation items-center gap-1.5 rounded-full border border-obsidian-700 bg-obsidian-850 px-3 py-1.5 text-xs font-medium text-slate-300 transition-colors hover:border-slate-500 hover:text-white"
+            className="inline-flex touch-manipulation items-center gap-1.5 rounded-full border border-brand-border bg-brand-card px-3 py-1.5 text-xs font-medium text-brand-inkSec transition-colors hover:border-brand-borderStrong hover:text-brand-ink"
           >
             <RotateCcw className="h-3 w-3" />
             <span>{isZh ? '重置' : 'Reset'}</span>
@@ -698,7 +757,18 @@ export function InteractiveDeviceShowcase() {
       </div>
 
       {/* 3 Same-Platform Interactive Devices Side-by-Side on Desktop (1 Active Slot on Mobile) */}
-      <div className="flex flex-col items-center justify-center gap-6 md:flex-row md:items-stretch lg:gap-8">
+      <div className="relative">
+        {isDarkTheme && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute -inset-x-6 -top-8 bottom-4 -z-10 rounded-[3rem] opacity-90"
+            style={{
+              background:
+                'radial-gradient(ellipse 68% 58% at 50% 42%, rgba(255, 255, 255, 0.065) 0%, rgba(142, 180, 255, 0.04) 42%, transparent 74%)',
+            }}
+          />
+        )}
+        <div className="flex flex-col items-center justify-center gap-6 md:flex-row md:items-stretch lg:gap-8">
         {([0, 1, 2] as const).map((slotIdx) => {
           const screenKey = activeScreenKeys[slotIdx];
           const screen =
@@ -720,31 +790,30 @@ export function InteractiveDeviceShowcase() {
                     onNavigate={(target) => handleSlotNavigate(slotIdx, target)}
                     showHotspots={showHotspots}
                     isZh={isZh}
+                    isDarkTheme={isDarkTheme}
                   />
                 ) : (
                   <InteractiveScreen
                     screen={screen}
+                    preferLightScreen={preferLightScreen}
                     onNavigate={(target) => handleSlotNavigate(slotIdx, target)}
                     onDecision={(d) => handleSlotDecision(slotIdx, d)}
                     decision={decision}
                     onClearDecision={() => handleSlotDecision(slotIdx, null)}
                     showHotspots={showHotspots}
                     isZh={isZh}
-                    frameClass={
-                      isCenter
-                        ? `${phoneFrameClass} md:border-blue-500/35`
-                        : phoneFrameClass
-                    }
+                    frameClass={isCenter ? centerPhoneFrameClass : phoneFrameClass}
                     imgClass={phoneImgClass}
                   />
                 )}
               </div>
-              <figcaption className="mt-3.5 text-xs font-medium text-slate-400">
+              <figcaption className="mt-3.5 text-xs font-medium text-brand-inkSec">
                 {isZh ? screen.labelZh : screen.labelEn}
               </figcaption>
             </figure>
           );
         })}
+        </div>
       </div>
     </section>
   );

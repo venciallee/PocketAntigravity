@@ -2,26 +2,124 @@
 @tailwind components;
 @tailwind utilities;
 
+:root,
+[data-theme='dark'] {
+  color-scheme: dark;
+  --bg-canvas: #090a0d;
+  --bg-nav: rgba(9, 10, 13, 0.78);
+  --bg-footer: rgba(7, 8, 11, 0.86);
+  --bg-card: #101218;
+  --bg-elevated: #171a23;
+  --bg-subtle: #0c0e13;
+  --border-card: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.18);
+  --ink-primary: #f7f8f8;
+  --ink-secondary: #8a8f98;
+  --ink-muted: #5e6470;
+  --accent: #8eb4ff;
+  --accent-hover: #a6c5ff;
+  --accent-ink: #090d16;
+  --accent-text: #8eb4ff;
+  --accent-soft: rgba(142, 180, 255, 0.1);
+  --accent-border: rgba(142, 180, 255, 0.24);
+  --cta-bg: #f4f6fb;
+  --cta-hover: #ffffff;
+  --cta-ink: #090a0d;
+  --cta-shadow: 0 1px 0 rgba(255, 255, 255, 0.7) inset, 0 10px 26px -10px rgba(255, 255, 255, 0.22);
+  --pill-active-bg: rgba(255, 255, 255, 0.1);
+  --pill-active-fg: #f7f8f8;
+  --hero-aura: rgba(142, 180, 255, 0.075);
+  --hero-sheen: rgba(255, 255, 255, 0.045);
+  --grid-line: rgba(255, 255, 255, 0.025);
+  --card-inset-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --card-shadow: var(--card-inset-highlight), 0 18px 40px -18px rgba(0, 0, 0, 0.72);
+}
+
+[data-theme='light'] {
+  color-scheme: light;
+  --bg-canvas: #f3f5fa;
+  --bg-nav: rgba(243, 245, 250, 0.84);
+  --bg-footer: rgba(235, 239, 248, 0.8);
+  --bg-card: #ffffff;
+  --bg-elevated: #edf1f9;
+  --bg-subtle: #e6ecf7;
+  --border-card: rgba(11, 14, 23, 0.085);
+  --border-strong: rgba(11, 14, 23, 0.2);
+  --ink-primary: #0b0e17;
+  --ink-secondary: #525b6e;
+  --ink-muted: #717a8f;
+  --accent: #255ce6;
+  --accent-hover: #1d4ed8;
+  --accent-ink: #ffffff;
+  --accent-text: #255ce6;
+  --accent-soft: rgba(37, 92, 230, 0.08);
+  --accent-border: rgba(37, 92, 230, 0.22);
+  --cta-bg: #0b0e17;
+  --cta-hover: #171d2e;
+  --cta-ink: #ffffff;
+  --cta-shadow: 0 1px 0 rgba(255, 255, 255, 0.14) inset, 0 10px 24px -10px rgba(11, 14, 23, 0.35);
+  --pill-active-bg: #0b0e17;
+  --pill-active-fg: #ffffff;
+  --hero-aura: rgba(37, 92, 230, 0.06);
+  --hero-sheen: rgba(255, 255, 255, 0.6);
+  --grid-line: rgba(11, 14, 23, 0.03);
+  --card-inset-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.8);
+  --card-shadow: var(--card-inset-highlight), 0 10px 28px -12px rgba(11, 14, 23, 0.08);
+}
+
 @layer base {
   html {
-    background-color: #0b0d12;
-    color: #f1f5f9;
+    background-color: var(--bg-canvas);
+    color: var(--ink-primary);
     scroll-behavior: smooth;
+    transition: background-color 180ms ease, color 180ms ease;
   }
 
   body {
-    background-color: #0b0d12;
-    background-image: radial-gradient(
-      circle at 50% 0%,
-      rgba(59, 130, 246, 0.12) 0%,
-      rgba(11, 13, 18, 0) 55%
-    );
+    background-color: var(--bg-canvas);
+    color: var(--ink-primary);
+    background-image:
+      radial-gradient(ellipse 68% 36% at 50% -6%, var(--hero-sheen) 0%, transparent 62%),
+      radial-gradient(ellipse 52% 28% at 50% 0%, var(--hero-aura) 0%, transparent 68%);
     min-height: 100vh;
+  }
+
+  ::selection {
+    background-color: var(--accent-soft);
+    color: var(--ink-primary);
   }
 }
 
 .bg-grid-subtle {
-  background-size: 32px 32px;
-  background-image: linear-gradient(to right, rgba(148, 163, 184, 0.04) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(148, 163, 184, 0.04) 1px, transparent 1px);
+  background-size: 40px 40px;
+  background-image: linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
+}
+
+.brand-card-shadow {
+  box-shadow: var(--card-shadow);
+}
+
+.linear-cta {
+  background-color: var(--cta-bg);
+  color: var(--cta-ink);
+  box-shadow: var(--cta-shadow);
+}
+
+.linear-cta:hover {
+  background-color: var(--cta-hover);
+}
+
+.linear-headline {
+  background: linear-gradient(180deg, #ffffff 12%, #c7cddb 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+[data-theme='light'] .linear-headline {
+  background: linear-gradient(180deg, #0b0e17 15%, #2a3247 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
 }

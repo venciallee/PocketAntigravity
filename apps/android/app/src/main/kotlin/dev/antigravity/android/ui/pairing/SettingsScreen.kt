@@ -78,8 +78,10 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -1652,11 +1654,57 @@ private fun SettingsMoreSubpage(
                     borderColor = colors.cardBorder,
                 )
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = "PocketIon",
-                        style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp),
-                        color = colors.inkReading,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.clearAndSetSemantics {
+                            text = AnnotatedString("PocketIon")
+                        },
+                    ) {
+                        Text(
+                            text = "Pocket",
+                            style = MaterialTheme.typography.bodyLarge.copy(
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            color = colors.inkReading,
+                        )
+                        androidx.compose.foundation.Canvas(
+                            modifier = Modifier
+                                .padding(horizontal = 0.8.dp)
+                                .size(width = 7.5.dp, height = 11.5.dp),
+                        ) {
+                            val barH = (size.height * 0.145f).coerceAtLeast(1.6f)
+                            val stemW = (size.width * 0.27f).coerceAtLeast(1.8f)
+                            val barW = size.width * 0.88f
+                            val barX = (size.width - barW) / 2f
+                            val stemX = (size.width - stemW) / 2f
+                            drawRoundRect(
+                                color = colors.inkReading,
+                                topLeft = androidx.compose.ui.geometry.Offset(barX, 0f),
+                                size = androidx.compose.ui.geometry.Size(barW, barH),
+                                cornerRadius = androidx.compose.ui.geometry.CornerRadius(1f, 1f),
+                            )
+                            drawRect(
+                                color = colors.inkReading,
+                                topLeft = androidx.compose.ui.geometry.Offset(stemX, 0f),
+                                size = androidx.compose.ui.geometry.Size(stemW, size.height),
+                            )
+                            drawRoundRect(
+                                color = colors.inkReading,
+                                topLeft = androidx.compose.ui.geometry.Offset(barX, size.height - barH),
+                                size = androidx.compose.ui.geometry.Size(barW, barH),
+                                cornerRadius = androidx.compose.ui.geometry.CornerRadius(1f, 1f),
+                            )
+                        }
+                        Text(
+                            text = "on",
+                            style = MaterialTheme.typography.bodyLarge.copy(
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            color = colors.inkReading,
+                        )
+                    }
                     Text(
                         text = tr("Companion for Antigravity", "Antigravity 移动伴侣客户端"),
                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),

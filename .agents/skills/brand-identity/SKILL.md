@@ -34,8 +34,19 @@ Use this skill whenever designing, updating, or auditing any PocketIon brand ele
 
 ## 3. Workflow B — Color Palette, Themes & Launch/Splash Surfaces
 
-1. **Synchronize semantic color tokens**: Update iOS/Extensions (`apps/ios/SharedUI/DesignSystem/`), Apple Watch pure-OLED theme (`apps/ios/Watch/Theme/`), and Android M3/Material You theme (`apps/android/core-ui/`) together; keep semantic status hues (`running`, `waiting`, `done`, `error`) locked even when Android Dynamic Color is active.
-2. **Synchronize cold-start launch/splash surfaces**: Align `apps/ios/App/Resources/Assets.xcassets/LaunchBackground.colorset/Contents.json` (`UILaunchScreen` in `project.yml`) and Android `values*/themes.xml` (`apps/android/app/src/main/res/`) with canvas colors; update `assets/brand/icon-spec.json` (`androidSplashIconBackground`, `vectorBadgeAccentColor`, canvas gradients) and re-run `python3 scripts/render-brand-icons.py`.
+Current brand baseline: **Obsidian Dark** (`#090A0D` canvas, `#121621` card, `#8EB4FF` Ion Blue CTA) and **Ion Porcelain Light** (`#F3F5FA` canvas, `#FFFFFF` card, `#0B0E17` Obsidian Ink / active pill, `#255CE6` Ion Cobalt CTA).
+
+1. **Token-only mobile theme updates (zero UE or Liquid Glass layout changes)**:
+   - Update only the centralized semantic theme tokens in `apps/ios/SharedUI/DesignSystem/` (SwiftUI tokens + `UIKit Dynamic Bridge Helpers`), `apps/android/core-ui/` (`ObsidianDark`, `ObsidianLight`, and extended color defaults), and `apps/ios/Watch/Theme/` if Watch accents change.
+   - Do **not** modify UE screen layouts or iOS 26 Liquid Glass modifiers when the user only requests a color/theme refresh — native sheets automatically inherit `surfaceSheet` / `surfaceSheetGroup` / `accentPeriwinkle` with preserved translucency.
+   - Preserve invariants: lock semantic status hues (`running`, `waiting`, `done`, `merged`, `error`) even when Android Dynamic Color is active, keep WCAG AA contrast (`>= 4.5:1`), keep dark surface elevation strictly monotonic (`canvasObsidian < surfaceObsidian < surfaceCard < surfaceElevated < surfacePopover`), and sync the expected dark/light canvas & accent hex assertions in Android's design-system unit test (`apps/android/app/src/test/`).
+2. **Synchronize official website & privacy page (`apps/web/` & `site/`)**:
+   - Update the `:root` (Light) and `.dark` (Dark) CSS variables in `apps/web/src/index.css`, `<meta name="theme-color">` in `apps/web/index.html`, and `site/privacy.html`; all web components consume `brand-*` Tailwind tokens mapped to those CSS variables.
+   - When the primary canvas/card palette changes substantially, refresh the paired dark/light simulator screenshots in `docs/images/screenshots/{ios,android}/` used by the interactive device showcase.
+3. **Synchronize cold-start launch/splash surfaces**:
+   - **iOS**: Align `apps/ios/App/Resources/LaunchScreen.storyboard` (`UILaunchStoryboardName: LaunchScreen` in `project.yml`), unpacked `1x`/`@2x`/`@3x` bundle PNGs in `apps/ios/App/Resources/LaunchArtwork/` (avoids the iOS `SplashBoard` `Assets.car` fresh-install white flash), and `LaunchBackground.colorset`.
+   - **Android**: Align the dark launch drawable and `values*/themes.xml` in `apps/android/app/src/main/res/` with the dark canvas color.
+   - **Icon SSOT**: If launcher/splash icon accents change, update `assets/brand/icon-spec.json` (`androidSplashIconBackground`, `vectorBadgeAccentColor`, canvas gradients) and run `python3 scripts/render-brand-icons.py`.
 
 ## 4. Workflow C — Name, Copy, Identifiers & Trademark Compliance
 
