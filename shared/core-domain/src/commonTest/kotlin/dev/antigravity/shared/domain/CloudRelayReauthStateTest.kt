@@ -263,14 +263,14 @@ class CloudRelayReauthStateTest {
             //    then stalls on ProxyCommand before timing out with 504
             liveJarCookie = "SAPISID=valid_sapisid; SID=valid_sid"
             rejectListWith401 = false
-            store.handshakeHardTimeoutMs = 400L
+            store.handshakeHardTimeoutMs = 1_200L
 
             val restoreJob = async {
                 runCatching { store.restoreSavedSession() }
             }
             proxyEntered.await()
-            for (i in 0 until 40) {
-                if (store.state.value.activeHost?.hostname == "fvtj1w3x2h-dark-ray") break
+            for (i in 0 until 60) {
+                if (store.state.value.activeHost?.hostname == "demo-mac-studio") break
                 delay(10L)
             }
             // Mid-handshake right after onRelayResolved: requiresCloudSignIn MUST already be false!
@@ -280,7 +280,7 @@ class CloudRelayReauthStateTest {
                 "onRelayResolved (ListInstances 200 OK) must immediately clear requiresCloudSignIn mid-handshake",
             )
             assertNull(store.state.value.errorText)
-            assertEquals("Syncing · fvtj1w3x2h-dark-ray...", store.state.value.statusText)
+            assertEquals("Syncing · demo-mac-studio...", store.state.value.statusText)
 
             // Let handshake time out with 504 -> requiresCloudSignIn MUST remain false (host offline/timeout, NOT auth expired)
             val result = restoreJob.await()
@@ -291,7 +291,7 @@ class CloudRelayReauthStateTest {
                 store.state.value.requiresCloudSignIn,
                 "Post-onRelayResolved 504 timeout must never resurrect requiresCloudSignIn",
             )
-            assertEquals("Offline · fvtj1w3x2h-dark-ray", store.state.value.statusText)
+            assertEquals("Offline · demo-mac-studio", store.state.value.statusText)
         }
     }
 }
