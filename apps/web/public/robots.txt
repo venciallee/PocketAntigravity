@@ -1,0 +1,17 @@
+User-agent: *
+Allow: /
+
+# Allow AI search & discovery crawlers
+User-agent: OAI-SearchBot
+Allow: /
+
+User-agent: PerplexityBot
+Allow: /
+
+User-agent: Claude-SearchBot
+Allow: /
+
+User-agent: Google-Extended
+Allow: /
+
+Sitemap: https://pocketion.com/sitemap.xml

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Footer } from './components/Footer';
+import { SITE_LINKS } from './config/links';
 import { Navbar } from './components/Navbar';
 import { I18nProvider, useI18n } from './i18n';
 import { ChangelogPage } from './pages/ChangelogPage';
@@ -48,15 +49,41 @@ function AppShell() {
   }, []);
 
   useEffect(() => {
+    let title = t.meta.siteTitle;
+    let description = t.meta.siteDescription;
+    let canonicalPath = '/';
+
     if (path === '/changelog') {
-      document.title = t.meta.changelogTitle;
+      title = t.meta.changelogTitle;
+      description = t.meta.changelogDescription;
+      canonicalPath = '/changelog';
     } else if (path === '/privacy') {
-      document.title = t.meta.privacyTitle;
+      title = t.meta.privacyTitle;
+      description = t.meta.privacyDescription;
+      canonicalPath = '/privacy';
     } else if (path === '/support' || path === '/terms') {
-      document.title = t.meta.supportTitle;
-    } else {
-      document.title = t.meta.siteTitle;
+      title = t.meta.supportTitle;
+      description = t.meta.supportDescription;
+      canonicalPath = '/support';
     }
+
+    const canonicalUrl = `${SITE_LINKS.domain}${canonicalPath}`;
+    document.title = title;
+
+    const setMeta = (selector: string, content: string) => {
+      const el = document.querySelector<HTMLMetaElement>(selector);
+      if (el) el.setAttribute('content', content);
+    };
+
+    setMeta('meta[name="description"]', description);
+    setMeta('meta[property="og:title"]', title);
+    setMeta('meta[property="og:description"]', description);
+    setMeta('meta[property="og:url"]', canonicalUrl);
+    setMeta('meta[name="twitter:title"]', title);
+    setMeta('meta[name="twitter:description"]', description);
+
+    const canonicalEl = document.querySelector<HTMLLinkElement>('link[rel="canonical"]');
+    if (canonicalEl) canonicalEl.setAttribute('href', canonicalUrl);
   }, [path, t]);
 
   useEffect(() => {

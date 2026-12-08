@@ -3,9 +3,17 @@ import type { TranslationSchema } from '../types';
 export const en: TranslationSchema = {
   meta: {
     siteTitle: 'PocketIon — Native mobile app for Antigravity',
+    siteDescription:
+      'Your personal dev agent · works with Antigravity. Unofficial open-source native iOS, Apple Watch & Android app for Google Antigravity Remote Control.',
     changelogTitle: 'Changelog — PocketIon',
+    changelogDescription:
+      'Version history, release notes, and feature screenshots for PocketIon across iOS, Apple Watch, and Android.',
     privacyTitle: 'Privacy Policy — PocketIon',
+    privacyDescription:
+      'Zero developer data collection privacy policy for PocketIon on iOS, watchOS, and Android. Local Keychain and Keystore encryption only.',
     supportTitle: 'Support & Notice — PocketIon',
+    supportDescription:
+      '3-step QR pairing guide, Official Cloud Relay FAQs, troubleshooting, and MIT open-source trademark notice for PocketIon.',
   },
   nav: {
     home: 'Home',
