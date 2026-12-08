@@ -80,7 +80,7 @@ final class AntigravityProtocolTests: XCTestCase {
             InteractionBuilder.buildPayload(
                 step: step,
                 decision: .allowWithFaceID,
-                workspaceUri: "file:///Users/wl/code/ledger-svc"
+                workspaceUri: "file:///Users/dev/code/ledger-svc"
             )
         )
         XCTAssertEqual(payload.cascadeId, "cas-rate-limiter")
@@ -1496,7 +1496,7 @@ final class AntigravityProtocolTests: XCTestCase {
             cascadeId: "cid-legacy-cached",
             title: "Cached unassigned chat from older build",
             projectSlug: "No Project",
-            workspaceUri: "file:///Users/wl/code/workspace",
+            workspaceUri: "file:///Users/dev/code/workspace",
             branchName: "main",
             status: .done,
             stepCount: 2,

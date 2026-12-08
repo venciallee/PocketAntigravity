@@ -424,7 +424,7 @@ public class ConnectionDomainStore(
     private var previousNetworkStatus: NetworkReachabilityStatus? = null
     private var connectGeneration: Long = 0L
     private var isOptimisticInitialPairing: Boolean = false
-    internal var handshakeHardTimeoutMs: Long = DEFAULT_HANDSHAKE_TIMEOUT_MS
+    public var handshakeHardTimeoutMs: Long = DEFAULT_HANDSHAKE_TIMEOUT_MS
     internal var onNetworkRecovered: (() -> Unit)? = null
 
     @kotlin.concurrent.Volatile

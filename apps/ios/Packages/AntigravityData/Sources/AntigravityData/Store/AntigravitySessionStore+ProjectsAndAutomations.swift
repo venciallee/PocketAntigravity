@@ -438,7 +438,7 @@ extension AntigravitySessionStore {
             if hasPairedBackend || isLiveBackendConnected {
                 return ""
             }
-            return isCloudProj ? "cloud://\(trimmedSlug)" : "file:///Users/wl/code/\(trimmedSlug)"
+            return isCloudProj ? "cloud://\(trimmedSlug)" : "file:///Users/dev/code/\(trimmedSlug)"
         }()
         let branch = isUnassigned ? "" : (project?.activeBranch ?? "main")
 

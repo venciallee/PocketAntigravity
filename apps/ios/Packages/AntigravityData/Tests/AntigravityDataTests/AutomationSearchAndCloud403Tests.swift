@@ -595,6 +595,189 @@ final class AutomationSearchAndCloud403Tests: XCTestCase {
         )
         XCTAssertTrue(store.summaries.contains(where: { $0.cascadeId == survivorCid }))
     }
+
+    // MARK: - 6. Local GetSidecars Failure Must Never Wipe Automations When Cloud Triggers Are Empty
+
+    @MainActor
+    func testListAutomationsPropagatesLocalGetSidecarsFailureWhenCloudTriggersEmptyAndPreservesCache() async throws {
+        final class Tracker: @unchecked Sendable {
+            private let lock = NSLock()
+            private var manageCalls = 0
+            private var getSidecarsCalls = 0
+            private var listTriggersCalls = 0
+            func recordManage() { lock.lock(); manageCalls += 1; lock.unlock() }
+            func recordGetSidecars() { lock.lock(); getSidecarsCalls += 1; lock.unlock() }
+            func recordListTriggers() { lock.lock(); listTriggersCalls += 1; lock.unlock() }
+            func snapshot() -> (manage: Int, getSidecars: Int, listTriggers: Int) {
+                lock.lock(); defer { lock.unlock() }
+                return (manageCalls, getSidecarsCalls, listTriggersCalls)
+            }
+        }
+        let tracker = Tracker()
+        let instanceUuid = "11111111-2222-4333-8444-555555555555"
+
+        let session = makeMockSession { req in
+            let path = req.url?.path ?? ""
+            let bodyData: Data = {
+                if let body = req.httpBody, !body.isEmpty { return body }
+                guard let stream = req.httpBodyStream else { return Data() }
+                stream.open()
+                defer { stream.close() }
+                var out = Data()
+                var buf = [UInt8](repeating: 0, count: 4096)
+                while stream.hasBytesAvailable {
+                    let read = stream.read(&buf, maxLength: buf.count)
+                    if read <= 0 { break }
+                    out.append(buf, count: read)
+                }
+                return out
+            }()
+            let bodyText = String(data: bodyData, encoding: .utf8) ?? ""
+            if path.hasSuffix("/ListTriggers") {
+                tracker.recordListTriggers()
+                return (
+                    HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/x-protobuf"])!,
+                    Data()
+                )
+            }
+            if path.hasSuffix("/ProxyCommand") {
+                if bodyText.contains("ManageSidecar") {
+                    tracker.recordManage()
+                    let okPayload = Data("{}".utf8).base64EncodedString()
+                    let jspb = "[\"\(okPayload)\",[[\"content-type\",\"application/json\"]]]"
+                    return (
+                        HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json+protobuf"])!,
+                        Data(jspb.utf8)
+                    )
+                }
+                if bodyText.contains("GetSidecars") {
+                    tracker.recordGetSidecars()
+                    return (
+                        HTTPURLResponse(url: req.url!, statusCode: 500, httpVersion: nil, headerFields: ["Content-Type": "text/plain"])!,
+                        Data("internal server error".utf8)
+                    )
+                }
+                let okPayload = Data("{}".utf8).base64EncodedString()
+                let jspb = "[\"\(okPayload)\",[[\"content-type\",\"application/json\"]]]"
+                return (
+                    HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json+protobuf"])!,
+                    Data(jspb.utf8)
+                )
+            }
+            return (
+                HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!,
+                Data("{}".utf8)
+            )
+        }
+
+        let relayHost = RemoteHostInstance(
+            instanceId: instanceUuid,
+            hostname: "demo-mac",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/\(instanceUuid)")!,
+            isOnline: true
+        )
+        let client = AntigravityRPCClient(
+            host: relayHost,
+            sessionCookie: "SAPISID=test_sapisid; SID=test_sid",
+            relayApiKey: "AI" + "zaSyVALIDKEY0000000000000000000000000",
+            urlSession: session
+        )
+        await client.seedRelayState(
+            resolvedInstanceUuid: instanceUuid,
+            authUser: "0",
+            relayApiKey: "AI" + "zaSyVALIDKEY0000000000000000000000000",
+            relayInstances: [
+                RelayInstanceInfo(uuid: instanceUuid, name: "demo-mac", version: "2.36.0", status: .connected)
+            ]
+        )
+
+        // 1. Direct listAutomations() must throw local GetSidecars error even when ListTriggers returns 200 empty.
+        do {
+            _ = try await client.listAutomations(includeAllOnlineLocalHosts: true)
+            XCTFail("Expected listAutomations to propagate local GetSidecars 500 instead of returning empty []")
+        } catch {
+            // Expected
+        }
+
+        // 2. Resuming a paused automation when follow-up GetSidecars fails must preserve all 3 automations.
+        let initialItems = [
+            AutomationItem(
+                id: "auto-morning-1",
+                title: "Morning Brief",
+                projectSlug: "sample-svc",
+                scheduleSummary: "sample-svc · Daily at 09:00 · Flash",
+                section: .scheduled,
+                nextRunText: "Tomorrow, 09:00",
+                lastRunText: "Succeeded · 12h ago",
+                cronExpression: "0 9 * * *",
+                isEnabled: true,
+                isScheduleBuiltin: true,
+                originInstanceUuid: instanceUuid
+            ),
+            AutomationItem(
+                id: "auto-review-2",
+                title: "Evening Bug Review",
+                projectSlug: "sample-svc",
+                scheduleSummary: "sample-svc · Daily at 21:00 · Flash",
+                section: .scheduled,
+                nextRunText: "Tomorrow, 21:00",
+                lastRunText: "Succeeded · 1d ago",
+                cronExpression: "0 21 * * *",
+                isEnabled: true,
+                isScheduleBuiltin: true,
+                originInstanceUuid: instanceUuid
+            ),
+            AutomationItem(
+                id: "auto-hydration-3",
+                title: "Evening Hydration Reminder",
+                projectSlug: "This Computer",
+                scheduleSummary: "This Computer · Daily at 21:00 · Flash",
+                section: .paused,
+                nextRunText: "Paused",
+                lastRunText: "Paused",
+                cronExpression: "0 21 * * *",
+                isEnabled: false,
+                isScheduleBuiltin: true,
+                originInstanceUuid: instanceUuid
+            )
+        ]
+
+        let store = AntigravitySessionStore(
+            activeHost: relayHost,
+            automations: initialItems,
+            createInitialRPCClient: false
+        )
+        store.isVerificationMode = false
+        store.hasPairedBackend = true
+        store.isLiveBackendConnected = true
+        store.isCloudOnline = true
+        store.rpcClient = client
+
+        store.resumeAutomation("auto-hydration-3")
+        for _ in 0..<80 {
+            let snap = tracker.snapshot()
+            if snap.manage >= 1 && snap.getSidecars >= 2 {
+                break
+            }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+
+        let snap = tracker.snapshot()
+        XCTAssertEqual(snap.manage, 1, "ManageSidecar ENABLE must be invoked")
+        XCTAssertGreaterThanOrEqual(snap.listTriggers, 2, "ListTriggers succeeded with empty cloud list")
+        XCTAssertEqual(store.automations.count, 3, "Failed follow-up GetSidecars must never wipe existing automations")
+        XCTAssertEqual(
+            store.automations.first(where: { $0.id == "auto-hydration-3" })?.section,
+            .scheduled,
+            "Resumed automation must remain scheduled when silent follow-up refresh fails"
+        )
+    }
+
+    func testMalformedSlashCronFieldDoesNotCrashNextFireDescription() {
+        XCTAssertNil(AutomationScheduleCodec.nextFireDate(from: "/ 21 * * *"))
+        XCTAssertFalse(AutomationScheduleCodec.nextFireDescription(from: "/ 21 * * *").isEmpty)
+    }
 }
 
 private final class Auto403MockURLProtocol: URLProtocol {

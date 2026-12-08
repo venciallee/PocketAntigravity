@@ -73,15 +73,15 @@ class DesignSystemAndPlatformUnitTest {
         val lightObsidian = AntigravityDesignTokens.extendedColors(
             darkTheme = false,
         )
-        assertEquals(0xFF111113.toInt(), darkObsidian.canvasBackgroundHex)
-        assertEquals(0xFF8DB8FF.toInt(), darkObsidian.accentPeriwinkleHex)
+        assertEquals(0xFF090A0D.toInt(), darkObsidian.canvasBackgroundHex)
+        assertEquals(0xFF8EB4FF.toInt(), darkObsidian.accentPeriwinkleHex)
         assertEquals(0xFFF2B866.toInt(), darkObsidian.statusWaitingHex)
         assertEquals(0xFF6FD8A6.toInt(), darkObsidian.statusDoneHex)
         assertEquals(0xFFF07167.toInt(), darkObsidian.statusErrorHex)
 
-        // Light mode maintains high-contrast WCAG AA tokens
-        assertEquals(0xFFF4F5F8.toInt(), lightObsidian.canvasBackgroundHex)
-        assertEquals(0xFF2F66E8.toInt(), lightObsidian.accentPeriwinkleHex)
+        // Light mode maintains high-contrast WCAG AA tokens (Ion Porcelain #F3F5FA + Ion Cobalt #255CE6)
+        assertEquals(0xFFF3F5FA.toInt(), lightObsidian.canvasBackgroundHex)
+        assertEquals(0xFF255CE6.toInt(), lightObsidian.accentPeriwinkleHex)
         assertEquals(0xFFB86E00.toInt(), lightObsidian.statusWaitingHex)
         assertEquals(48, AntigravityDesignTokens.MIN_TOUCH_TARGET_DP)
 
