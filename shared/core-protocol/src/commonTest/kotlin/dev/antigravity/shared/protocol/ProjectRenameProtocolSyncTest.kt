@@ -9,7 +9,9 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.content.ByteArrayContent
 import io.ktor.http.headersOf
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -28,6 +30,7 @@ class ProjectRenameProtocolSyncTest {
 
     @Test
     fun federatedSyncReconcilesRenamedLocalProjectViaAuthoritativeReadProject() = runTest {
+        withContext(Dispatchers.Default) {
         val hostUuid = "mac-rename-sync-01"
         val projectId = "11111111-2222-4333-8444-555555555555"
         val validKey = "AI" + "zaSyVALIDKEY0000000000000000000000000"
@@ -146,5 +149,6 @@ class ProjectRenameProtocolSyncTest {
         assertEquals(projectId, oldConv.localProjectId)
         assertEquals("NewApp", newConv.projectSlug)
         assertTrue(result.summaries.none { it.projectSlug == "OldApp" })
+        }
     }
 }

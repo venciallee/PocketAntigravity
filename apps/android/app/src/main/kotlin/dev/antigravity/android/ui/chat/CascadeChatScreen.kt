@@ -2840,6 +2840,7 @@ fun CascadeChatScreen(
                 }
                 val hasWorkingFooter = isCascadeStreaming && !coordinator.isVerificationMode && !lastItemShowsActiveProgress
                 val hasRenderedRows = renderedRows.isNotEmpty()
+                val lastRenderedRowId = renderedRows.lastOrNull()?.id
                 val tailFollowSignature = remember(
                     chatState.activeSteps.size,
                     displayItems.size,
@@ -2851,6 +2852,8 @@ fun CascadeChatScreen(
                     lastActiveStep?.status,
                     renderedItems.lastOrNull()?.id,
                     renderedItems.size,
+                    renderedRows.size,
+                    lastRenderedRowId,
                     hasRenderedRows,
                     hiddenPrefixCount > 0,
                     subagentWaitingItemCount,
@@ -2866,6 +2869,8 @@ fun CascadeChatScreen(
                     h = h * 31 + (lastActiveStep?.status?.ordinal ?: 0)
                     h = h * 31 + (renderedItems.lastOrNull()?.id?.hashCode() ?: 0)
                     h = h * 31 + renderedItems.size
+                    h = h * 31 + renderedRows.size
+                    h = h * 31 + (lastRenderedRowId?.hashCode() ?: 0)
                     h = h * 31 + if (hasRenderedRows) 1 else 0
                     h = h * 31 + if (hiddenPrefixCount > 0) 1 else 0
                     h = h * 31 + subagentWaitingItemCount
