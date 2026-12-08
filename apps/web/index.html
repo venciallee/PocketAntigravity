@@ -6,15 +6,26 @@
     <title>PocketIon — Native mobile app for Antigravity</title>
     <meta
       name="description"
-      content="Your personal dev agent · works with Antigravity. Unofficial open-source native iOS, Apple Watch & Android app. Make Things Simple and Safe."
+      content="Your personal dev agent · works with Antigravity. Unofficial open-source native iOS, Apple Watch & Android app for Google Antigravity Remote Control. Make Things Simple and Safe."
     />
+    <meta name="robots" content="index, follow" />
+    <link rel="canonical" href="https://pocketion.com/" />
+    <meta property="og:site_name" content="PocketIon" />
     <meta property="og:title" content="PocketIon — Native mobile app for Antigravity" />
     <meta
       property="og:description"
-      content="Your personal dev agent · works with Antigravity. Unofficial open-source native mobile app (MIT Licensed)."
+      content="Your personal dev agent · works with Antigravity. Unofficial open-source native iOS, Apple Watch & Android app (MIT Licensed)."
     />
     <meta property="og:type" content="website" />
     <meta property="og:url" content="https://pocketion.com/" />
+    <meta property="og:locale" content="en_US" />
+    <meta property="og:locale:alternate" content="zh_CN" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="PocketIon — Native mobile app for Antigravity" />
+    <meta
+      name="twitter:description"
+      content="Your personal dev agent · works with Antigravity. Native iOS, Apple Watch & Android client with Dynamic Island, Live Updates, diff review, and biometric command approvals."
+    />
     <meta name="theme-color" content="#0B0D12" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -22,9 +33,100 @@
       href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600&display=swap"
       rel="stylesheet"
     />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "Organization",
+            "@id": "https://pocketion.com/#organization",
+            "name": "PocketIon",
+            "url": "https://pocketion.com/",
+            "sameAs": ["https://github.com/venciallee/PocketIon"]
+          },
+          {
+            "@type": "SoftwareApplication",
+            "@id": "https://pocketion.com/#app",
+            "name": "PocketIon",
+            "applicationCategory": "DeveloperApplication",
+            "operatingSystem": "iOS 18+, watchOS 11+, Android 10+",
+            "license": "https://opensource.org/licenses/MIT",
+            "isAccessibleForFree": true,
+            "description": "Unofficial open-source native iOS, Apple Watch, and Android client for Google Antigravity Remote Control. Pair in one QR scan over Official Cloud Relay, monitor Dynamic Island and Android Live Updates, review code diffs, and approve commands with Face ID, fingerprint, or Apple Watch.",
+            "url": "https://pocketion.com/",
+            "downloadUrl": "https://github.com/venciallee/PocketIon/releases",
+            "codeRepository": "https://github.com/venciallee/PocketIon",
+            "publisher": {
+              "@id": "https://pocketion.com/#organization"
+            },
+            "offers": {
+              "@type": "Offer",
+              "price": "0",
+              "priceCurrency": "USD"
+            }
+          },
+          {
+            "@type": "FAQPage",
+            "@id": "https://pocketion.com/#faq",
+            "mainEntity": [
+              {
+                "@type": "Question",
+                "name": "Cannot connect after scanning the Desktop QR code?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Ensure Antigravity Desktop is running with Remote Control enabled and your phone has an active Wi-Fi or 5G connection, then scan a fresh QR code in Settings."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "How does Official Cloud Relay work?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "PocketIon connects directly to Antigravity Official Cloud Relay using native Connect-RPC — working across Wi-Fi and 5G without desktop scripts or port forwarding."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "How do Apple Watch approval notifications work?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Install the companion Watch app from the Apple Watch app on iPhone. Active runs and pending command approvals sync automatically to your wrist for one-tap Allow or Deny."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "How do I delete all local credentials and caches?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Open Settings > Sign Out & Disconnect Host in PocketIon to immediately wipe all saved credentials, session cookies, and cached conversations."
+                }
+              }
+            ]
+          }
+        ]
+      }
+    </script>
   </head>
   <body class="bg-obsidian-900 text-slate-100 antialiased selection:bg-blue-500/30 selection:text-blue-100">
     <div id="root"></div>
+    <noscript>
+      <main style="max-width: 760px; margin: 48px auto; padding: 0 20px; font-family: -apple-system, BlinkMacSystemFont, sans-serif; line-height: 1.7;">
+        <h1>PocketIon — Native mobile app for Antigravity</h1>
+        <p>Your personal dev agent that works with Google Antigravity. Pair with Antigravity Desktop or Cloud in one QR scan, track Dynamic Island Live Activities and Android Live Updates, review code diffs, and approve commands with Face ID, fingerprint, or Apple Watch.</p>
+        <h2>Core Highlights</h2>
+        <ul>
+          <li><strong>100% Native:</strong> Built with Swift 6 (iOS &amp; watchOS) and Jetpack Compose Material 3 (Android) backed by a shared Kotlin Multiplatform (KMP) Connect-RPC core — zero WebView bloat.</li>
+          <li><strong>Make Things Simple &amp; Safe:</strong> Zero developer data collection, no ads, and hardware-encrypted Apple Keychain &amp; Android Keystore storage.</li>
+          <li><strong>MIT Open Source:</strong> Independent, unofficial open-source companion app not affiliated with Google LLC.</li>
+        </ul>
+        <nav aria-label="Primary links">
+          <a href="https://pocketion.com/support">Support &amp; Pairing Guide</a> ·
+          <a href="https://pocketion.com/changelog">Changelog</a> ·
+          <a href="https://pocketion.com/privacy">Privacy Policy</a> ·
+          <a href="https://github.com/venciallee/PocketIon">GitHub Repository</a>
+        </nav>
+      </main>
+    </noscript>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

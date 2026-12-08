@@ -9,9 +9,13 @@ export interface LocaleMeta {
 export interface TranslationSchema {
   meta: {
     siteTitle: string;
+    siteDescription: string;
     changelogTitle: string;
+    changelogDescription: string;
     privacyTitle: string;
+    privacyDescription: string;
     supportTitle: string;
+    supportDescription: string;
   };
   nav: {
     home: string;
