@@ -204,6 +204,15 @@ jobs:
           swift --version
           xcrun simctl list runtimes | head -n 20
 
+      - name: Restore Cached SwiftPM Build (AntigravityData)
+        if: needs.plan-and-fast-gates.outputs.run_gate1 == 'true' && needs.plan-and-fast-gates.outputs.is_release != 'true'
+        uses: actions/cache@v4
+        with:
+          path: apps/ios/Packages/AntigravityData/.build
+          key: spm-antigravitydata-macos-26-${{ runner.os }}-${{ hashFiles('apps/ios/Packages/AntigravityData/**') }}
+          restore-keys: |
+            spm-antigravitydata-macos-26-${{ runner.os }}-
+
       - name: "[Gate 1] Swift 6 Package Compilation & XCTest Suite (AntigravityData)"
         if: needs.plan-and-fast-gates.outputs.run_gate1 == 'true'
         run: |
@@ -217,7 +226,16 @@ jobs:
         uses: actions/cache@v4
         with:
           path: shared/umbrella/build/XCFrameworks/debug/AntigravityShared.xcframework
-          key: kmp-xcframework-macos-26-${{ runner.os }}-${{ hashFiles('shared/**', 'gradle/**', 'settings.gradle.kts', 'build.gradle.kts', 'gradle.properties') }}
+          key: kmp-xcf-${{ needs.plan-and-fast-gates.outputs.run_ios_device_build == 'true' && 'full' || 'sim' }}-macos-26-${{ runner.os }}-${{ hashFiles('shared/**', 'gradle/**', 'settings.gradle.kts', 'build.gradle.kts', 'gradle.properties') }}
+
+      - name: Restore Cached Kotlin/Native Toolchain (~/.konan)
+        if: needs.plan-and-fast-gates.outputs.run_gate3_ios_build == 'true' && (steps.kmp-xcf-cache.outputs.cache-hit != 'true' || needs.plan-and-fast-gates.outputs.is_release == 'true')
+        uses: actions/cache@v4
+        with:
+          path: ~/.konan
+          key: konan-macos-26-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml') }}
+          restore-keys: |
+            konan-macos-26-${{ runner.os }}-
 
       - name: Set up JDK 21 for KMP Shared Core
         if: needs.plan-and-fast-gates.outputs.run_gate3_ios_build == 'true' && (steps.kmp-xcf-cache.outputs.cache-hit != 'true' || needs.plan-and-fast-gates.outputs.is_release == 'true')
@@ -232,11 +250,19 @@ jobs:
 
       - name: "[Gate 2.5] Assemble KMP AntigravityShared.xcframework (Ktor Darwin + SKIE)"
         if: needs.plan-and-fast-gates.outputs.run_gate3_ios_build == 'true' && (steps.kmp-xcf-cache.outputs.cache-hit != 'true' || needs.plan-and-fast-gates.outputs.is_release == 'true')
+        env:
+          RUN_IOS_DEVICE_BUILD: ${{ needs.plan-and-fast-gates.outputs.run_ios_device_build }}
+          IS_RELEASE: ${{ needs.plan-and-fast-gates.outputs.is_release }}
         run: |
           set -euo pipefail
           mkdir -p verification/output/real-simulator
           chmod +x ./gradlew
-          ./gradlew :shared:umbrella:assembleAntigravitySharedDebugXCFramework --no-daemon 2>&1 | tee verification/output/real-simulator/kmp-xcframework.log
+          KMP_SIM_ONLY_FLAG=""
+          if [ "${RUN_IOS_DEVICE_BUILD}" != "true" ] && [ "${IS_RELEASE}" != "true" ]; then
+            echo "[PR Fast] Building simulator-only (iosSimulatorArm64) AntigravityShared.xcframework..."
+            KMP_SIM_ONLY_FLAG="-Ppocketion.iosSimulatorOnly=true"
+          fi
+          ./gradlew :shared:umbrella:assembleAntigravitySharedDebugXCFramework ${KMP_SIM_ONLY_FLAG} --build-cache --no-daemon 2>&1 | tee verification/output/real-simulator/kmp-xcframework.log
           ls -la shared/umbrella/build/XCFrameworks/debug/AntigravityShared.xcframework
 
       - name: Install XcodeGen & Pillow (when iOS build / screenshots needed)
@@ -246,11 +272,20 @@ jobs:
           IS_RELEASE: ${{ needs.plan-and-fast-gates.outputs.is_release }}
         run: |
           if ! command -v xcodegen >/dev/null 2>&1; then
-            brew install xcodegen
+            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install xcodegen
           fi
           if [ -n "${SIM_SCREENS_CSV}" ] || [ "${IS_RELEASE}" = "true" ]; then
             python3 -m pip install --break-system-packages --quiet pillow || pip3 install --quiet pillow
           fi
+
+      - name: Restore Cached Xcode DerivedData (PR Fast incremental build)
+        if: needs.plan-and-fast-gates.outputs.run_gate3_ios_build == 'true' && needs.plan-and-fast-gates.outputs.is_release != 'true'
+        uses: actions/cache@v4
+        with:
+          path: .build/DerivedData
+          key: xcode-deriveddata-macos-26-${{ runner.os }}-${{ hashFiles('project.yml', 'apps/ios/**') }}
+          restore-keys: |
+            xcode-deriveddata-macos-26-${{ runner.os }}-
 
       - name: "[Gate 3-5] iOS Pure Compile (PR Fast) or Full Simulator XCUITest + Live App RPC + Screenshots"
         if: needs.plan-and-fast-gates.outputs.run_gate3_ios_build == 'true'

@@ -77,14 +77,13 @@ jobs:
           python3 verification/verify_ui_perf_guardrails.py --self-test
           python3 verification/verify_ui_perf_guardrails.py
 
-      - name: "[PR Fast] Assemble Debug APK, Lint & JVM Unit/Compose E2E Tests"
+      - name: "[PR Fast] Assemble Debug APK & JVM Unit/Compose E2E Tests (Lint runs in parallel)"
         if: (github.event_name != 'pull_request' || steps.plan.outputs.android_unit_and_roborazzi == 'true') && steps.plan.outputs.android_release_and_visual != 'true' && github.event_name == 'pull_request'
         run: |
           set -euo pipefail
           chmod +x ./gradlew
           ./gradlew \
             :apps:android:app:assembleDebug \
-            :apps:android:app:lintDebug \
             :apps:android:app:testDebugUnitTest \
             --no-daemon
 
@@ -125,6 +124,32 @@ jobs:
             apps/android/app/build/outputs/android_ue/
           if-no-files-found: warn
           retention-days: 14
+
+  android-lint:
+    name: Android Lint (PR Fast Parallel)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run Android Lint (Debug)
+        run: |
+          set -euo pipefail
+          chmod +x ./gradlew
+          ./gradlew :apps:android:app:lintDebug --no-daemon
 
   android-emulator-e2e:
     name: Android KVM Emulator Instrumented E2E (Opt-in Full/Release Only)
