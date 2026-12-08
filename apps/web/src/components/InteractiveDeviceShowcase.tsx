@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Check, Eye, Pointer, RotateCcw, XCircle } from 'lucide-react';
 
 import iosHomeImg from '@repo/docs/images/screenshots/ios/ue01-agents-home.png';
@@ -36,6 +36,27 @@ import { useI18n } from '../i18n';
 
 type PlatformId = 'ios' | 'android' | 'watch';
 type SlotIndex = 0 | 1 | 2;
+
+const PLATFORMS: PlatformId[] = ['ios', 'android', 'watch'];
+
+// Retain preloaded Image instances so browsers keep decoded bitmaps warm for 0ms switches
+const PRELOADED_CACHE = new Map<string, HTMLImageElement>();
+
+function preloadAndDecode(urls: string[]) {
+  if (typeof window === 'undefined') return;
+  for (const url of urls) {
+    if (PRELOADED_CACHE.has(url)) continue;
+    const img = new Image();
+    img.decoding = 'async';
+    img.src = url;
+    PRELOADED_CACHE.set(url, img);
+    if (typeof img.decode === 'function') {
+      img.decode().catch(() => {
+        // Ignore decode rejection for browsers that defer offscreen decode
+      });
+    }
+  }
+}
 
 interface Hotspot {
   id: string;
@@ -376,6 +397,38 @@ const PLATFORM_SCREENS: Record<PlatformId, Record<string, ScreenNode>> = {
   watch: WATCH_SCREENS,
 };
 
+const PRIORITY_PRELOAD_URLS = [
+  androidDrawerImg,
+  androidHomeImg,
+  androidChatImg,
+  watchSessionsImg,
+  watchApprovalImg,
+  watchChatImg,
+];
+
+const SECONDARY_PRELOAD_URLS = [
+  iosSearchImg,
+  iosAutomationsImg,
+  iosPermissionsImg,
+  iosOverviewImg,
+  iosAddContextImg,
+  iosModelImg,
+  iosPlanImg,
+  iosDiffImg,
+  iosSettingsImg,
+  androidSearchImg,
+  androidAutomationsImg,
+  androidPermissionsImg,
+  androidAddContextImg,
+  androidModelImg,
+  androidPlanImg,
+  androidDiffImg,
+  androidSettingsImg,
+  watchDevicesImg,
+  watchChangesImg,
+  watchVoiceImg,
+];
+
 function InteractiveScreen({
   screen,
   onNavigate,
@@ -399,11 +452,13 @@ function InteractiveScreen({
 }) {
   return (
     <div className={`group/device ${frameClass}`}>
-      <div className="relative overflow-hidden rounded-[inherit]">
+      <div className="relative overflow-hidden rounded-[inherit] bg-[#0B0D12]">
         <img
           src={screen.src}
           alt={screen.labelEn}
-          className={`block select-none ${imgClass}`}
+          loading="eager"
+          decoding="async"
+          className={`block select-none object-cover ${imgClass}`}
           draggable={false}
         />
 
@@ -427,7 +482,7 @@ function InteractiveScreen({
               height: spot.height,
               WebkitTapHighlightColor: 'transparent',
             }}
-            className={`absolute cursor-pointer touch-manipulation rounded-lg transition-all active:bg-blue-400/30 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 ${
+            className={`absolute cursor-pointer touch-manipulation rounded-lg transition-colors active:bg-blue-400/30 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 ${
               spot.subtle
                 ? 'hover:bg-white/5'
                 : showHotspots
@@ -437,7 +492,6 @@ function InteractiveScreen({
           />
         ))}
 
-        {/* In-page approval feedback overlay */}
         {decision && (
           <button
             type="button"
@@ -499,7 +553,7 @@ function AppleWatchHardwareFrame({
           showHotspots={showHotspots}
           isZh={isZh}
           frameClass="overflow-hidden rounded-[2.45rem] border border-white/[0.16] bg-[#06080D] p-2.5 shadow-[0_24px_60px_-12px_rgba(0,0,0,0.85)] ring-1 ring-inset ring-white/[0.05]"
-          imgClass="w-[206px] rounded-[1.85rem] md:w-[184px] md:rounded-[1.7rem]"
+          imgClass="aspect-[416/496] w-[206px] rounded-[1.85rem] md:w-[184px] md:rounded-[1.7rem]"
         />
       </div>
       <div
@@ -514,12 +568,10 @@ export function InteractiveDeviceShowcase() {
   const { locale } = useI18n();
   const isZh = locale === 'zh-CN';
 
-  // Unified platform tabs across Desktop & Mobile (defaults to iOS)
   const [platform, setPlatform] = useState<PlatformId>('ios');
   const [mobileSlot, setMobileSlot] = useState<SlotIndex>(1);
   const [showHotspots, setShowHotspots] = useState(false);
 
-  // Independent interactive screen state for each of the 3 slots on each platform
   const [slotScreens, setSlotScreens] = useState<Record<PlatformId, [string, string, string]>>({
     ios: ['drawer', 'home', 'chat'],
     android: ['drawer', 'home', 'chat'],
@@ -527,49 +579,71 @@ export function InteractiveDeviceShowcase() {
   });
 
   const [slotDecisions, setSlotDecisions] = useState<
-    Record<PlatformId, ['approve' | 'deny' | null, 'approve' | 'deny' | null, 'approve' | 'deny' | null]>
+    Record<
+      PlatformId,
+      ['approve' | 'deny' | null, 'approve' | 'deny' | null, 'approve' | 'deny' | null]
+    >
   >({
     ios: [null, null, null],
     android: [null, null, null],
     watch: [null, null, null],
   });
 
+  // Preload & decode other platforms immediately after mount, then secondary screens on idle
+  useEffect(() => {
+    const priorityTimer = window.setTimeout(() => {
+      preloadAndDecode(PRIORITY_PRELOAD_URLS);
+    }, 80);
+
+    const idleTimer = window.setTimeout(() => {
+      preloadAndDecode(SECONDARY_PRELOAD_URLS);
+    }, 600);
+
+    return () => {
+      window.clearTimeout(priorityTimer);
+      window.clearTimeout(idleTimer);
+    };
+  }, []);
+
   const activeSlots = PLATFORM_SLOTS[platform];
   const activeScreenKeys = slotScreens[platform];
   const activeDecisions = slotDecisions[platform];
-  const screenMap = PLATFORM_SCREENS[platform];
 
   const isModified = activeSlots.some(
     (slot, idx) =>
       activeScreenKeys[idx] !== slot.defaultScreen || activeDecisions[idx] !== null,
   );
 
-  const handleSlotNavigate = (slotIdx: SlotIndex, target: string) => {
+  const handleSlotNavigate = (targetPlatform: PlatformId, slotIdx: SlotIndex, target: string) => {
     setSlotScreens((prev) => {
-      const nextTuple = [...prev[platform]] as [string, string, string];
+      const nextTuple = [...prev[targetPlatform]] as [string, string, string];
       nextTuple[slotIdx] = target;
-      return { ...prev, [platform]: nextTuple };
+      return { ...prev, [targetPlatform]: nextTuple };
     });
     setSlotDecisions((prev) => {
-      const nextTuple = [...prev[platform]] as [
+      const nextTuple = [...prev[targetPlatform]] as [
         'approve' | 'deny' | null,
         'approve' | 'deny' | null,
         'approve' | 'deny' | null,
       ];
       nextTuple[slotIdx] = null;
-      return { ...prev, [platform]: nextTuple };
+      return { ...prev, [targetPlatform]: nextTuple };
     });
   };
 
-  const handleSlotDecision = (slotIdx: SlotIndex, decision: 'approve' | 'deny' | null) => {
+  const handleSlotDecision = (
+    targetPlatform: PlatformId,
+    slotIdx: SlotIndex,
+    decision: 'approve' | 'deny' | null,
+  ) => {
     setSlotDecisions((prev) => {
-      const nextTuple = [...prev[platform]] as [
+      const nextTuple = [...prev[targetPlatform]] as [
         'approve' | 'deny' | null,
         'approve' | 'deny' | null,
         'approve' | 'deny' | null,
       ];
       nextTuple[slotIdx] = decision;
-      return { ...prev, [platform]: nextTuple };
+      return { ...prev, [targetPlatform]: nextTuple };
     });
   };
 
@@ -591,7 +665,7 @@ export function InteractiveDeviceShowcase() {
   const phoneFrameClass =
     'overflow-hidden rounded-[2.2rem] border border-white/[0.15] bg-[#06080D] p-1.5 shadow-[0_24px_60px_-15px_rgba(0,0,0,0.85)] ring-1 ring-inset ring-white/[0.04]';
   const phoneImgClass =
-    'w-[276px] rounded-[1.75rem] md:h-[492px] md:w-auto md:rounded-[1.7rem]';
+    'aspect-[1206/2622] w-[276px] rounded-[1.75rem] md:w-[226px] md:rounded-[1.7rem]';
 
   return (
     <section className="mx-auto max-w-5xl px-4 pb-16 sm:px-6">
@@ -697,52 +771,74 @@ export function InteractiveDeviceShowcase() {
         )}
       </div>
 
-      {/* 3 Same-Platform Interactive Devices Side-by-Side on Desktop (1 Active Slot on Mobile) */}
-      <div className="flex flex-col items-center justify-center gap-6 md:flex-row md:items-stretch lg:gap-8">
-        {([0, 1, 2] as const).map((slotIdx) => {
-          const screenKey = activeScreenKeys[slotIdx];
-          const screen =
-            screenMap[screenKey] ?? screenMap[activeSlots[slotIdx].defaultScreen];
-          const decision = screenKey === 'chat' ? activeDecisions[slotIdx] : null;
-          const isCenter = slotIdx === 1;
+      {/* Keep all 3 platform panels mounted so iOS / Android / Watch tab switches are 0ms instant */}
+      <div className="md:min-h-[540px]">
+        {PLATFORMS.map((panelPlatform) => {
+          const isCurrent = panelPlatform === platform;
+          const panelSlots = PLATFORM_SLOTS[panelPlatform];
+          const panelKeys = slotScreens[panelPlatform];
+          const panelDecisions = slotDecisions[panelPlatform];
+          const panelMap = PLATFORM_SCREENS[panelPlatform];
 
           return (
-            <figure
-              key={`${platform}-${slotIdx}`}
-              className={`flex-col items-center justify-between ${
-                mobileSlot === slotIdx ? 'flex' : 'hidden md:flex'
-              }`}
+            <div
+              key={panelPlatform}
+              aria-hidden={!isCurrent}
+              className={`${
+                isCurrent ? 'flex' : 'hidden'
+              } flex-col items-center justify-center gap-6 md:min-h-[540px] md:flex-row md:items-center lg:gap-8`}
             >
-              <div className="flex flex-1 items-center justify-center">
-                {platform === 'watch' ? (
-                  <AppleWatchHardwareFrame
-                    screen={screen}
-                    onNavigate={(target) => handleSlotNavigate(slotIdx, target)}
-                    showHotspots={showHotspots}
-                    isZh={isZh}
-                  />
-                ) : (
-                  <InteractiveScreen
-                    screen={screen}
-                    onNavigate={(target) => handleSlotNavigate(slotIdx, target)}
-                    onDecision={(d) => handleSlotDecision(slotIdx, d)}
-                    decision={decision}
-                    onClearDecision={() => handleSlotDecision(slotIdx, null)}
-                    showHotspots={showHotspots}
-                    isZh={isZh}
-                    frameClass={
-                      isCenter
-                        ? `${phoneFrameClass} md:border-blue-500/35`
-                        : phoneFrameClass
-                    }
-                    imgClass={phoneImgClass}
-                  />
-                )}
-              </div>
-              <figcaption className="mt-3.5 text-xs font-medium text-slate-400">
-                {isZh ? screen.labelZh : screen.labelEn}
-              </figcaption>
-            </figure>
+              {([0, 1, 2] as const).map((slotIdx) => {
+                const screenKey = panelKeys[slotIdx];
+                const screen =
+                  panelMap[screenKey] ?? panelMap[panelSlots[slotIdx].defaultScreen];
+                const decision = screenKey === 'chat' ? panelDecisions[slotIdx] : null;
+                const isCenter = slotIdx === 1;
+
+                return (
+                  <figure
+                    key={slotIdx}
+                    className={`flex-col items-center justify-between ${
+                      mobileSlot === slotIdx ? 'flex' : 'hidden md:flex'
+                    }`}
+                  >
+                    <div className="flex flex-1 items-center justify-center">
+                      {panelPlatform === 'watch' ? (
+                        <AppleWatchHardwareFrame
+                          screen={screen}
+                          onNavigate={(target) =>
+                            handleSlotNavigate(panelPlatform, slotIdx, target)
+                          }
+                          showHotspots={showHotspots}
+                          isZh={isZh}
+                        />
+                      ) : (
+                        <InteractiveScreen
+                          screen={screen}
+                          onNavigate={(target) =>
+                            handleSlotNavigate(panelPlatform, slotIdx, target)
+                          }
+                          onDecision={(d) => handleSlotDecision(panelPlatform, slotIdx, d)}
+                          decision={decision}
+                          onClearDecision={() => handleSlotDecision(panelPlatform, slotIdx, null)}
+                          showHotspots={showHotspots}
+                          isZh={isZh}
+                          frameClass={
+                            isCenter
+                              ? `${phoneFrameClass} md:border-blue-500/35`
+                              : phoneFrameClass
+                          }
+                          imgClass={phoneImgClass}
+                        />
+                      )}
+                    </div>
+                    <figcaption className="mt-3.5 text-xs font-medium text-slate-400">
+                      {isZh ? screen.labelZh : screen.labelEn}
+                    </figcaption>
+                  </figure>
+                );
+              })}
+            </div>
           );
         })}
       </div>
