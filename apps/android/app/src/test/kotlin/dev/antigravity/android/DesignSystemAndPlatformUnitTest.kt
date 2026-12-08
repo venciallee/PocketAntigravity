@@ -17,6 +17,8 @@ import dev.antigravity.android.core.platform.LiveUpdateDismissTracker
 import dev.antigravity.android.core.ui.icons.toMaterialIcon
 import dev.antigravity.android.core.ui.theme.AntigravityDesignTokens
 import dev.antigravity.android.ui.chat.formatPlanQuotaLabel
+import dev.antigravity.android.ui.home.hostDeviceMenuGlyphColor
+import dev.antigravity.android.ui.home.hostScopeMenuIconTint
 import dev.antigravity.shared.model.AgentPermissionPreset
 import dev.antigravity.shared.model.AppLanguage
 import dev.antigravity.shared.model.ConversationNotificationEvent
@@ -1008,6 +1010,32 @@ class DesignSystemAndPlatformUnitTest {
         // Closing punctuation and normal CJK/Latin glyphs DO need trailing breathing room after a pill
         for (ch in listOf('）', '，', '。', '中', 'a', ')')) {
             assertTrue("Expected trailing kern before '$ch'", policy.shouldAddTrailingSpacing(ch))
+        }
+    }
+
+    @Test
+    fun hostSwitcherMenuIconsUseBrandPeriwinkleWhenSelectedAcrossThemes() {
+        for (darkTheme in listOf(true, false)) {
+            val colors = AntigravityDesignTokens.extendedColors(darkTheme = darkTheme)
+            assertEquals(colors.accentPeriwinkle, hostScopeMenuIconTint(colors, isSelected = true))
+            assertEquals(colors.inkSecondary, hostScopeMenuIconTint(colors, isSelected = false))
+
+            assertEquals(
+                colors.accentPeriwinkle.copy(alpha = 1.0f),
+                hostDeviceMenuGlyphColor(colors, isOnline = true, isSelected = true),
+            )
+            assertEquals(
+                colors.accentPeriwinkle.copy(alpha = 0.82f),
+                hostDeviceMenuGlyphColor(colors, isOnline = false, isSelected = true),
+            )
+            assertEquals(
+                colors.inkReading.copy(alpha = 0.90f),
+                hostDeviceMenuGlyphColor(colors, isOnline = true, isSelected = false),
+            )
+            assertEquals(
+                colors.inkReading.copy(alpha = 0.48f),
+                hostDeviceMenuGlyphColor(colors, isOnline = false, isSelected = false),
+            )
         }
     }
 }
