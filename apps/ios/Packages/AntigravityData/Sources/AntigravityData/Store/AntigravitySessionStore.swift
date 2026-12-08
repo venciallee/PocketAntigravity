@@ -673,6 +673,24 @@ public final class AntigravitySessionStore {
     public var isPresentingCloudReauthSheet: Bool = false
     public var shouldClearCookiesOnNextCloudReauth: Bool = false
 
+    /// Whether the Home screen should display the amber Google Sign-In expired banner.
+    /// Hidden while a connection handshake or host switch is actively in progress so returning from
+    /// `CloudRelaySignInSheet` (or restoring a session) never flashes a stale expired prompt under a spinner.
+    public var shouldShowHomeCloudReauthBanner: Bool {
+        let usesLiveData = !isVerificationMode || hasPairedBackend || isLiveBackendConnected
+        guard usesLiveData,
+              activeHost.channel == .cloudRelay,
+              !isConnectingToBackend,
+              !isSwitchingHost,
+              connectionLifecyclePhase != .connecting else {
+            return false
+        }
+        return isCloudReauthRequired
+            || connectionStatusText.contains("Expired")
+            || (connectionErrorText?.lowercased().contains("unauthorized") ?? false)
+            || (connectionErrorText?.lowercased().contains("sign-in required") ?? false)
+    }
+
     /// Runtime-discovered compatibility profile for the currently active host.
     public var activeHostCapabilities: HostCapabilityProfile {
         let candidateKeys: [String] = {
@@ -1463,7 +1481,25 @@ public final class AntigravitySessionStore {
         // roster as soon as KMP's `ListInstances` completes (~1 RTT) so the top pill never sits on
         // a placeholder label longer than necessary.
         if isConnectingToBackend {
-            if (snapshot.isCloudRelay || activeHost.channel == .cloudRelay),
+            let isRelaySnapshot = snapshot.isCloudRelay || activeHost.channel == .cloudRelay
+            let isRelayResolvedSyncing = snapshot.isConnecting && (snapshot.statusText?.hasPrefix("Syncing") == true)
+            let didVerifyRelayAuth = isRelaySnapshot
+                && (isRelayResolvedSyncing
+                    || (!snapshot.requiresCloudSignIn
+                        && (!snapshot.availableRelayInstances.isEmpty
+                            || snapshot.isCloudOnline
+                            || snapshot.isConnected)))
+            if didVerifyRelayAuth {
+                isCloudReauthRequired = false
+                isAutomationsAuthExpired = false
+                isPresentingCloudReauthSheet = false
+                shouldClearCookiesOnNextCloudReauth = false
+                connectionErrorText = nil
+                if !snapshot.availableRelayInstances.isEmpty {
+                    availableRelayInstances = snapshot.availableRelayInstances
+                }
+            }
+            if isRelaySnapshot,
                let resolvedName = snapshot.activeHostName?.trimmingCharacters(in: .whitespacesAndNewlines),
                !resolvedName.isEmpty,
                resolvedName != "Antigravity Desktop",

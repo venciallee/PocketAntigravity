@@ -93,7 +93,11 @@ public struct AutomationsViewController: View {
     }
 
     private var isAuthExpired: Bool {
-        store.isAutomationsAuthExpired || store.connectionStatusText == "Google Sign-In Expired"
+        !store.isConnectingToBackend
+            && store.connectionLifecyclePhase != .connecting
+            && (store.isAutomationsAuthExpired
+                || store.isCloudReauthRequired
+                || store.connectionStatusText == "Google Sign-In Expired")
     }
 
     public var body: some View {
@@ -174,11 +178,12 @@ public struct AutomationsViewController: View {
                 targetRelayURLString: targetURL.isEmpty ? SAPISIDHashGenerator.defaultOrigin : targetURL,
                 clearExistingSession: true,
                 onAuthenticated: { cookieHeader, finalURL, detectedAuthUser, detectedRelayApiKey in
-                    isShowingGoogleSignIn = false
                     let effectiveURL = RemoteHostInstance.resolveEffectiveRelayTarget(
                         scannedInput: targetURL,
                         webViewFinalURL: finalURL
                     )
+                    store.beginCloudRelayReauthReconnect(targetRelayURLString: effectiveURL)
+                    isShowingGoogleSignIn = false
                     Task {
                         let ok = await store.connectCloudRelay(
                             relayURLString: effectiveURL,
