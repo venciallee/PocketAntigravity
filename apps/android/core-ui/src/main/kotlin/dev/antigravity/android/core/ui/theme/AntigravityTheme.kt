@@ -27,8 +27,8 @@ import androidx.compose.ui.unit.sp
 
 /**
  * Extended Antigravity semantic design tokens providing 1:1 color & status parity across
- * Matte OLED Obsidian Dark and Light themes, while locking semantic status hues even when
- * Material You Dynamic Color is enabled on Android 12+.
+ * Obsidian Dark (`#090A0D`) and Ion Porcelain Light (`#F3F5FA`) themes, while locking semantic
+ * status hues even when Material You Dynamic Color is enabled on Android 12+.
  */
 @Immutable
 data class AntigravityExtendedColors(
@@ -81,19 +81,19 @@ data class AntigravityExtendedColors(
     val syntaxFunction: Color,
     val syntaxProperty: Color,
     // Additional Rich Markdown & Chrome Tokens
-    val surfaceKbd: Color = if (isDark) Color(0xFF272932) else Color(0xFFECEFF6),
-    val inkKbd: Color = if (isDark) Color(0xFFF0F0F2) else Color(0xFF1E222D),
+    val surfaceKbd: Color = if (isDark) Color(0xFF202738) else Color(0xFFEAEFF8),
+    val inkKbd: Color = if (isDark) Color(0xFFF4F6FB) else Color(0xFF0B0E17),
     val surfaceMarkHighlight: Color = if (isDark) Color(0xFFEBB365).copy(alpha = 0.26f) else Color(0xFFFFE082).copy(alpha = 0.55f),
     val inkMarkHighlight: Color = if (isDark) Color(0xFFFFF3D6) else Color(0xFF4A3000),
-    val surfaceInput: Color = if (isDark) Color(0xFF161820) else Color(0xFFFFFFFF),
-    val surfaceBadge: Color = if (isDark) Color(0xFF22252F) else Color(0xFFE7EBF3),
+    val surfaceInput: Color = if (isDark) Color(0xFF111520) else Color(0xFFFFFFFF),
+    val surfaceBadge: Color = if (isDark) Color(0xFF1D2332) else Color(0xFFE6ECF6),
     val sheetHandle: Color = if (isDark) Color.White.copy(alpha = 0.24f) else Color.Black.copy(alpha = 0.18f),
-    val composerStopBackground: Color = if (isDark) Color(0xFF232429) else Color(0xFFECEEF3),
+    val composerStopBackground: Color = if (isDark) Color(0xFF1D2332) else Color(0xFFEAEFF7),
     val composerStopIcon: Color = if (isDark) Color(0xFFE5534B) else Color(0xFFCF372E),
     val composerOuterRim: Color = if (isDark) Color.White.copy(alpha = 0.055f) else Color.Black.copy(alpha = 0.06f),
-    val composerUserBubble: Color = if (isDark) Color(0xFF18191D) else Color(0xFFE8ECF4),
+    val composerUserBubble: Color = if (isDark) Color(0xFF151A27) else Color(0xFFE6ECF7),
     /** Deep rich cobalt CTA fill for crisp white-label pills (e.g. error card Retry) on tinted surfaces. */
-    val accentCobaltCta: Color = if (isDark) Color(0xFF2B63D9) else Color(0xFF2558C9),
+    val accentCobaltCta: Color = if (isDark) Color(0xFF2B63D9) else Color(0xFF2050CC),
 ) {
     /** Subtle coral surface tint for compact terminal error cards (aligned with iOS `surfaceErrorCardTint`). */
     val surfaceErrorCardTint: Color
@@ -134,104 +134,104 @@ object AntigravityDesignTokens {
     val FabCornerRadius = 16.dp
     val FabSize = 56.dp
 
-    // Locked cross-platform semantic status colors (Dark, UE v2.1 aligned)
+    // Locked cross-platform semantic status colors (Dark, Obsidian Brand aligned)
     private val DarkStatusRunning = Color(0xFF7DA7FF)
     private val DarkStatusWaiting = Color(0xFFF2B866)
     private val DarkStatusDone = Color(0xFF6FD8A6)
     private val DarkStatusError = Color(0xFFF07167)
 
     // Locked cross-platform semantic status colors (Light, WCAG AA >= 4.5:1)
-    private val LightStatusRunning = Color(0xFF2F66E8)
+    private val LightStatusRunning = Color(0xFF255CE6)
     private val LightStatusWaiting = Color(0xFFB86E00)
     private val LightStatusDone = Color(0xFF198754)
     private val LightStatusError = Color(0xFFCF372E)
 
     private val ObsidianDark = AntigravityExtendedColors(
         isDark = true,
-        canvasObsidian = Color(0xFF111113),
-        surfaceObsidian = Color(0xFF161619),
-        surfaceCard = Color(0xFF1B1B1E),
-        surfaceSheet = Color(0xFF1B1B1E),
-        surfacePill = Color(0xFF1B1B1E),
-        surfaceSubtleBox = Color(0xFF212125),
-        surfaceElevated = Color(0xFF212125),
-        surfaceSheetGroup = Color(0xFF212125),
-        surfacePopover = Color(0xFF26262B),
-        surfaceActiveTab = Color(0xFF24324A),
+        canvasObsidian = Color(0xFF090A0D),
+        surfaceObsidian = Color(0xFF0D1017),
+        surfaceCard = Color(0xFF121621),
+        surfaceSheet = Color(0xFF111520),
+        surfacePill = Color(0xFF151A26),
+        surfaceSubtleBox = Color(0xFF171C29),
+        surfaceElevated = Color(0xFF181E2C),
+        surfaceSheetGroup = Color(0xFF181E2C),
+        surfacePopover = Color(0xFF202738),
+        surfaceActiveTab = Color(0xFF22304A),
         cardBorder = Color.White.copy(alpha = 0.08f),
         subtleDivider = Color.White.copy(alpha = 0.07f),
-        accentPeriwinkle = Color(0xFF8DB8FF),
-        accentSecondary = Color(0xFF7DA7FF),
-        inkOnPrimaryCta = Color(0xFF0A0E17),
-        inkOnAmberCta = Color(0xFF0A0E17),
-        pillActiveBackground = Color(0xFF24324A),
-        pillActiveForeground = Color(0xFFE6EEFF),
+        accentPeriwinkle = Color(0xFF8EB4FF),
+        accentSecondary = Color(0xFF7AA5FF),
+        inkOnPrimaryCta = Color(0xFF090D16),
+        inkOnAmberCta = Color(0xFF090D16),
+        pillActiveBackground = Color(0xFF22304A),
+        pillActiveForeground = Color(0xFFE8F0FF),
         statusRunning = DarkStatusRunning,
         statusWaiting = DarkStatusWaiting,
         statusDone = DarkStatusDone,
         statusError = DarkStatusError,
-        inkReading = Color(0xFFF2F2F5),
-        inkLabel = Color(0xFFD6D6DC),
-        inkSecondary = Color(0xFF9A9AA3),
-        inkMuted = Color(0xFF767680),
-        surfaceSelectionTint = Color(0xFF24324A),
-        surfaceAmberTint = Color(0xFF241E14),
-        surfaceCodeBlock = Color(0xFF141417),
-        surfaceInlineCode = Color(0xFF22242B),
-        inkInlineCode = Color(0xFFDCE6FF),
+        inkReading = Color(0xFFF4F6FB),
+        inkLabel = Color(0xFFD3D9E6),
+        inkSecondary = Color(0xFF929AAC),
+        inkMuted = Color(0xFF687287),
+        surfaceSelectionTint = Color(0xFF1A2438),
+        surfaceAmberTint = Color(0xFF221C13),
+        surfaceCodeBlock = Color(0xFF0C0F16),
+        surfaceInlineCode = Color(0xFF1B2130),
+        inkInlineCode = Color(0xFFDCE8FF),
         surfaceDiffAdd = DarkStatusDone.copy(alpha = 0.14f),
         surfaceDiffRemove = DarkStatusError.copy(alpha = 0.14f),
-        ringTrack = Color(0xFF2E2E34),
+        ringTrack = Color(0xFF252D40),
         syntaxComment = Color(0xFF6E768A),
         syntaxKeyword = Color(0xFFC594F6),
         syntaxString = Color(0xFF6FD8A6),
         syntaxNumber = Color(0xFFF2B866),
-        syntaxType = Color(0xFF8DB8FF),
+        syntaxType = Color(0xFF8EB4FF),
         syntaxFunction = Color(0xFF7CC7FF),
         syntaxProperty = Color(0xFFE6A4B4),
     )
 
     private val ObsidianLight = AntigravityExtendedColors(
         isDark = false,
-        canvasObsidian = Color(0xFFF4F5F8),
-        surfaceObsidian = Color(0xFFECEEF4),
+        canvasObsidian = Color(0xFFF3F5FA),
+        surfaceObsidian = Color(0xFFEAEFF8),
         surfaceCard = Color(0xFFFFFFFF),
-        surfaceSheet = Color(0xFFF6F7FA),
-        surfacePill = Color(0xFFE8EBF2),
-        surfaceSubtleBox = Color(0xFFEEF0F6),
-        surfaceElevated = Color(0xFFE6E9F2),
+        surfaceSheet = Color(0xFFF6F8FC),
+        surfacePill = Color(0xFFE6ECF7),
+        surfaceSubtleBox = Color(0xFFECF0F8),
+        surfaceElevated = Color(0xFFE4EAF6),
         surfaceSheetGroup = Color(0xFFFFFFFF),
         surfacePopover = Color(0xFFFFFFFF),
-        surfaceActiveTab = Color(0xFFE3E7F2),
+        surfaceActiveTab = Color(0xFFDFE7F5),
         cardBorder = Color.Black.copy(alpha = 0.09f),
         subtleDivider = Color.Black.copy(alpha = 0.08f),
-        accentPeriwinkle = Color(0xFF2F66E8),
-        accentSecondary = Color(0xFF3B71EE),
+        accentPeriwinkle = Color(0xFF255CE6),
+        accentSecondary = Color(0xFF3268EC),
         inkOnPrimaryCta = Color(0xFFFFFFFF),
         inkOnAmberCta = Color(0xFFFFFFFF),
-        pillActiveBackground = Color(0xFF141720),
+        pillActiveBackground = Color(0xFF0B0E17),
         pillActiveForeground = Color(0xFFFFFFFF),
         statusRunning = LightStatusRunning,
         statusWaiting = LightStatusWaiting,
         statusDone = LightStatusDone,
         statusError = LightStatusError,
-        inkReading = Color(0xFF111318),
-        inkLabel = Color(0xFF272B36),
-        inkSecondary = Color(0xFF5B6170),
-        inkMuted = Color(0xFF64748B),
-        surfaceSelectionTint = Color(0xFFEBF1FF),
+        inkReading = Color(0xFF0B0E17),
+        inkLabel = Color(0xFF222836),
+        inkSecondary = Color(0xFF525B6E),
+        inkMuted = Color(0xFF616B80),
+        surfaceSelectionTint = Color(0xFFE8F0FF),
         surfaceAmberTint = LightStatusWaiting.copy(alpha = 0.10f),
-        surfaceCodeBlock = Color(0xFFF0F2F7),
-        surfaceInlineCode = Color(0xFFE9EDF6),
-        inkInlineCode = Color(0xFF1E46A8),
+        surfaceCodeBlock = Color(0xFFEEF2F9),
+        surfaceInlineCode = Color(0xFFE6ECF7),
+        inkInlineCode = Color(0xFF1B44A6),
         surfaceDiffAdd = LightStatusDone.copy(alpha = 0.12f),
         surfaceDiffRemove = LightStatusError.copy(alpha = 0.12f),
-        ringTrack = Color(0xFFD5DCEB),
+        ringTrack = Color(0xFFD4DDF0),
         syntaxComment = Color(0xFF6A737D),
         syntaxKeyword = Color(0xFF8238C8),
         syntaxString = Color(0xFF177A4A),
         syntaxNumber = Color(0xFFB35C00),
-        syntaxType = Color(0xFF1F57D6),
+        syntaxType = Color(0xFF1E52CC),
         syntaxFunction = Color(0xFF0969DA),
         syntaxProperty = Color(0xFFA6294F),
     )
