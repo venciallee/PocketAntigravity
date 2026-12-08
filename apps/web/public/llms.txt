@@ -8,7 +8,7 @@ PocketIon lets developers connect to Google Antigravity on their computer with a
 ## Key Capabilities
 - **One-Tap QR Pairing**: Scan once to connect across Wi-Fi and 5G with zero desktop scripts or port forwarding.
 - **Lock Screen & Watch Progress**: Real-time progress on iOS Lock Screen / Dynamic Island, Android Live Updates, and Apple Watch.
-- **One-Tap Command Approval**: Approve or deny commands from your phone (Face ID / fingerprint) or Apple Watch.
+- **One-Tap Command Approval**: Approve or deny commands in a tap from your phone or Apple Watch.
 - **Code Changes & Offline Demo**: Review changed files, manage Automations, or try Offline Demo Mode with zero network activity.
 - **Make Things Simple and Safe**: No ads ever, minimal to zero analytics, and credentials encrypted locally in Apple Keychain and Android Keystore.
 
