@@ -13,9 +13,9 @@ subtitleZh: "专为 Antigravity 做的原生移动端 App，也是我心目中 P
 <!-- lang:en -->
 ## It Started When I Stepped Away From My Desk
 
-The first time I tried **Gemini Carbon**, its logic was so sharp I was instantly hooked. Worse—or better—Antigravity's token quota lasts so long that even when I'm out and about, I can't stop myself from wanting to cook up more AI slo... I mean, AI products.
+The first time I tried **Gemini Carbon**, its sharp logic made coding feel effortless. On top of that, Antigravity's generous token quota kept me wanting to build more AI slo... I mean, AI products even when I was away from my desk.
 
-The catch hit the moment I walked away from my desk: **Antigravity still had no mobile app**. Sitting on a train or grabbing coffee, I couldn't check if a long task had finished, skim a quick diff, or tap "Approve" when it paused on a terminal prompt—not without wrestling a cramped desktop web page on a tiny screen.
+There was just one catch: **Antigravity still had no mobile app**. Sitting on a train or grabbing coffee, I couldn't check if a long task had finished, skim a quick diff, or tap "Approve" when it paused on a terminal prompt—not without wrestling a cramped desktop web page on a tiny screen.
 
 From day one, I wanted a mobile app so I could push Antigravity to keep working from anywhere. After 2–3 weeks of iterating and bug-hunting, **PocketIon** is finally here—and I've actually been using the iOS app for my own development over the past two weeks. BTW, nearly 99% of the code, UI, and workflows were built by **Gemini Neon** and **Carbon**.
 
@@ -43,7 +43,7 @@ Over the past two weeks of building on the move, four things turned into daily h
 
 **Voice Dispatch & Offline Queue** — Dictate an idea while walking. Even if you step into an elevator and lose signal, your message queues locally and delivers automatically once you're back online.
 
-::media-placeholder[PocketIon Product Demo Video (Coming Soon) | Still putting the final polish on our Obsidian Dark & Ion Porcelain brand palette—a full hands-on demo video and fresh screenshots will land right here once locked in. | 01 · Live Activity & Home | 02 · Code Diff Review | 03 · Watch Approval]
+![DEMO · POCKETION IN ACTION — 18-second hands-on walkthrough in Ion Porcelain & Obsidian Dark: quick dispatch, model quota & safe permissions, voice input, and live execution timeline.](./assets/pocketion-demo.mp4)
 
 ## Architecture: Client-Only & Native
 
@@ -76,19 +76,19 @@ If you'd love to drive **Gemini Carbon** and **Neon** right from your phone, fol
 `Powered by Gemini Neon`
 
 <!-- lang:zh-CN -->
-## 一切都从“离开电脑就手痒”开始
+## 一切都从离开电脑开始
 
-第一次用 **Gemini Carbon** 写代码的时候，它那个清晰的逻辑直接把我用上头了。更要命的是，Antigravity 的 token 额度又特别耐用，搞得我连出门在外都忍不住手痒，总想着顺手再搓点 AI Slo... 咳，AI 产品。
+第一次用 **Gemini Carbon** 写代码的时候，它清晰的逻辑让我用得很顺手。加上 Antigravity 的 token 额度又特别耐用，出门在外也总想着顺手再搓点 AI Slo... 咳，AI 产品。
 
-结果一离开电脑就傻眼了：**Antigravity 一直没有移动端 App**。人在外面喝着咖啡或者坐地铁，心里惦记着电脑上那个任务跑完没有、代码改得靠不靠谱，或者它是不是又卡在某个确认弹窗那儿干等——拿手机浏览器硬抠桌面网页？试过一次就彻底劝退了。
+但有个挺现实的问题：**Antigravity 一直没有移动端 App**。人在外面喝着咖啡或者坐地铁，心里惦记着电脑上那个任务跑完没有、代码改得靠不靠谱，或者它是不是又卡在某个确认弹窗那儿干等——拿手机浏览器硬抠桌面网页？试过一次就劝退了。
 
-既然从 Day One 就想要一个在哪都能 Push Antigravity 干活的移动端，干脆自己动手做一个。折腾了 2～3 周，拉着 **Gemini Carbon** 和 **Neon** 一路迭代修 Bug，居然真把 **PocketIon** 搓出来了。最近两周我自己也经常直接用 PocketIon iOS 版在开发。BTW，差不多 99% 的代码、UI 和工作流，都是 Neon 和 Carbon 搞出来的。
+既然从 Day One 就想要一个在哪都能 Push Antigravity 干活的移动端，干脆自己动手做一个。折腾了 2～3 周，拉着 **Gemini Carbon** 和 **Neon** 一路迭代修 Bug，终于把 **PocketIon** 搓好了。最近两周我自己也经常直接用 PocketIon iOS 版在开发。BTW，差不多 99% 的代码、UI 和工作流，都是 Neon 和 Carbon 搞出来的。
 
 今天正式介绍 **PocketIon**——一个完全开源（MIT）的 Antigravity 第三方原生移动客户端（和 Google 没啥关系，纯为爱发电）。离开电脑的时候，你照样可以在手机和手表上看实时进度、审阅 Diff、顺手审批命令。iOS 准备提审了，Android 和 Apple Watch 还需要再测一测，不过估计也快了。
 
 ## Make Things Simple & Safe
 
-在 iOS 和 Android 上用这种工具，无非就图三件事：**简单、易用、有安全感**。这也是我做 PocketIon 一直死守的第一原则——**Make Things Simple & Safe**。
+在 iOS 和 Android 上用这种工具，无非就图三件事：**简单、易用、有安全感**。这也是我做 PocketIon 坚持的首要原则——**Make Things Simple & Safe**。
 
 先说“简单”。为了把交互压到足够简洁，这块花了我不少精力给 AI 纠偏——用过 AI 写界面的都懂，它确实太能写了，一不留神就给你塞满各种花里胡哨的按钮。但好不好使，自己出门真用几天就知道了，用不上的统统砍掉。配对也一样，多亏了 Antigravity 本来就支持的 Remote Control 后端能力，一键扫码就能直接用，省了一大堆折腾。
 
@@ -108,11 +108,11 @@ If you'd love to drive **Gemini Carbon** and **Neon** right from your phone, fol
 
 **语音派活，断网也不丢**——路上突然冒出个想法，直接开口说就行；就算刚好进电梯断了网，消息也会先存在本地，有信号自动补发。
 
-::media-placeholder[PocketIon 实机演示视频（即将补上） | 最近还在微调品牌色（曜石黑 & 冷瓷冰川白），定稿后第一时间录个完整实机视频和高清截图放这里。 | 01 · Live Activity & Home | 02 · Code Diff Review | 03 · Watch Approval]
+![DEMO · POCKETION 实机演示 — 18 秒快速上手：冷瓷冰川白与曜石黑双主题、快速派活、模型额度与安全权限、语音输入及实时执行时间线。](./assets/pocketion-demo.mp4)
 
 ## 背后的架构：够轻，也够原生
 
-架构上我的思路很克制：**复用 Antigravity 的 Remote Control 能力，保持纯客户端，能力和架构尽量最小化**。
+架构上沿用比较克制的思路：**复用 Antigravity 的 Remote Control 能力，保持纯客户端，能力和架构尽量最小化**。
 
 先看连接方式。PocketIon 自己不搭任何中转服务器，手机和手表直接通过 Antigravity 官方的 **Remote Control（Cloud Relay）**连回你的电脑或云端，代码和账号全程不经过第三方。而且客户端直接走轻量二进制协议，不用套桌面网页壳，传输体积小了约 65%，出门用 5G 也省心。
 
@@ -126,7 +126,7 @@ If you'd love to drive **Gemini Carbon** and **Neon** right from your phone, fol
 
 能随时 Push Antigravity 干活只是开始。后面我主要想把三件事做扎实：
 
-第一是**把更多设备铺开**——先把 **Android** 和 **Apple Watch** 测稳上线，后面也会适配 **iPhone Duo** 的双屏体验。第二是**继续抠性能和连接稳定性**，把冷启动、长对话滚动，还有进出地铁、Wi-Fi 和 5G 切换时的无感重连再打磨一遍。
+第一是**支持更多平台和设备**——先把 **Android** 和 **Apple Watch** 测稳上线，后面也会适配 **iPhone Duo** 的双屏体验。第二是**继续抠性能和连接稳定性**，把冷启动、长对话滚动，还有进出地铁、Wi-Fi 和 5G 切换时的无感重连再打磨打磨。
 
 第三件事是我最近最兴奋的方向：**Personal Dev Agent with Antigravity**。现在的 PocketIon 还更像一个遥控器，你发消息、电脑干活；下一步我想引入**“端云”双 Agent 架构**——手机端常驻一个轻量的端侧 Agent，平时帮你盯着进度、把一堆文件改动总结成几句大白话，或者把你随口说的想法理清楚，再交给云端和 PC 端的 **Antigravity** 去干重活。配合这套架构，后面整个 UE 也会大改一版，重点优化 Personal Dev Agent 的产品能力和体验。
 

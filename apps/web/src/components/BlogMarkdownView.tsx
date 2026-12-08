@@ -192,12 +192,17 @@ export function BlogMarkdownView({ content, resolveAsset }: BlogMarkdownViewProp
             key={`video-${i}`}
             className="brand-card-shadow my-8 overflow-hidden rounded-2xl border border-brand-border bg-brand-card"
           >
+            {figHeader && (
+              <div className="border-b border-brand-border px-5 py-3 font-mono text-[12px] font-semibold tracking-wide text-brand-ink">
+                {figHeader}
+              </div>
+            )}
             <video
               src={resolvedSrc}
               controls
               playsInline
               preload="metadata"
-              className="block w-full bg-black"
+              className="block w-full bg-[#090A0D]"
             />
             {figCaption && (
               <figcaption className="border-t border-brand-border px-5 py-3 text-[13px] leading-relaxed text-brand-inkSec">
@@ -226,7 +231,7 @@ export function BlogMarkdownView({ content, resolveAsset }: BlogMarkdownViewProp
               <img
                 src={resolvedSrc}
                 alt={rawAlt}
-                loading="lazy"
+                decoding="async"
                 className="block h-auto w-full"
               />
             </button>

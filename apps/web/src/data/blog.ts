@@ -22,12 +22,19 @@ const markdownModules = import.meta.glob('@repo/docs/blog/*/index.md', {
 }) as Record<string, string>;
 
 const assetModules = import.meta.glob(
-  '@repo/docs/blog/*/assets/*.{png,jpg,jpeg,webp,gif,svg,mp4,webm,mov}',
+  '@repo/docs/blog/*/assets/*.{png,jpg,jpeg,webp,gif,mp4,webm,mov}',
   {
+    query: '?url',
     import: 'default',
     eager: true,
   },
 ) as Record<string, string>;
+
+const svgAssetModules = import.meta.glob('@repo/docs/blog/*/assets/*.svg', {
+  query: '?raw',
+  import: 'default',
+  eager: true,
+}) as Record<string, string>;
 
 function stripQuotes(value: string): string {
   const trimmed = value.trim();
@@ -67,17 +74,32 @@ function extractFolderName(filePath: string): string {
   return match ? match[1] : filePath;
 }
 
+function svgToDataUrl(rawSvg: string): string {
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(rawSvg.trim())}`;
+}
+
+function registerAsset(
+  map: Map<string, Record<string, string>>,
+  assetPath: string,
+  url: string,
+) {
+  const match = /docs\/blog\/([^/]+)\/assets\/(.+)$/.exec(assetPath);
+  if (!match) return;
+  const [, folder, filename] = match;
+  const existing = map.get(folder) ?? {};
+  existing[filename] = url;
+  existing[`./assets/${filename}`] = url;
+  existing[`assets/${filename}`] = url;
+  map.set(folder, existing);
+}
+
 function buildAssetsByFolder(): Map<string, Record<string, string>> {
   const map = new Map<string, Record<string, string>>();
   for (const [assetPath, url] of Object.entries(assetModules)) {
-    const match = /docs\/blog\/([^/]+)\/assets\/(.+)$/.exec(assetPath);
-    if (!match) continue;
-    const [, folder, filename] = match;
-    const existing = map.get(folder) ?? {};
-    existing[filename] = url;
-    existing[`./assets/${filename}`] = url;
-    existing[`assets/${filename}`] = url;
-    map.set(folder, existing);
+    registerAsset(map, assetPath, url);
+  }
+  for (const [assetPath, rawSvg] of Object.entries(svgAssetModules)) {
+    registerAsset(map, assetPath, svgToDataUrl(rawSvg));
   }
   return map;
 }
