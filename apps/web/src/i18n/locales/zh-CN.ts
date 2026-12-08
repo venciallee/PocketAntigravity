@@ -3,9 +3,17 @@ import type { TranslationSchema } from '../types';
 export const zhCN: TranslationSchema = {
   meta: {
     siteTitle: 'PocketIon — Antigravity 原生移动客户端',
+    siteDescription:
+      '你的个人研发 Agent，原生支持 Google Antigravity。MIT 开源 iOS、Apple Watch 与 Android 客户端，支持灵动岛、Diff 评审与生物识别审批。',
     changelogTitle: '更新日志 — PocketIon',
+    changelogDescription:
+      'PocketIon iOS、Apple Watch 与 Android 三端的版本发布记录、更新说明与实机截图。',
     privacyTitle: '隐私政策 — PocketIon',
+    privacyDescription:
+      'PocketIon 零开发者数据收集隐私政策：无后端服务器、无广告追踪，凭据仅存于系统 Keychain 与 Android Keystore。',
     supportTitle: '帮助与免责声明 — PocketIon',
+    supportDescription:
+      'PocketIon 扫码配对指南、Official Cloud Relay 常见问题解答与独立开源客户端免责声明。',
   },
   nav: {
     home: '首页',
