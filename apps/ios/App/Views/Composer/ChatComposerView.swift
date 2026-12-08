@@ -1773,7 +1773,7 @@ public struct ChatComposerView: View {
             let targetUri: String
             if mentionWorkspaceUri.hasPrefix("cloud://") || mentionWorkspaceUri.isEmpty {
                 targetUri = store.isVerificationMode
-                    ? "file:///Users/wl/code/ledger-svc/\(cleanFile)"
+                    ? "file:///Users/dev/code/ledger-svc/\(cleanFile)"
                     : "antigravity://file/\(cleanFile)"
             } else {
                 let rawPath = mentionWorkspaceUri

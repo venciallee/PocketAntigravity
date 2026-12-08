@@ -620,7 +620,7 @@ public object AntigravityCloudDetector {
             val tail = decoded.drop("cloud://".length).trim('/')
             return isNoProjectSlug(tail)
         }
-        if (lower == "file:///users/wl/code/workspace") {
+        if (lower == "file:///users/dev/code/workspace") {
             return true
         }
         val fsPath: String? = when {
