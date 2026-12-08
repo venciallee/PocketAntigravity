@@ -1,6 +1,6 @@
 {
   "specVersion": "2.1.0",
-  "project": "PocketAntigravity-Android",
+  "project": "PocketIon-Android",
   "targetPlatform": {
     "os": "Android 10+ (API 29..36)",
     "kotlinVersion": "2.1.21",

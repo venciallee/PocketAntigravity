@@ -114,7 +114,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private const val PRIVACY_POLICY_URL: String =
-    "https://github.com/venciallee/PocketAntigravity/blob/main/PRIVACY.md"
+    "https://github.com/venciallee/PocketIon/blob/main/PRIVACY.md"
 
 /**
  * Flattened Material 3 Mobile Settings screen (`UE15_SETTINGS`) aligned with

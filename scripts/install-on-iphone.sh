@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# PocketAntigravity — Build, Sign & Install on Physical iPhone + Start Live Bridge
+# PocketIon — Build, Sign & Install on Physical iPhone + Start Live Bridge
 # Usage on your Mac (with iPhone connected via USB or same Wi-Fi):
 #   bash scripts/install-on-iphone.sh
 # Optional overrides:
@@ -740,7 +740,7 @@ for root, filter_project_prefix in search_roots:
         if filter_project_prefix and os.path.abspath(dirpath) == os.path.abspath(root):
             dirnames[:] = [
                 d for d in dirnames
-                if d.lower().startswith("pocketantigravity") or d in ("Build", "Products", "Debug-iphoneos")
+                if d.lower().startswith(("pocketion", "pocketantigravity")) or d in ("Build", "Products", "Debug-iphoneos")
             ]
         else:
             dirnames[:] = [

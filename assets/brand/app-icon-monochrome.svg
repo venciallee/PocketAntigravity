@@ -1,6 +1,6 @@
 <!--
   PocketIon — Monochrome Brand Silhouette Master (Single Source of Truth)
-  Copyright (c) 2026 PocketAntigravity Contributors. All rights reserved.
+  Copyright (c) 2026 PocketIon Contributors. All rights reserved.
   Drives iOS Tinted AppIcon, shared iOS/Watch/Extension SwiftUI brand marks,
   Android 13+ Material You monochrome adaptive icon, and Android 24dp status-bar notification icon.
   Tag inner inline-safe elements with data-role="core" so tiny badges (e.g., inside progress rings)
