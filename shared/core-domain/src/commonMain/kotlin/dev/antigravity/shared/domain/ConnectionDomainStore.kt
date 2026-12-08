@@ -708,6 +708,7 @@ public class ConnectionDomainStore(
                 hasPairedBackend = true,
                 isConnected = false,
                 isConnecting = true,
+                requiresCloudSignIn = if (!isRestoringSaved) false else prev.requiresCloudSignIn,
                 errorText = null,
                 statusText = "Connecting · $displayHost...",
                 lifecyclePhase = ConnectionLifecyclePhase.Connecting,
@@ -966,6 +967,7 @@ public class ConnectionDomainStore(
         _state.update {
             it.copy(
                 isConnecting = true,
+                requiresCloudSignIn = if (hasFreshExplicitAuthCookies) false else it.requiresCloudSignIn,
                 errorText = null,
                 statusText = "Connecting · $cleanInitialHostName...",
                 lifecyclePhase = ConnectionLifecyclePhase.Connecting,
@@ -1024,6 +1026,8 @@ public class ConnectionDomainStore(
                     _state.update { prev ->
                         if (connectGeneration != generation) return@update prev
                         prev.copy(
+                            requiresCloudSignIn = false,
+                            errorText = null,
                             activeHost = resolvedHost,
                             knownHosts = mergeHostList(
                                 existing = prev.knownHosts.filterNot { it.instanceId == "unpaired" },

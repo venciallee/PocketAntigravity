@@ -92,8 +92,12 @@ public struct RemotePairingViewController: View {
             || (!isDemoMode && store.isDeviceNetworkReachable && store.isLiveBackendConnected && store.activeHost.isOnline)
         let isCloudOnlyOnline = !store.isVerificationMode && !isOnlineConnected && store.isCloudOnlyConnected
         let isOfflinePaired = !store.isVerificationMode && store.hasPairedBackend && !isOnlineConnected && !isCloudOnlyOnline
-        let isGoogleAuthExpired = store.activeHost.channel == .cloudRelay
-            && (store.connectionStatusText.contains("Expired")
+        let isGoogleAuthExpired = !store.isConnectingToBackend
+            && !store.isSwitchingHost
+            && store.connectionLifecyclePhase != .connecting
+            && store.activeHost.channel == .cloudRelay
+            && (store.isCloudReauthRequired
+                || store.connectionStatusText.contains("Expired")
                 || (store.connectionErrorText?.lowercased().contains("unauthorized") ?? false))
 
         let isUnpaired = !store.isVerificationMode
@@ -866,10 +870,15 @@ public struct RemotePairingViewController: View {
                 let targetRelayURL = pendingRelayURL.isEmpty ? SAPISIDHashGenerator.defaultOrigin : pendingRelayURL
                 CloudRelaySignInSheet(
                     targetRelayURLString: targetRelayURL,
-                    clearExistingSession: isGoogleAuthExpired,
+                    clearExistingSession: store.shouldClearCookiesOnNextCloudReauth,
                     onAuthenticated: { cookieHeader, finalURL, detectedAuthUser, detectedRelayApiKey in
                         // Defer connect + root/navigation transition until `onDismiss` fires so
                         // UIKit completes sheet teardown cleanly before the presenter can unmount.
+                        let effectiveURL = RemoteHostInstance.resolveEffectiveRelayTarget(
+                            scannedInput: targetRelayURL,
+                            webViewFinalURL: finalURL
+                        )
+                        store.beginCloudRelayReauthReconnect(targetRelayURLString: effectiveURL)
                         pendingCloudSignInPayload = PendingCloudSignInPayload(
                             targetRelayURL: pendingRelayURL,
                             cookieHeader: cookieHeader,

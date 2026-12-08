@@ -40,8 +40,8 @@
 
 ## 3. Authentication & Authorization (`SEC-AUTH-*`)
 
-### `SEC-AUTH-001` — Biometric / Face ID Authorization Bypass (`P0`)
-- Flag Face ID / Touch ID / BiometricPrompt flows that fail open (proceed on cancel/error/unavailable), rely solely on a mutable client boolean that can be skipped by another call path, or fail to bind approval to the exact `interactionId` / command digest.
+### `SEC-AUTH-001` — Command Approval Authorization Bypass (`P0`)
+- Flag command approval flows that fail open (proceed on cancel/error/unavailable), rely solely on a mutable client boolean that can be skipped by another call path, or fail to bind approval to the exact `interactionId` / command digest.
 
 ### `SEC-AUTH-002` — Incomplete Logout & Host-Switch Cleanup (`P1`)
 - Unpairing, logging out, or switching paired hosts must clear Keychain secrets, in-memory session caches, App Group shared bridge state (`SharedAppGroupBridge`), URLCache/cookies, durable outbox items, and active Live Activities.

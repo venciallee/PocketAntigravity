@@ -1,6 +1,10 @@
 package dev.antigravity.android.ui.pairing
 
 import android.annotation.SuppressLint
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -21,10 +25,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -44,6 +46,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -57,6 +60,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -64,17 +68,22 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.antigravity.android.core.platform.CloudRelayCookieBridge
 import dev.antigravity.android.core.ui.components.AntigravitySurfaceCard
 import dev.antigravity.android.core.ui.theme.LocalAppLanguage
 import dev.antigravity.android.core.ui.theme.antigravityColors
 import dev.antigravity.android.core.ui.theme.tr
+import dev.antigravity.shared.model.AppLanguage
 import dev.antigravity.shared.model.RemoteHostInstance
 import dev.antigravity.shared.protocol.SapisidHashGenerator
 
@@ -88,6 +97,11 @@ data class CloudRelayCapturedSession(
     val finalUrl: String? = null,
 )
 
+private data class WebViewLoadErrorMeta(
+    val errorCode: Int?,
+    val rawDescription: String?,
+)
+
 /**
  * Full-screen Material 3 Google Cloud Relay WebView sign-in modal with 1:1 feature parity
  * against iOS `CloudRelaySignInSheet`:
@@ -95,10 +109,11 @@ data class CloudRelayCapturedSession(
  * - Injects a `fetch`/`XMLHttpRequest` interceptor capturing the exact `ApiService` `X-Goog-Api-Key`,
  *   `X-Goog-AuthUser`, and `?key=` query parameter while ignoring unrelated telemetry hosts.
  * - Normalizes `antigravity.google` -> `antigravity.google.com` for cookie extraction.
- * - Applies two-phase capture timers (10s loading ceiling + 4.5s post-load grace) so slow VPN loads never dismiss early or stall login.
- * - Surfaces navigation errors with Retry and Reset Cookies actions instead of hanging silently.
+ * - Applies two-phase capture timers (8s loading ceiling + 2.5s post-load grace) so slow VPN loads never dismiss early or stall login.
+ * - Surfaces actionable bilingual navigation errors, collapses the bottom progress strip on failure,
+ *   and automatically retries when network/VPN connectivity recovers or the app resumes.
  */
-@SuppressLint("SetJavaScriptEnabled")
+@SuppressLint("SetJavaScriptEnabled", "MissingPermission")
 @Composable
 fun CloudRelaySignInScreen(
     targetRelayUrl: String = SapisidHashGenerator.DEFAULT_ORIGIN,
@@ -108,6 +123,8 @@ fun CloudRelaySignInScreen(
 ) {
     val colors = MaterialTheme.antigravityColors
     val lang = LocalAppLanguage.current
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val normalizedUrl = remember(targetRelayUrl) { normalizeRelayStartUrl(targetRelayUrl) }
     val targetHost = remember(normalizedUrl) {
         runCatching { Uri.parse(normalizedUrl).host }.getOrNull()?.takeIf { it.isNotBlank() }
@@ -116,12 +133,20 @@ fun CloudRelaySignInScreen(
 
     var currentUrl by remember { mutableStateOf(normalizedUrl) }
     var isLoading by remember { mutableStateOf(true) }
-    var loadErrorText by remember { mutableStateOf<String?>(null) }
+    var loadErrorMeta by remember { mutableStateOf<WebViewLoadErrorMeta?>(null) }
     var transientStatusHint by remember { mutableStateOf<String?>(null) }
     var overflowMenuExpanded by remember { mutableStateOf(false) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
+    val loadErrorText = remember(loadErrorMeta, lang) {
+        loadErrorMeta?.let { meta ->
+            formatCloudRelayWebViewError(meta.errorCode, meta.rawDescription, lang)
+        }
+    }
+
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    val autoRetryGate = remember { CloudRelayAndroidAutoRetryGate() }
+    var pendingAutoRetryRunnable by remember { mutableStateOf<Runnable?>(null) }
     val stateHolder = remember(targetHost) {
         CloudRelayWebCaptureState(
             targetHost = targetHost,
@@ -129,6 +154,41 @@ fun CloudRelaySignInScreen(
             onAuthenticated = onAuthenticated,
         )
     }
+    SideEffect {
+        stateHolder.appLanguage = lang
+    }
+
+    fun cancelPendingAutoRetry() {
+        pendingAutoRetryRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingAutoRetryRunnable = null
+    }
+
+    fun triggerReload(resetAutoRetryBudget: Boolean) {
+        cancelPendingAutoRetry()
+        if (resetAutoRetryBudget) {
+            autoRetryGate.resetAfterManualActionOrSuccess()
+        }
+        loadErrorMeta = null
+        isLoading = true
+        val reloadTarget = currentUrl.takeIf {
+            it.startsWith("https://", ignoreCase = true) || it.startsWith("http://", ignoreCase = true)
+        } ?: normalizedUrl
+        webViewRef?.loadUrl(reloadTarget)
+    }
+
+    fun scheduleCoalescedAutoRetry(reason: String) {
+        cancelPendingAutoRetry()
+        val runnable = Runnable {
+            pendingAutoRetryRunnable = null
+            if (!stateHolder.hasCompleted && loadErrorMeta != null && !isLoading) {
+                Log.i(CLOUD_RELAY_SIGNIN_LOG_TAG, "Auto-retrying WebView load after recovery ($reason)")
+                triggerReload(resetAutoRetryBudget = false)
+            }
+        }
+        pendingAutoRetryRunnable = runnable
+        mainHandler.postDelayed(runnable, AUTO_RETRY_SETTLE_DELAY_MS)
+    }
+
     val displayHost = remember(currentUrl, targetHost) {
         runCatching { Uri.parse(currentUrl).host }
             .getOrNull()
@@ -136,8 +196,78 @@ fun CloudRelaySignInScreen(
             ?: targetHost
     }
 
-    DisposableEffect(stateHolder) {
+    DisposableEffect(lifecycleOwner, context, stateHolder) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> autoRetryGate.recordOnPause()
+                Lifecycle.Event.ON_RESUME -> {
+                    if (autoRetryGate.shouldAutoRetryOnResume(
+                            hasActiveError = loadErrorMeta != null,
+                            isLoading = isLoading,
+                            didCompleteCapture = stateHolder.hasCompleted,
+                        )
+                    ) {
+                        scheduleCoalescedAutoRetry("lifecycle-resume")
+                    }
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+
+        val connectivityManager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        val networkCallback = object : ConnectivityManager.NetworkCallback() {
+            private fun dispatchCapabilities(network: Network, caps: NetworkCapabilities?) {
+                val hasInternet = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+                val hasVpn = caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+                val hasWifi = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+                val hasCell = caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
+                val sig = "$network:$hasInternet:$hasVpn:$hasWifi:$hasCell"
+                mainHandler.post {
+                    if (autoRetryGate.shouldAutoRetryOnNetworkSignature(
+                            isSatisfied = hasInternet,
+                            signature = sig,
+                            hasActiveError = loadErrorMeta != null,
+                            isLoading = isLoading,
+                            didCompleteCapture = stateHolder.hasCompleted,
+                        )
+                    ) {
+                        scheduleCoalescedAutoRetry("network-$sig")
+                    }
+                }
+            }
+
+            override fun onAvailable(network: Network) {
+                val caps = runCatching { connectivityManager?.getNetworkCapabilities(network) }.getOrNull()
+                dispatchCapabilities(network, caps)
+            }
+
+            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                dispatchCapabilities(network, networkCapabilities)
+            }
+
+            override fun onLost(network: Network) {
+                mainHandler.post {
+                    autoRetryGate.shouldAutoRetryOnNetworkSignature(
+                        isSatisfied = false,
+                        signature = "lost:$network",
+                        hasActiveError = loadErrorMeta != null,
+                        isLoading = isLoading,
+                        didCompleteCapture = stateHolder.hasCompleted,
+                    )
+                }
+            }
+        }
+        val registeredCallback = runCatching {
+            connectivityManager?.registerDefaultNetworkCallback(networkCallback) != null
+        }.getOrDefault(false)
+
         onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            if (registeredCallback) {
+                runCatching { connectivityManager?.unregisterNetworkCallback(networkCallback) }
+            }
+            cancelPendingAutoRetry()
             stateHolder.cancelPendingTimers(mainHandler)
             webViewRef?.stopLoading()
             webViewRef?.destroy()
@@ -164,6 +294,7 @@ fun CloudRelaySignInScreen(
         ) {
             Surface(
                 onClick = {
+                    cancelPendingAutoRetry()
                     stateHolder.cancelPendingTimers(mainHandler)
                     onCancel()
                 },
@@ -256,9 +387,7 @@ fun CloudRelaySignInScreen(
                         },
                         onClick = {
                             overflowMenuExpanded = false
-                            loadErrorText = null
-                            isLoading = true
-                            webViewRef?.reload()
+                            triggerReload(resetAutoRetryBudget = true)
                         },
                         modifier = Modifier.testTag("btn-relay-signin-reload"),
                     )
@@ -305,8 +434,11 @@ fun CloudRelaySignInScreen(
                         },
                         onClick = {
                             overflowMenuExpanded = false
+                            cancelPendingAutoRetry()
+                            autoRetryGate.resetAfterManualActionOrSuccess()
                             transientStatusHint = lang.t("Clearing Google cookies...", "正在清除 Google Cookie…")
-                            loadErrorText = null
+                            loadErrorMeta = null
+                            isLoading = true
                             CloudRelayCookieBridge.clearGoogleCookies {
                                 mainHandler.post {
                                     stateHolder.resetForRetry()
@@ -359,9 +491,7 @@ fun CloudRelaySignInScreen(
                     )
                     TextButton(
                         onClick = {
-                            loadErrorText = null
-                            isLoading = true
-                            webViewRef?.loadUrl(normalizedUrl)
+                            triggerReload(resetAutoRetryBudget = true)
                         },
                     ) {
                         Text(tr("Retry", "重试"), color = colors.statusWaiting)
@@ -378,8 +508,8 @@ fun CloudRelaySignInScreen(
         ) {
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
-                factory = { context ->
-                    WebView(context).apply {
+                factory = { ctx ->
+                    WebView(ctx).apply {
                         webViewRef = this
                         val cookieManager = CookieManager.getInstance()
                         cookieManager.setAcceptCookie(true)
@@ -423,12 +553,13 @@ fun CloudRelaySignInScreen(
                         webViewClient = object : WebViewClient() {
                             override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                                 super.onPageStarted(view, url, favicon)
+                                cancelPendingAutoRetry()
                                 if (!url.isNullOrBlank()) {
                                     currentUrl = url
                                     stateHolder.updateLatestUrl(url)
                                 }
                                 isLoading = true
-                                loadErrorText = null
+                                loadErrorMeta = null
                                 val liveHost = runCatching { Uri.parse(url.orEmpty()).host }
                                     .getOrNull()
                                     ?.takeIf { it.isNotBlank() }
@@ -448,6 +579,8 @@ fun CloudRelaySignInScreen(
 
                             override fun onPageFinished(view: WebView?, url: String?) {
                                 super.onPageFinished(view, url)
+                                cancelPendingAutoRetry()
+                                autoRetryGate.resetAfterManualActionOrSuccess()
                                 if (!url.isNullOrBlank()) {
                                     currentUrl = url
                                     stateHolder.updateLatestUrl(url)
@@ -458,7 +591,7 @@ fun CloudRelaySignInScreen(
                                     ?.takeIf { it.isNotBlank() }
                                     ?: targetHost
                                 Log.i(CLOUD_RELAY_SIGNIN_LOG_TAG, "WebView onPageFinished host=$liveHost")
-                                if (isRelayHostUrl(url)) {
+                                if (isRelayHostUrl(url) && loadErrorMeta == null) {
                                     view?.evaluateJavascript(ANDROID_API_KEY_CAPTURE_JS, null)
                                     stateHolder.onRelayPageFinished(
                                         liveHost = liveHost,
@@ -475,10 +608,12 @@ fun CloudRelaySignInScreen(
                             ) {
                                 super.onReceivedError(view, request, error)
                                 if (request?.isForMainFrame == true) {
+                                    stateHolder.cancelPendingTimers(mainHandler)
                                     isLoading = false
-                                    loadErrorText = lang.t(
-                                        "Failed to load sign-in page: ${error?.description ?: "Network error"}",
-                                        "登录页面加载失败：${error?.description ?: "网络错误"}",
+                                    transientStatusHint = null
+                                    loadErrorMeta = WebViewLoadErrorMeta(
+                                        errorCode = error?.errorCode,
+                                        rawDescription = error?.description?.toString(),
                                     )
                                     Log.w(
                                         CLOUD_RELAY_SIGNIN_LOG_TAG,
@@ -494,8 +629,8 @@ fun CloudRelaySignInScreen(
             )
         }
 
-        // Transient status strip only when actively capturing or clearing cookies
-        if (!transientStatusHint.isNullOrBlank()) {
+        // Transient status strip only when actively loading/capturing without an active load failure
+        if (shouldShowCloudRelayTransientStatus(isLoading, loadErrorText, transientStatusHint)) {
             HorizontalDivider(color = colors.subtleDivider)
             Row(
                 modifier = Modifier
@@ -503,7 +638,13 @@ fun CloudRelaySignInScreen(
                     .background(colors.surfaceCard)
                     .padding(horizontal = 16.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(12.dp),
+                    strokeWidth = 1.8.dp,
+                    color = colors.accentPeriwinkle,
+                )
                 Text(
                     text = transientStatusHint.orEmpty(),
                     style = MaterialTheme.typography.bodySmall,
@@ -529,7 +670,7 @@ fun RemoteControlLinkDialog(
     onDismiss: () -> Unit,
 ) {
     val colors = MaterialTheme.antigravityColors
-    val context = androidx.compose.ui.platform.LocalContext.current
+    val context = LocalContext.current
     var linkText by rememberSaveable { mutableStateOf(initialValue) }
 
     Box(
@@ -605,7 +746,7 @@ fun RemoteControlLinkDialog(
 
                 TextButton(
                     onClick = {
-                        val mgr = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                        val mgr = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
                         val pasted = mgr?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
                         if (pasted.isNotEmpty()) {
                             linkText = pasted
@@ -646,6 +787,160 @@ fun RemoteControlLinkDialog(
                 }
             }
         }
+    }
+}
+
+internal fun formatCloudRelayWebViewError(
+    errorCode: Int?,
+    rawDescription: String?,
+    lang: AppLanguage,
+): String {
+    val cleanedDesc = rawDescription?.trim().orEmpty()
+    val upperDesc = cleanedDesc.uppercase()
+    val codeSuffix = errorCode?.toString() ?: cleanedDesc.ifEmpty { "ERR" }
+
+    val isOfflineOrBlocked = upperDesc.contains("INTERNET_DISCONNECTED") ||
+        upperDesc.contains("NETWORK_ACCESS_DENIED") ||
+        upperDesc.contains("DATA_NOT_ALLOWED")
+    if (isOfflineOrBlocked) {
+        return lang.t(
+            "Network unavailable ($codeSuffix). Check app network permission and your VPN/proxy connection.",
+            "当前无法联网（$codeSuffix）。请检查应用的联网权限及 VPN / 代理连接。",
+        )
+    }
+
+    val isReachabilityOrTimeout = errorCode == WebViewClient.ERROR_HOST_LOOKUP ||
+        errorCode == WebViewClient.ERROR_CONNECT ||
+        errorCode == WebViewClient.ERROR_TIMEOUT ||
+        errorCode == WebViewClient.ERROR_PROXY_AUTHENTICATION ||
+        errorCode == WebViewClient.ERROR_IO ||
+        upperDesc.contains("ERR_NAME_NOT_RESOLVED") ||
+        upperDesc.contains("ERR_CONNECTION_") ||
+        upperDesc.contains("ERR_TIMED_OUT") ||
+        upperDesc.contains("ERR_ADDRESS_UNREACHABLE") ||
+        upperDesc.contains("ERR_PROXY_")
+    if (isReachabilityOrTimeout) {
+        return lang.t(
+            "Cannot reach Google Sign-In ($codeSuffix). Check your VPN/proxy route and tap Retry.",
+            "无法连接 Google 登录服务（$codeSuffix）。请检查 VPN / 代理线路是否可达后点击重试。",
+        )
+    }
+
+    val isTlsError = errorCode == WebViewClient.ERROR_FAILED_SSL_HANDSHAKE ||
+        upperDesc.contains("ERR_SSL_") ||
+        upperDesc.contains("ERR_CERT_")
+    if (isTlsError) {
+        return lang.t(
+            "Secure connection to Google failed ($codeSuffix). Check VPN/proxy TLS settings or system time.",
+            "Google 安全连接验证失败（$codeSuffix）。请检查 VPN / 代理证书设置或系统时间。",
+        )
+    }
+
+    val detail = cleanedDesc.ifEmpty { lang.t("Network error", "网络错误") }
+    return if (errorCode != null) {
+        lang.t(
+            "Failed to load sign-in page ($errorCode): $detail",
+            "登录页面加载失败（$errorCode）：$detail",
+        )
+    } else {
+        lang.t(
+            "Failed to load sign-in page: $detail",
+            "登录页面加载失败：$detail",
+        )
+    }
+}
+
+internal fun shouldShowCloudRelayTransientStatus(
+    isLoading: Boolean,
+    loadErrorText: String?,
+    statusHintText: String?,
+): Boolean {
+    if (statusHintText.isNullOrBlank()) return false
+    if (!isLoading && !loadErrorText.isNullOrBlank()) return false
+    return true
+}
+
+/**
+ * Bounded, loop-free auto-retry state machine mirroring iOS `CloudRelaySignInUXPolicy.AutoRetryGate`.
+ */
+internal class CloudRelayAndroidAutoRetryGate {
+    var consecutiveAutoRetries: Int = 0
+        private set
+    private var lastAutoRetryAtMs: Long? = null
+    private var hasObservedInitialNetwork: Boolean = false
+    private var lastNetworkSignature: String? = null
+    private var didPauseWhilePresented: Boolean = false
+
+    fun resetAfterManualActionOrSuccess() {
+        consecutiveAutoRetries = 0
+        lastAutoRetryAtMs = null
+    }
+
+    fun recordOnPause() {
+        didPauseWhilePresented = true
+    }
+
+    fun shouldAutoRetryOnNetworkSignature(
+        isSatisfied: Boolean,
+        signature: String,
+        hasActiveError: Boolean,
+        isLoading: Boolean,
+        didCompleteCapture: Boolean,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Boolean {
+        if (!hasObservedInitialNetwork) {
+            hasObservedInitialNetwork = true
+            lastNetworkSignature = signature
+            return false
+        }
+        val prev = lastNetworkSignature
+        lastNetworkSignature = signature
+        if (!isSatisfied || signature == prev) {
+            return false
+        }
+        return tryConsumeSlot(
+            hasActiveError = hasActiveError,
+            isLoading = isLoading,
+            didCompleteCapture = didCompleteCapture,
+            nowMs = nowMs,
+        )
+    }
+
+    fun shouldAutoRetryOnResume(
+        hasActiveError: Boolean,
+        isLoading: Boolean,
+        didCompleteCapture: Boolean,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Boolean {
+        val wasPaused = didPauseWhilePresented
+        didPauseWhilePresented = false
+        if (!wasPaused) return false
+        return tryConsumeSlot(
+            hasActiveError = hasActiveError,
+            isLoading = isLoading,
+            didCompleteCapture = didCompleteCapture,
+            nowMs = nowMs,
+        )
+    }
+
+    private fun tryConsumeSlot(
+        hasActiveError: Boolean,
+        isLoading: Boolean,
+        didCompleteCapture: Boolean,
+        nowMs: Long,
+    ): Boolean {
+        if (!hasActiveError || isLoading || didCompleteCapture) return false
+        if (consecutiveAutoRetries >= MAX_AUTO_RETRIES_PER_FAILURE) return false
+        val last = lastAutoRetryAtMs
+        if (last != null && nowMs - last < MIN_AUTO_RETRY_INTERVAL_MS) return false
+        consecutiveAutoRetries += 1
+        lastAutoRetryAtMs = nowMs
+        return true
+    }
+
+    companion object {
+        const val MAX_AUTO_RETRIES_PER_FAILURE = 3
+        const val MIN_AUTO_RETRY_INTERVAL_MS = 1_500L
     }
 }
 
@@ -712,7 +1007,10 @@ private class CloudRelayWebCaptureState(
         API_KEY_VERIFY_GRACE,
     }
 
+    var appLanguage: AppLanguage = AppLanguage.ENGLISH
     private var didComplete: Boolean = false
+    val hasCompleted: Boolean
+        get() = didComplete
     private var didObserveApiServiceSuccess: Boolean = false
     private var verifiedApiKey: String? = null
     private var candidateApiKey: String? = null
@@ -770,10 +1068,13 @@ private class CloudRelayWebCaptureState(
                     verifiedApiKey = cleanKey
                     candidateApiKey = cleanKey
                 }
-                // Brief 150ms flush window so Android CookieManager commits any Set-Cookie headers
-                // before extracting cookies and dismissing the WebView.
                 cancelPendingTimers(handler)
-                onStatus("Google session verified — pairing host...")
+                onStatus(
+                    appLanguage.t(
+                        "Google session verified — pairing host...",
+                        "Google 登录态已验证 — 正在配对主机…",
+                    ),
+                )
                 val flushRunnable = Runnable {
                     tryAutoCaptureIfSignedIn(
                         liveHost = liveHost,
@@ -801,7 +1102,12 @@ private class CloudRelayWebCaptureState(
                         reason = "apiServiceKeyAfterVerified",
                     )
                 } else {
-                    onStatus("Google session detected — verifying Cloud Relay key...")
+                    onStatus(
+                        appLanguage.t(
+                            "Google session detected — verifying Cloud Relay key...",
+                            "已检测到 Google 登录态 — 正在验证配对密钥…",
+                        ),
+                    )
                     scheduleCaptureTimer(
                         mode = TimerMode.API_KEY_VERIFY_GRACE,
                         delayMs = API_KEY_VERIFY_GRACE_DELAY_MS,
@@ -822,7 +1128,7 @@ private class CloudRelayWebCaptureState(
     }
 
     /**
-     * Phase 1 timer: while the relay page is still loading over a slow VPN, allow up to 10s
+     * Phase 1 timer: while the relay page is still loading over a slow VPN, allow up to 8s
      * before falling back so we never dismiss the WebView prematurely before Google sets cookies
      * or finishes the initial `ApiService` request.
      */
@@ -867,7 +1173,12 @@ private class CloudRelayWebCaptureState(
         val hasCookies = CloudRelayCookieBridge.extractSessionCookieHeaderForHost(liveHost) != null ||
             CloudRelayCookieBridge.extractSessionCookieHeaderForHost(targetHost) != null
         if (hasCookies) {
-            onStatus("Google session detected — capturing Cloud Relay API key...")
+            onStatus(
+                appLanguage.t(
+                    "Google session detected — capturing Cloud Relay API key...",
+                    "已检测到 Google 登录态 — 正在获取配对密钥…",
+                ),
+            )
         }
         if (verifiedApiKey != null) {
             scheduleCaptureTimer(
@@ -971,7 +1282,12 @@ private class CloudRelayWebCaptureState(
         } else if (allowImmediateWithoutKey) {
             completeCaptureWithDomInspection(cookieHeader, webView, reason, handler)
         } else {
-            onStatus("Google session detected — capturing Cloud Relay API key...")
+            onStatus(
+                appLanguage.t(
+                    "Google session detected — capturing Cloud Relay API key...",
+                    "已检测到 Google 登录态 — 正在获取配对密钥…",
+                ),
+            )
             scheduleCaptureTimer(
                 mode = TimerMode.POST_LOAD_GRACE,
                 delayMs = POST_LOAD_FALLBACK_CAPTURE_DELAY_MS,
@@ -1076,7 +1392,12 @@ private class CloudRelayWebCaptureState(
             CLOUD_RELAY_SIGNIN_LOG_TAG,
             "Capture complete reason=$reason authUser=${capturedAuthUser ?: "auto"} key=$keyDesc ck=$ckSummary",
         )
-        onStatus("Google session verified — pairing host...")
+        onStatus(
+            appLanguage.t(
+                "Google session verified — pairing host...",
+                "Google 登录态已验证 — 正在配对主机…",
+            ),
+        )
         onAuthenticated(
             CloudRelayCapturedSession(
                 cookieHeader = cookieHeader,
@@ -1097,6 +1418,7 @@ private class CloudRelayWebCaptureState(
     }
 }
 
+private const val AUTO_RETRY_SETTLE_DELAY_MS = 350L
 private const val CLOUD_RELAY_SIGNIN_LOG_TAG = "CloudRelaySignIn"
 private const val ANDROID_JS_BRIDGE_NAME = "__agAndroidBridge"
 

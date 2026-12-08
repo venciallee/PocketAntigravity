@@ -479,12 +479,9 @@ object AndroidLiveUpdateBuilder {
             .setRequestPromotedOngoing(spec.requestPromotedOngoing)
             .setShortCriticalText(spec.shortCriticalText)
 
-        if (!spec.isStale && snapshot.phase == LiveProgressPhase.RUNNING && snapshot.startedAtEpochMs > 0L) {
-            builder.setWhen(snapshot.startedAtEpochMs)
-            builder.setUsesChronometer(true)
-        } else {
-            builder.setUsesChronometer(false)
-        }
+        // Never show a local stopwatch chronometer in the notification header; the status chip
+        // (`shortCriticalText`) and progress segments already convey live execution state clearly.
+        builder.setUsesChronometer(false)
 
         if (contentIntent != null) {
             builder.setContentIntent(contentIntent)

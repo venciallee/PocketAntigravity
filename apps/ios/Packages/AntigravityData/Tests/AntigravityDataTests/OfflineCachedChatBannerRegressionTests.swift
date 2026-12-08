@@ -126,7 +126,7 @@ final class OfflineCachedChatBannerRegressionTests: XCTestCase {
     func testOpeningCachedLocalChatWhenAllLocalHostsOfflineSkipsRpcAndShowsNo503Banner() async throws {
         let hostUuid = "inst-offline-demo-1"
         let hostName = "demo-mac"
-        let cid = "cas-cached-offline-local-1"
+        let cid = "11111111-2222-4333-8444-555555555501"
         let offlineHost = RemoteHostInstance(
             instanceId: hostUuid,
             hostname: hostName,
@@ -221,7 +221,7 @@ final class OfflineCachedChatBannerRegressionTests: XCTestCase {
     func testForceRefresh503OfflineErrorOnCachedLocalChatSuppressesBannerAndMarksHostOffline() async throws {
         let hostUuid = "inst-stale-online-1"
         let hostName = "demo-mac"
-        let cid = "cas-stale-online-cached-1"
+        let cid = "11111111-2222-4333-8444-555555555502"
         let staleOnlineHost = RemoteHostInstance(
             instanceId: hostUuid,
             hostname: hostName,
@@ -305,7 +305,7 @@ final class OfflineCachedChatBannerRegressionTests: XCTestCase {
     func testUncachedLocalChatWhenOfflineStillShowsFriendlyOfflineGuidance() async throws {
         let hostUuid = "inst-offline-uncached-1"
         let hostName = "demo-mac"
-        let cid = "cas-uncached-offline-1"
+        let cid = "11111111-2222-4333-8444-555555555503"
         let offlineHost = RemoteHostInstance(
             instanceId: hostUuid,
             hostname: hostName,

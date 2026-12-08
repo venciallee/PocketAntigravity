@@ -43,10 +43,10 @@
   <g><rect x="54.0" y="308.0" width="266.0" height="24.0" rx="6" fill="#F7F6F1" stroke="#E5E2D9" stroke-width="1"/><text x="64.0" y="323.8" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="500" fill="#1B3B82">StartCascade · SendUserCascadeMsg</text></g>
   <g><rect x="54.0" y="338.0" width="266.0" height="24.0" rx="6" fill="#F7F6F1" stroke="#E5E2D9" stroke-width="1"/><text x="64.0" y="353.8" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="500" fill="#57544D">Per-Host Sharded Offline Cache</text></g>
 
-  <!-- Mobile Card 3: Biometric Gate -->
+  <!-- Mobile Card 3: Approval Gate -->
   <rect x="42" y="382" width="290" height="110" rx="10" fill="#FFFCF4" stroke="#D99738" stroke-width="1.2" filter="url(#cardShadow)"/>
-  <text x="54" y="403" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#6B4208">3. Biometric Approval Gate</text>
-  <text x="54" y="421" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.2" fill="#57544D">Face ID / BiometricPrompt sign-off</text>
+  <text x="54" y="403" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#6B4208">3. Command Approval Gate</text>
+  <text x="54" y="421" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.2" fill="#57544D">One-tap phone &amp; Watch sign-off</text>
   <text x="54" y="438" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.2" fill="#57544D">Terminal cmds, file perms &amp; plan review</text>
   <g><rect x="54.0" y="453.0" width="266.0" height="26.0" rx="6" fill="#FFFFFF" stroke="#D99738" stroke-width="1"/><text x="64.0" y="469.8" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="500" fill="#6B4208">HandleCascadeUserInteraction</text></g>
 
@@ -113,10 +113,10 @@
   <g><circle cx="384.0" cy="286.0" r="10.5" fill="#3B6CE6"/><text x="384.0" y="290.0" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#FFFFFF">4</text></g>
   <text x="384.0" y="322" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.5" font-weight="600" fill="#1B3B82">5B Stream</text>
 
-  <!-- Bottom: Biometric Approval Dispatch -->
+  <!-- Bottom: Command Approval Dispatch -->
   <line x1="348" y1="436" x2="416" y2="436" stroke="#D99738" stroke-width="2" marker-end="url(#arrAmber)"/>
   <g><circle cx="384.0" cy="416.0" r="10.5" fill="#C27D1D"/><text x="384.0" y="420.0" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#FFFFFF">5</text></g>
-  <text x="384.0" y="452" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.5" font-weight="600" fill="#6B4208">Face ID OK</text>
+  <text x="384.0" y="452" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.5" font-weight="600" fill="#6B4208">Approved</text>
 
   <!-- Arrows Gap 2 (Cloud Relay <-> Host) -->
   <!-- Top: Encrypted Cloud Relay Tunnel -->
@@ -171,10 +171,10 @@
 
   <rect x="904" y="566" width="250" height="122" rx="10" fill="#FEF7E8" stroke="#D99738" stroke-width="1.2"/>
   <g><circle cx="926.0" cy="590.0" r="10.5" fill="#C27D1D"/><text x="926.0" y="594.0" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#FFFFFF">4</text></g>
-  <text x="944" y="594" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#6B4208">Biometric Approval Loop</text>
+  <text x="944" y="594" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#6B4208">Command Approval Loop</text>
   <line x1="918" y1="608" x2="1140" y2="608" stroke="#D99738" stroke-opacity="0.3" stroke-width="1"/>
   <text x="918" y="628" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.2" fill="#1C1B19">Detects CORTEX_STEP_WAITING (9)</text>
-  <text x="918" y="650" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" fill="#57544D">Face ID / BiometricPrompt verify</text>
+  <text x="918" y="650" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" fill="#57544D">Explicit user approval on device</text>
   <text x="918" y="670" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" fill="#57544D">Dispatches exact oneof response</text>
 
 </svg>

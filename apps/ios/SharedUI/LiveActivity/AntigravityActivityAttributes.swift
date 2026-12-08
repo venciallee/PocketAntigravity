@@ -219,10 +219,11 @@ public struct AntigravityActivityAttributes: Codable, Sendable, Hashable {
             return 0.68
         }
 
-        /// Self-explanatory compact Dynamic Island trailing text (e.g. `"运行 13"` / `"13 running"`,
-        /// `"完成 1/3"` / `"1/3 done"`, `"待确认"` / `"Approve"`, `"已完成"` / `"Done"`).
-        /// Returns `nil` when the widget should render a live `.timer` (single open-ended run)
-        /// or colored `+add -del` diff counters (single completed task with code changes).
+        /// Self-explanatory compact Dynamic Island trailing text (e.g. `"运行中"` / `"Running"`,
+        /// `"运行 13"` / `"13 running"`, `"完成 1/3"` / `"1/3 done"`, `"待确认"` / `"Approve"`,
+        /// `"已完成"` / `"Done"`).
+        /// Returns `nil` only when the widget should render colored `+add -del` diff counters
+        /// (single completed task with code changes).
         public func compactTrailingText(isChinese: Bool) -> String? {
             switch phase {
             case .waitingApproval:
@@ -246,9 +247,6 @@ public struct AntigravityActivityAttributes: Codable, Sendable, Hashable {
                     return isChinese
                         ? "运行 \(effectiveRunningCount)"
                         : "\(effectiveRunningCount) running"
-                }
-                if startedAt != nil {
-                    return nil
                 }
                 return isChinese ? "运行中" : "Running"
             case .completed:
@@ -335,10 +333,10 @@ public struct AntigravityActivityAttributes: Codable, Sendable, Hashable {
             }
         }
 
-        /// Returns `true` only while actively running AND fresh (not stale), so the iOS live `.timer`
-        /// immediately freezes once `staleDate` passes instead of counting up indefinitely in background.
+        /// Live stopwatch timers are disabled in Dynamic Island / Lock Screen / Watch Live Activities
+        /// because local observation timers are confusing and do not reflect remote agent duration.
         public func shouldShowLiveTimer(isStale: Bool) -> Bool {
-            !isStale && phase == .running && startedAt != nil
+            false
         }
 
         /// Compact Dynamic Island trailing text taking staleness into account.
