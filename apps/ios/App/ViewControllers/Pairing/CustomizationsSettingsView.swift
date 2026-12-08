@@ -15,6 +15,7 @@ public struct CustomizationsSettingsView: View {
     public var scope: CustomizationsPresentationScope
     public var onBack: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.antigravityDuoLayoutProfile) private var duoLayout
 
     private enum CustomizationTab: Int, CaseIterable, Identifiable {
         case skills = 0
@@ -138,6 +139,25 @@ public struct CustomizationsSettingsView: View {
         .antigravitySoftTopScrollEdge()
         .safeAreaInset(edge: .top, spacing: 0) {
             topBackBar
+        }
+        .toolbar {
+            if duoLayout.usesVerticalSystemBar && !store.isVerificationMode {
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        Task {
+                            await store.refreshCustomizations(scope: scope, probeIfOffline: true)
+                        }
+                    } label: {
+                        Label(
+                            lang.t("Refresh", "刷新"),
+                            systemImage: "arrow.clockwise"
+                        )
+                    }
+                    .disabled(store.isRefreshingCustomizations)
+                    .accessibilityIdentifier("toolbar-refresh-customizations")
+                }
+                .antigravityDuoToolbarVisibilityPriority(.high)
+            }
         }
         .background(AntigravityTheme.canvasObsidian.ignoresSafeArea())
         .accessibilityElement(children: .contain)

@@ -119,6 +119,7 @@ public struct AntigravityBackButton: View {
 /// Mount inside `.safeAreaInset(edge: .top, spacing: 0)` on a `ScrollView` so initial content sits
 /// cleanly below the bar at rest while scrolling content glides underneath the Liquid Glass controls.
 public struct AntigravityFloatingBackBar<Trailing: View>: View {
+    @Environment(\.antigravityDuoLayoutProfile) private var duoLayout
     public var backTitle: String?
     public var backAccessibilityLabel: String
     public var backAccessibilityIdentifier: String
@@ -143,25 +144,27 @@ public struct AntigravityFloatingBackBar<Trailing: View>: View {
     }
 
     public var body: some View {
-        HStack(spacing: 12) {
-            AntigravityBackButton(
-                title: backTitle,
-                accessibilityLabel: backAccessibilityLabel,
-                accessibilityIdentifier: backAccessibilityIdentifier,
-                action: onBack
-            )
+        if !duoLayout.usesVerticalSystemBar {
+            HStack(spacing: 12) {
+                AntigravityBackButton(
+                    title: backTitle,
+                    accessibilityLabel: backAccessibilityLabel,
+                    accessibilityIdentifier: backAccessibilityIdentifier,
+                    action: onBack
+                )
 
-            Spacer(minLength: 8)
+                Spacer(minLength: 8)
 
-            trailing
-        }
-        .padding(.horizontal, horizontalPadding)
-        .padding(.top, 4)
-        .padding(.bottom, 6)
-        .background {
-            topLegibilityScrim
-                .ignoresSafeArea(edges: .top)
-                .allowsHitTesting(false)
+                trailing
+            }
+            .padding(.horizontal, horizontalPadding)
+            .padding(.top, 4)
+            .padding(.bottom, 6)
+            .background {
+                topLegibilityScrim
+                    .ignoresSafeArea(edges: .top)
+                    .allowsHitTesting(false)
+            }
         }
     }
 

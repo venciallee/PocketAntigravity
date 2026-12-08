@@ -4,6 +4,7 @@ import SwiftUI
 /// Adding future OS generations (e.g. `ios27...`) only requires adding a case here and
 /// updating `AntigravityDesignProfile` / `AntigravitySurfaceModifier`, without editing feature screens.
 public enum AntigravityIOSDesignLanguage: String, Sendable, Equatable {
+    case ios27LiquidGlassDuo
     case ios26LiquidGlass
     case ios18Standard
 }
@@ -29,6 +30,15 @@ public struct AntigravityDesignProfile: Sendable, Equatable {
         reduceMotion: Bool = false,
         reduceTransparency: Bool = false
     ) -> AntigravityDesignProfile {
+        #if ANTIGRAVITY_IOS27_SDK && os(iOS)
+        if #available(iOS 27.0, *) {
+            return AntigravityDesignProfile(
+                designLanguage: .ios27LiquidGlassDuo,
+                reduceMotion: reduceMotion,
+                reduceTransparency: reduceTransparency
+            )
+        }
+        #endif
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
             return AntigravityDesignProfile(
@@ -45,9 +55,9 @@ public struct AntigravityDesignProfile: Sendable, Equatable {
         )
     }
 
-    /// Whether floating chrome and navigation controls should render native iOS 26 Liquid Glass.
+    /// Whether floating chrome and navigation controls should render native iOS 26+ Liquid Glass.
     public var usesLiquidGlass: Bool {
-        designLanguage == .ios26LiquidGlass && !reduceTransparency
+        (designLanguage == .ios26LiquidGlass || designLanguage == .ios27LiquidGlassDuo) && !reduceTransparency
     }
 
     /// Whether partial-detent modal sheets should let iOS 26 apply its native floating Liquid Glass
