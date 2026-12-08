@@ -27,7 +27,7 @@ export const zhCN: TranslationSchema = {
     eyebrow: 'Your personal dev agent · works with Antigravity',
     headline: 'Native mobile app for Antigravity.',
     subtitle:
-      '扫一下二维码就能连上电脑里的 Antigravity。在手机或手表上随时看进度、查代码改动，一键允许或拒绝命令。',
+      '离开工位，照样能鞭策 Agent。手机和手表随时看进度、扫一眼改动，点一下就够了，一步到位。',
     downloadIos: '下载 iOS 版',
     downloadAndroid: '下载 Android 版',
     comingSoonBadge: 'Coming soon',
@@ -39,46 +39,46 @@ export const zhCN: TranslationSchema = {
       details: '代码改动与锁屏进度',
     },
     deviceCaptions: {
-      iosApproval: 'iOS · 对话与审批',
-      androidHome: 'Android · 主页',
+      iosApproval: 'iOS · 会话与审批',
+      androidHome: 'Android · 首页',
       watchApproval: 'Apple Watch · 手表审批',
       iosDiff: 'iOS · 代码改动',
       iosIsland: 'iOS · 锁屏实时进度',
       watchSessions: 'Apple Watch · 会话列表',
     },
-    stepsTitle: '3 步快速上手',
+    stepsTitle: '3 步上手',
     steps: [
       {
         number: '1',
-        title: '扫一下二维码',
-        description: '在电脑端 Antigravity 打开远程控制，用手机扫一下即可。',
+        title: '扫个码，马上认主',
+        description: '打开电脑端 Antigravity 远程控制，手机对准二维码扫一下就配对完成。',
       },
       {
         number: '2',
-        title: '随时随地连接',
-        description: 'Wi-Fi 和 5G 都能直接用，不用折腾网络，也不用装额外脚本。',
+        title: '出门喝杯咖啡也不掉线',
+        description: 'Wi-Fi 切 5G 照常连着，不用折腾内网穿透，也不用电脑挂一堆脚本。',
       },
       {
         number: '3',
-        title: '一键安全审批',
-        description: '锁屏就能看到任务进度，关键命令点一下即可允许或拒绝。',
+        title: '锁屏盯进度，一键放行',
+        description: '再也不用回来发现 Agent 卡在弹窗干等半小时——手机和手表点一下 Allow 就继续跑。',
       },
     ],
     features: [
       {
-        title: '纯原生体验',
+        title: '纯原生，不糊弄',
         description:
-          '专为 iOS、Android 和 Apple Watch 原生打造，流畅省电不套壳。',
+          '实打实用 Swift 和 Kotlin 写的原生 App，绝不拿个网页壳子塞进手机敷衍你。',
       },
       {
         title: 'Make Things Simple & Safe',
         description:
-          '永无广告、尽可能零统计，登录凭据只加密保存在你自己的设备上。',
+          '一辈子不放广告，不搞乱七八糟的数据追踪，你的登录凭据老老实实加密留在自己设备里。',
       },
       {
-        title: 'MIT 完全开源',
+        title: 'MIT 开源，不藏着掖着',
         description:
-          '全部源码在 GitHub 公开，随时可以检查实现或自己编译安装。',
+          '口说无凭，代码全在 GitHub 上。想审计隐私、魔改界面，还是自己编译装机，随便来。',
       },
     ],
     downloadModal: {

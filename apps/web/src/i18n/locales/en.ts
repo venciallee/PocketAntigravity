@@ -27,7 +27,7 @@ export const en: TranslationSchema = {
     eyebrow: 'Your personal dev agent · works with Antigravity',
     headline: 'Native mobile app for Antigravity.',
     subtitle:
-      'Scan a QR code to connect to Antigravity on your computer. Check progress, review code changes, and approve commands from your phone or watch.',
+      'Grab coffee without babysitting your terminal. Keep your agents moving, glance at the changes, and tap Allow from your phone or watch.',
     downloadIos: 'Download for iOS',
     downloadAndroid: 'Download for Android',
     comingSoonBadge: 'Coming soon',
@@ -50,38 +50,38 @@ export const en: TranslationSchema = {
     steps: [
       {
         number: '1',
-        title: 'Scan QR Code',
+        title: "Scan once, you're in",
         description:
-          'Open Remote Control in Antigravity on your computer and scan the code.',
+          'Open Remote Control on your computer and point your phone at the QR code. Done.',
       },
       {
         number: '2',
-        title: 'Connect Anywhere',
+        title: 'Leave Wi-Fi behind',
         description:
-          'Works over Wi-Fi and 5G with no extra scripts or network setup.',
+          'Switch to 5G and keep going — no port forwarding, no extra scripts, no weekend networking project.',
       },
       {
         number: '3',
-        title: 'One-Tap Approval',
+        title: 'No more stalled runs',
         description:
-          'See progress on your lock screen and approve commands with one tap.',
+          'Stop coming back to an agent stuck waiting for a y/n prompt. Check your lock screen and tap Allow.',
       },
     ],
     features: [
       {
         title: '100% Native',
         description:
-          'Built natively for iOS, Android, and Apple Watch — fast, smooth, and lightweight.',
+          'Actual Swift and Kotlin apps for iOS, Android, and Apple Watch — never a web page stuffed into a mobile shell.',
       },
       {
         title: 'Make Things Simple & Safe',
         description:
-          'No ads ever, minimal to zero analytics, and your login stays encrypted on your device.',
+          'Zero ads, zero creepy trackers, and your login stays encrypted on your own device.',
       },
       {
         title: 'MIT Open Source',
         description:
-          'All source code is public on GitHub. Check how it works or build it yourself.',
+          "Don't take our word for it. Read every line on GitHub, tweak it, or build it yourself.",
       },
     ],
     downloadModal: {
