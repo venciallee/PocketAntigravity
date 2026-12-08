@@ -429,7 +429,8 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
                 dispatchedLive: outcome.dispatchedLive,
                 queuedInOutbox: outcome.queuedInOutbox,
                 errorMessage: outcome.errorMessage,
-                hostOfflineDetected: outcome.hostOfflineDetected
+                hostOfflineDetected: outcome.hostOfflineDetected,
+                deferredToFollowUpQueue: outcome.deferredToFollowUpQueue
             )
         } catch {
             throw KmpModelConverters.mapKmpError(error)

@@ -7,19 +7,22 @@ public struct KmpSendMessageResult: Sendable, Equatable {
     public let queuedInOutbox: Bool
     public let errorMessage: String?
     public let hostOfflineDetected: Bool
+    public let deferredToFollowUpQueue: Bool
 
     public init(
         resolvedCascadeId: String,
         dispatchedLive: Bool,
         queuedInOutbox: Bool,
         errorMessage: String? = nil,
-        hostOfflineDetected: Bool = false
+        hostOfflineDetected: Bool = false,
+        deferredToFollowUpQueue: Bool = false
     ) {
         self.resolvedCascadeId = resolvedCascadeId
         self.dispatchedLive = dispatchedLive
         self.queuedInOutbox = queuedInOutbox
         self.errorMessage = errorMessage
         self.hostOfflineDetected = hostOfflineDetected
+        self.deferredToFollowUpQueue = deferredToFollowUpQueue
     }
 }
 

@@ -873,12 +873,18 @@ fun CascadeChatScreen(
     LaunchedEffect(
         activeCascadeId,
         isCascadeStreaming,
+        pendingWaitingStep?.waitingInteractionKey,
+        activeSummary?.status,
         isActiveSessionHostOnline,
         connectionState.isDeviceNetworkReachable,
         activeQueuedMessages.size,
     ) {
         if (coordinator.isVerificationMode) return@LaunchedEffect
         if (activeCascadeId.isBlank() || isCascadeStreaming || !connectionState.isDeviceNetworkReachable) return@LaunchedEffect
+        if (pendingWaitingStep != null ||
+            activeSummary?.status == CortexStepStatus.WAITING ||
+            activeSummary?.status == CortexStepStatus.BLOCKED
+        ) return@LaunchedEffect
         if (connectionState.hasPairedBackend && !isActiveSessionHostOnline) return@LaunchedEffect
         if (activeQueuedMessages.isNotEmpty()) {
             try {

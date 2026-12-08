@@ -659,6 +659,24 @@ public object ProtocolCompatibilityEngine {
     }
 
     /**
+     * Returns `true` when `SendUserCascadeMessage` fails because the cascade executor has not
+     * finished consuming the previous user input yet (e.g. HTTP 500
+     * `executor has not processed the previous input yet (error ID: ...)`).
+     */
+    public fun isExecutorBusyResponse(body: String): Boolean {
+        val lower = body.lowercase()
+        return lower.contains("executor has not processed the previous input") ||
+            lower.contains("has not processed the previous input yet")
+    }
+
+    public fun isExecutorBusyError(error: Throwable): Boolean {
+        if (error is AntigravityRpcError.HttpError) {
+            return isExecutorBusyResponse(error.body)
+        }
+        return isExecutorBusyResponse(error.message.orEmpty())
+    }
+
+    /**
      * Returns `true` when a Google Cloud Relay `ProxyCommand` error indicates the target Desktop
      * instance is no longer registered or reachable (for example, Boq HTTP 400
      * `[9,"instance not registered",[["type.googleapis.com/google.rpc.ErrorInfo",...]]]`).
@@ -770,7 +788,8 @@ public object ProtocolCompatibilityEngine {
             trimmed.startsWith("Conversation history could not be found on this host") ||
             trimmed.startsWith("This conversation was not found on this host") ||
             trimmed.startsWith("This Cloud conversation is no longer accessible") ||
-            trimmed.startsWith("Antigravity Cloud denied access (403)")
+            trimmed.startsWith("Antigravity Cloud denied access (403)") ||
+            trimmed.startsWith("Previous message is still being processed")
     }
 
     /**
@@ -819,6 +838,9 @@ public object ProtocolCompatibilityEngine {
                 } else {
                     "This conversation was not found on this host. Tap Retry or start a new chat."
                 }
+            }
+            if (isExecutorBusyResponse(http.body) || isExecutorBusyResponse(detail)) {
+                return "Previous message is still being processed. Wait a moment and tap Retry."
             }
             return if (detail.isNotEmpty()) "HTTP ${http.statusCode}: $detail" else "HTTP ${http.statusCode}"
         }

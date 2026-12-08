@@ -870,6 +870,7 @@ public final class AntigravitySessionStore {
     internal var activeRefreshCount: Int = 0
     internal var locallyViewedAtByCascadeId: [String: Date] = [:]
     internal var optimisticActiveUntilByCascadeId: [String: Date] = [:]
+    internal var executorBusyDeferStepCountByCascadeId: [String: Int] = [:]
     internal var recentlyCreatedCascadeExpiryById: [String: Date] = [:]
     internal var knownCloudCascadeIds: Set<String> = []
     internal var selectedProjectIsFallback: Bool = false

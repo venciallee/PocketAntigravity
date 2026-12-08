@@ -650,6 +650,19 @@ extension AntigravitySessionStore {
                     }
                     if !outcome.dispatchedLive {
                         await preSendPersistTask.value
+                        if outcome.deferredToFollowUpQueue {
+                            await storeRef.removeOutboxEntry(id: outboxEntry.id)
+                            if let self {
+                                await self.deferOptimisticMessageToFollowUpQueue(
+                                    cascadeId: targetCascadeId,
+                                    stepIndex: nextIndex,
+                                    message: messageBody,
+                                    attachments: attachmentsSnapshot,
+                                    storeRef: storeRef
+                                )
+                            }
+                            return
+                        }
                         if outcome.queuedInOutbox && !(summaryIsCloud && (self?.isDeviceNetworkReachable ?? true)) {
                             // KMP CascadeChatDomainStore already persisted the full DurableOutboxEntry
                             // to disk (`KmpDiskFileBlobStore`); remove the duplicate Swift entry so
@@ -923,6 +936,7 @@ extension AntigravitySessionStore {
                 if let self {
                     self.lastBackendActivityAt = Date()
                     self.lastFailedSendByCascadeId.removeValue(forKey: targetCascadeId)
+                    self.executorBusyDeferStepCountByCascadeId.removeValue(forKey: targetCascadeId)
                     if self.activeCascadeId == targetCascadeId {
                         self.stepLoadErrorText = nil
                     }
@@ -982,6 +996,21 @@ extension AntigravitySessionStore {
                             pollUntilIdle: true,
                             forceRefresh: !resolvedDeliveryStrategy.isSteer,
                             cancelInFlight: false
+                        )
+                    } else if ProtocolCompatibilityEngine.isExecutorBusyError(error)
+                        && !isOptimisticCid
+                        && !targetCascadeId.isEmpty
+                        && !targetCascadeId.hasPrefix("cas-")
+                        && self.executorBusyDeferStepCountByCascadeId[targetCascadeId] != self.confirmedServerSteps(for: targetCascadeId).count {
+                        let confirmedCount = self.confirmedServerSteps(for: targetCascadeId).count
+                        self.executorBusyDeferStepCountByCascadeId[targetCascadeId] = confirmedCount
+                        await storeRef.removeOutboxEntry(id: outboxEntry.id)
+                        await self.deferOptimisticMessageToFollowUpQueue(
+                            cascadeId: targetCascadeId,
+                            stepIndex: nextIndex,
+                            message: messageBody,
+                            attachments: attachmentsSnapshot,
+                            storeRef: storeRef
                         )
                     } else if !(summaryIsCloud && self.isDeviceNetworkReachable)
                         && Self.shouldQueueSendFailureInOutbox(
@@ -1794,10 +1823,10 @@ extension AntigravitySessionStore {
                         targetCascadeId = resolvedId
                     }
                     if !outcome.dispatchedLive {
-                        if outcome.queuedInOutbox {
+                        if outcome.queuedInOutbox || outcome.deferredToFollowUpQueue {
                             throw AntigravityRPCError.httpError(
-                                statusCode: 503,
-                                body: outcome.errorMessage ?? "Host is offline"
+                                statusCode: outcome.deferredToFollowUpQueue ? 500 : 503,
+                                body: outcome.errorMessage ?? (outcome.deferredToFollowUpQueue ? "executor has not processed the previous input yet" : "Host is offline")
                             )
                         }
                         let rawDetail = (outcome.errorMessage ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1908,7 +1937,8 @@ extension AntigravitySessionStore {
                 let formatted = ProtocolCompatibilityEngine.formatUserFacingSendError(error)
                 let shouldKeepQueued = !promotePersistentFailureToRetry
                     && nextAttempt < maxRetries
-                    && Self.shouldQueueSendFailureInOutbox(error, isDeviceNetworkReachable: isDeviceNetworkReachable)
+                    && (Self.shouldQueueSendFailureInOutbox(error, isDeviceNetworkReachable: isDeviceNetworkReachable)
+                        || ProtocolCompatibilityEngine.isExecutorBusyError(error))
                 if shouldKeepQueued {
                     let nextDelay = delays[min(nextAttempt, delays.count - 1)]
                     let nextRetryAt = Date().addingTimeInterval(nextDelay)
@@ -3160,9 +3190,73 @@ extension AntigravitySessionStore {
         }
     }
 
+    internal func deferOptimisticMessageToFollowUpQueue(
+        cascadeId: String,
+        stepIndex: Int,
+        message: String,
+        attachments: [ComposerAttachmentChip],
+        storeRef: LocalProjectionStore
+    ) async {
+        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedPrompt = Self.normalizeOptimisticPrompt(message)
+        if var existingPending = pendingOptimisticTurnsByCascadeId[cascadeId] {
+            existingPending.removeAll {
+                $0.step.stepIndex == stepIndex || $0.normalizedPrompt == normalizedPrompt
+            }
+            if existingPending.isEmpty {
+                pendingOptimisticTurnsByCascadeId.removeValue(forKey: cascadeId)
+            } else {
+                pendingOptimisticTurnsByCascadeId[cascadeId] = existingPending
+            }
+        }
+        if var existingSteps = stepsByCascadeId[cascadeId],
+           let removeIdx = existingSteps.lastIndex(where: {
+               $0.type == .userInput && ($0.stepIndex == stepIndex || $0.userInput == message)
+           }) {
+            existingSteps.remove(at: removeIdx)
+            stepsByCascadeId[cascadeId] = existingSteps
+            await storeRef.saveProjectedSteps(existingSteps, for: cascadeId)
+        }
+        lastFailedSendByCascadeId.removeValue(forKey: cascadeId)
+        retryingOutboxByCascadeId.removeValue(forKey: cascadeId)
+        if activeCascadeId == cascadeId {
+            stepLoadErrorText = nil
+        }
+        await storeRef.removeFailedSend(cascadeId: cascadeId)
+        let swiftCount = await storeRef.loadPendingOutbox().count
+        pendingOutboxCount = max(swiftCount, kmpPendingOutboxCount)
+
+        optimisticActiveUntilByCascadeId[cascadeId] = Date().addingTimeInterval(15)
+        if let sumIdx = summaries.firstIndex(where: { $0.cascadeId == cascadeId }) {
+            summaries[sumIdx].status = .inProgress
+            summaries[sumIdx].statusSubtitle = "Running..."
+            summaries[sumIdx].updatedAt = Date()
+        }
+        if !trimmed.isEmpty || !attachments.isEmpty {
+            let alreadyQueuedAtTail = queuedMessages
+                .filter { $0.cascadeId == cascadeId }
+                .last
+                .map {
+                    $0.text.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed
+                        && $0.attachments == attachments
+                } ?? false
+            if !alreadyQueuedAtTail {
+                queuedMessages.append(
+                    QueuedMessageItem(cascadeId: cascadeId, text: trimmed, attachments: attachments)
+                )
+                notifyUserTaskDispatched()
+            }
+        }
+        syncedStepsMarkerByCascadeId.removeValue(forKey: cascadeId)
+        syncStepsForCascade(cascadeId, pollUntilIdle: true, forceRefresh: true)
+    }
+
     public func flushNextQueuedMessageIfIdle() {
         guard !activeCascadeId.isEmpty,
               !isCascadeStreaming,
+              pendingWaitingStep == nil,
+              activeSummary?.status != .waiting,
+              activeSummary?.status != .blocked,
               !isNetworkingSuspended,
               isDeviceNetworkReachable,
               (!hasPairedBackend || isSummaryHostOnline(activeSummary)),

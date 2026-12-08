@@ -1693,6 +1693,7 @@ extension AntigravitySessionStore {
         pendingDraftConversation = nil
         composerWorkflowCommand = nil
         optimisticActiveUntilByCascadeId.removeAll()
+        executorBusyDeferStepCountByCascadeId.removeAll()
         syncedConfigCascadeIds.removeAll()
         locallyCreatedEmptyCascadeIds.removeAll()
         rpcClient = nil
@@ -1723,6 +1724,7 @@ extension AntigravitySessionStore {
             recentlyCreatedCascadeExpiryById.removeAll()
             knownCloudCascadeIds.removeAll()
             optimisticActiveUntilByCascadeId.removeAll()
+            executorBusyDeferStepCountByCascadeId.removeAll()
             lastFailedSendByCascadeId.removeAll()
             activeArtifacts = []
             activeTurnDiffs = []

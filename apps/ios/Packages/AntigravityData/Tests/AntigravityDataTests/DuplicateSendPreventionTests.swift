@@ -505,4 +505,132 @@ final class DuplicateSendPreventionTests: XCTestCase {
         let remainingAfterRetry2 = await projection.loadPendingOutbox()
         XCTAssertTrue(remainingAfterRetry2.isEmpty)
     }
+
+    func testSwiftProtocolCompatibilityEngineDetectsAndFormatsExecutorBusyError() {
+        let rawBody = "executor has not processed the previous input yet (error ID: 079af79c46f242b9a58ebbc852f1b9fb)"
+        let error = AntigravityRPCError.httpError(statusCode: 500, body: rawBody)
+
+        XCTAssertTrue(ProtocolCompatibilityEngine.isExecutorBusyResponse(body: rawBody))
+        XCTAssertTrue(ProtocolCompatibilityEngine.isExecutorBusyError(error))
+
+        let formatted = ProtocolCompatibilityEngine.formatUserFacingSendError(error)
+        XCTAssertEqual(
+            formatted,
+            "Previous message is still being processed. Wait a moment and tap Retry."
+        )
+        XCTAssertFalse(formatted.contains("HTTP 500"))
+        XCTAssertFalse(formatted.contains("error ID"))
+        XCTAssertTrue(ProtocolCompatibilityEngine.isAlreadyFormattedUserFacingMessage(formatted))
+    }
+
+    @MainActor
+    func testKmpDeferredToFollowUpQueueRollsBackBubbleAndQueuesWithoutError() async throws {
+        let engine = DedupeTestKmpEngineDouble(
+            scriptedOutcomes: [
+                KmpSendMessageResult(
+                    resolvedCascadeId: "demo-live-cid",
+                    dispatchedLive: false,
+                    queuedInOutbox: false,
+                    errorMessage: nil,
+                    hostOfflineDetected: false,
+                    deferredToFollowUpQueue: true
+                )
+            ]
+        )
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("executor-busy-defer-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let projection = LocalProjectionStore(storageDirectory: tempDir)
+        let store = AntigravitySessionStore.makeLiveStore(
+            projectionStore: projection,
+            secretStore: InMemorySecretStore(),
+            networkMonitor: NoopNetworkReachabilityMonitor(),
+            powerStateProvider: StaticPowerStateProvider(),
+            preferencesStore: InMemoryPreferencesStore(),
+            kmpEngine: engine
+        )
+        store.isDeviceNetworkReachable = true
+        let connected = await store.connectDirectLAN(
+            endpointURLString: "http://127.0.0.1:18787",
+            csrfToken: "csrf-verify",
+            hostName: "demo-mac"
+        )
+        XCTAssertTrue(connected)
+
+        let baselineStep = CascadeStep(
+            cascadeId: "demo-live-cid",
+            stepIndex: 0,
+            type: .userInput,
+            status: .done,
+            createdAt: Date(),
+            userInput: "First prompt"
+        )
+        store.stepsByCascadeId["demo-live-cid"] = [baselineStep]
+        store.activeCascadeId = "demo-live-cid"
+        store.activeRoute = .cascadeChat("demo-live-cid")
+        store.composerDraftText = "Follow up while busy"
+
+        XCTAssertTrue(store.sendCurrentDraft(bypassStreamingQueue: true))
+
+        for _ in 0..<100 where store.queuedMessages.isEmpty {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+
+        XCTAssertEqual(store.queuedMessages.map(\.text), ["Follow up while busy"])
+        XCTAssertNil(store.lastFailedSendByCascadeId["demo-live-cid"])
+        XCTAssertNil(store.stepLoadErrorText)
+        XCTAssertEqual(store.stepsByCascadeId["demo-live-cid"]?.count, 1)
+        XCTAssertEqual(store.summaries.first(where: { $0.cascadeId == "demo-live-cid" })?.status, .inProgress)
+    }
+
+    @MainActor
+    func testFlushNextQueuedMessageIfIdleSkipsWhenWaitingApprovalGateIsPending() {
+        let store = AntigravitySessionStore.makeVerificationStore()
+        let cid = "waiting-flush-guard-1"
+        store.summaries.insert(
+            CascadeSummary(
+                cascadeId: cid,
+                title: "Waiting Guard",
+                projectSlug: "sample-svc",
+                workspaceUri: "file:///Users/dev/sample-svc",
+                branchName: "main",
+                status: .waiting,
+                stepCount: 2,
+                currentStepIndex: 2,
+                totalSteps: 2,
+                updatedAt: Date(),
+                relativeTimeLabel: "now",
+                statusSubtitle: "Waiting",
+                isPinned: false,
+                isArchived: false,
+                isUnread: false,
+                modelLabel: "Gemini"
+            ),
+            at: 0
+        )
+        store.stepsByCascadeId[cid] = [
+            CascadeStep(
+                cascadeId: cid,
+                stepIndex: 0,
+                type: .userInput,
+                status: .done,
+                userInput: "First"
+            ),
+            CascadeStep(
+                cascadeId: cid,
+                stepIndex: 1,
+                type: .runCommand,
+                status: .waiting,
+                requestedInteraction: RequestedInteraction(
+                    kind: .askQuestion,
+                    rawSummary: "Pick an option"
+                )
+            )
+        ]
+        store.activeCascadeId = cid
+        store.enqueueFollowUpMessage("Do not flush while waiting")
+        XCTAssertEqual(store.queuedMessages.count, 1)
+
+        store.flushNextQueuedMessageIfIdle()
+        XCTAssertEqual(store.queuedMessages.count, 1, "Queued follow-up must not flush while a waiting gate is pending")
+    }
 }

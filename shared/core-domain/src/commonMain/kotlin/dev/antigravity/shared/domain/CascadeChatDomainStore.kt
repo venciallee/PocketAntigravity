@@ -190,6 +190,7 @@ public data class SendMessageOutcome(
     public val queuedInOutbox: Boolean,
     public val errorMessage: String? = null,
     public val hostOfflineDetected: Boolean = false,
+    public val deferredToFollowUpQueue: Boolean = false,
 )
 
 public data class OutboxReplayResult(
@@ -262,6 +263,8 @@ public class CascadeChatDomainStore(
         MutableStateFlow<Map<String, List<PendingOptimisticUserTurn>>>(emptyMap())
     private val confirmedServerStepsByCascadeId =
         MutableStateFlow<Map<String, List<CascadeStep>>>(emptyMap())
+    private val executorBusyDeferStepCountByCascadeId =
+        MutableStateFlow<Map<String, Int>>(emptyMap())
 
     public fun isUnsentLocalNewConversation(cascadeId: String): Boolean {
         if (cascadeId.isBlank()) return true
@@ -2464,6 +2467,7 @@ public class CascadeChatDomainStore(
             }
 
             preSendPersistJob.join()
+            executorBusyDeferStepCountByCascadeId.update { it - targetCascadeId }
             projectionStorage.removeOutbox(currentOutboxEntry.id)
             projectionStorage.removeFailedSend(targetCascadeId)
             markStepQueued(
@@ -2494,6 +2498,7 @@ public class CascadeChatDomainStore(
                     normalizedPrompt = normalizedPrompt,
                 )
             ) {
+                executorBusyDeferStepCountByCascadeId.update { it - targetCascadeId }
                 projectionStorage.removeOutbox(currentOutboxEntry.id)
                 markStepQueued(
                     cascadeId = targetCascadeId,
@@ -2509,6 +2514,54 @@ public class CascadeChatDomainStore(
                     )
                 }
                 return@coroutineScope SendMessageOutcome(targetCascadeId, dispatchedLive = true, queuedInOutbox = false)
+            }
+            val isExecutorBusy = ProtocolCompatibilityEngine.isExecutorBusyError(e)
+            val confirmedCountNow = confirmedServerSteps(targetCascadeId).size
+            val canAutoDeferExecutorBusy = isExecutorBusy &&
+                targetCascadeId.isNotEmpty() &&
+                !isOptimisticDraft &&
+                !isOptimisticLocalDraftId(targetCascadeId) &&
+                !didCallStartCascade &&
+                executorBusyDeferStepCountByCascadeId.value[targetCascadeId] != confirmedCountNow
+            if (canAutoDeferExecutorBusy) {
+                executorBusyDeferStepCountByCascadeId.update { it + (targetCascadeId to confirmedCountNow) }
+                projectionStorage.removeOutbox(currentOutboxEntry.id)
+                projectionStorage.removeFailedSend(targetCascadeId)
+                pendingOptimisticTurnsByCascadeId.update { prev ->
+                    val existingPending = prev[targetCascadeId].orEmpty()
+                    val filtered = existingPending.filterNot {
+                        it.step.stepIndex == nextStepIndex || it.normalizedPrompt == normalizedPrompt
+                    }
+                    if (filtered.isEmpty()) prev - targetCascadeId else prev + (targetCascadeId to filtered)
+                }
+                val stepsNow = _state.value.stepsByCascadeId[targetCascadeId].orEmpty()
+                val removeIdx = stepsNow.indexOfLast {
+                    it.type == CortexStepType.USER_INPUT &&
+                        (it.stepIndex == nextStepIndex || it.userInput == effectiveMessage)
+                }
+                if (removeIdx >= 0) {
+                    val rolledBack = stepsNow.filterIndexed { idx, _ -> idx != removeIdx }
+                    putSteps(targetCascadeId, rolledBack)
+                    if (!hasMissingHistoricalPrefix) {
+                        saveStepsToDisk(targetCascadeId, rolledBack)
+                    }
+                }
+                _state.update { prev ->
+                    prev.copy(
+                        stepLoadErrorText = if (prev.activeCascadeId == targetCascadeId) null else prev.stepLoadErrorText,
+                        lastFailedSendByCascadeId = prev.lastFailedSendByCascadeId - targetCascadeId,
+                        retryingOutboxByCascadeId = prev.retryingOutboxByCascadeId - targetCascadeId,
+                    )
+                }
+                refreshOutboxCount()
+                return@coroutineScope SendMessageOutcome(
+                    resolvedCascadeId = targetCascadeId,
+                    dispatchedLive = false,
+                    queuedInOutbox = false,
+                    errorMessage = null,
+                    hostOfflineDetected = false,
+                    deferredToFollowUpQueue = true,
+                )
             }
             val isInstanceUnregistered = ProtocolCompatibilityEngine.isInstanceNotRegisteredError(e)
             val isOffline = if (isCloud && effectiveNetworkReachable) {
@@ -3238,7 +3291,8 @@ public class CascadeChatDomainStore(
                 val formattedError = ProtocolCompatibilityEngine.formatUserFacingSendError(e)
                 val shouldKeepQueued = !promotePersistentFailureToRetry &&
                     nextAttempt < effectiveMaxRetries &&
-                    shouldQueueSendFailureInOutbox(e, isDeviceNetworkReachable = true)
+                    (shouldQueueSendFailureInOutbox(e, isDeviceNetworkReachable = true) ||
+                        ProtocolCompatibilityEngine.isExecutorBusyError(e))
                 val stableFailedClientMessageId = entry.clientMessageId?.trim()?.takeIf { it.isNotEmpty() }
                     ?: "msg-${entry.createdAtEpochMs}-${entry.id.hashCode().and(0x7fffffff)}"
                 if (shouldKeepQueued) {
@@ -3305,6 +3359,7 @@ public class CascadeChatDomainStore(
         syncedMarkersByCascadeId.value = emptyMap()
         pendingOptimisticTurnsByCascadeId.value = emptyMap()
         confirmedServerStepsByCascadeId.value = emptyMap()
+        executorBusyDeferStepCountByCascadeId.value = emptyMap()
         if (clearPersistedDrafts) {
             draftPersistJob?.cancel()
             draftPersistJob = null

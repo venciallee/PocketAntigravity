@@ -633,6 +633,22 @@ public enum ProtocolCompatibilityEngine: Sendable {
         return isInteractionInputNotRegisteredResponse(body: error.localizedDescription)
     }
 
+    /// Returns `true` when `SendUserCascadeMessage` fails because the cascade executor has not
+    /// finished consuming the previous user input yet (e.g. HTTP 500
+    /// `executor has not processed the previous input yet (error ID: ...)`).
+    public static func isExecutorBusyResponse(body: String) -> Bool {
+        let lower = body.lowercased()
+        return lower.contains("executor has not processed the previous input")
+            || lower.contains("has not processed the previous input yet")
+    }
+
+    public static func isExecutorBusyError(_ error: Error) -> Bool {
+        if case let AntigravityRPCError.httpError(_, body) = error {
+            return isExecutorBusyResponse(body: body)
+        }
+        return isExecutorBusyResponse(body: error.localizedDescription)
+    }
+
     /// Returns `true` when a Google Cloud Relay `ProxyCommand` error indicates the target Desktop
     /// instance is no longer registered or reachable (e.g., Boq HTTP 400
     /// `[9,"instance not registered",[["type.googleapis.com/google.rpc.ErrorInfo",...]]]`).
@@ -769,6 +785,7 @@ public enum ProtocolCompatibilityEngine: Sendable {
             || trimmed.hasPrefix("This conversation was not found on this host")
             || trimmed.hasPrefix("This Cloud conversation is no longer accessible")
             || trimmed.hasPrefix("Antigravity Cloud denied access (403)")
+            || trimmed.hasPrefix("Previous message is still being processed")
     }
 
     /// Formats an RPC/transport failure cleanly for UI presentation (never doubling `HTTP 404: HTTP 404:`
@@ -809,6 +826,9 @@ public enum ProtocolCompatibilityEngine: Sendable {
                     return "This conversation was not found on this host (\(detail)). Tap Retry or start a new chat."
                 }
                 return "This conversation was not found on this host. Tap Retry or start a new chat."
+            }
+            if isExecutorBusyResponse(body: body) || isExecutorBusyResponse(body: detail) {
+                return "Previous message is still being processed. Wait a moment and tap Retry."
             }
             return detail.isEmpty ? "HTTP \(code)" : "HTTP \(code): \(detail)"
         }

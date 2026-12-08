@@ -3864,6 +3864,8 @@ public class AntigravityCoreCoordinator(
                 shouldSyncAutoPin = autoPinEnabled && !wasAlreadyPinnedOnServer,
                 previousPinned = wasAlreadyPinnedOnServer,
                 draftPermissionOverrideToSync = pendingDraftPermissionOverride,
+                sentMessage = message,
+                sentAttachments = attachments,
             )
         }
         return outcome
@@ -3997,6 +3999,12 @@ public class AntigravityCoreCoordinator(
         val summary = conversationSyncStore.state.value.summaries.firstOrNull {
             it.cascadeId == targetCid || AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, targetCid)
         }
+        if (waitingStepForConversation(targetCid) != null ||
+            summary?.status == CortexStepStatus.WAITING ||
+            summary?.status == CortexStepStatus.BLOCKED
+        ) {
+            return null
+        }
         val resolvedCloud = isCloud ?: isSummaryCloudRuntime(targetCid, summary)
         if (!isVerificationMode && connState.hasPairedBackend) {
             val hostOnline = if (resolvedCloud) {
@@ -4053,6 +4061,8 @@ public class AntigravityCoreCoordinator(
             outcome = outcome,
             isCloud = failed.isCloud,
             instanceUuidOverride = failed.instanceUuidOverride,
+            sentMessage = failed.message,
+            sentAttachments = failed.attachments,
         )
         return outcome
     }
@@ -4160,6 +4170,8 @@ public class AntigravityCoreCoordinator(
         shouldSyncAutoPin: Boolean = false,
         previousPinned: Boolean = false,
         draftPermissionOverrideToSync: AgentPermissionPreset? = null,
+        sentMessage: String = "",
+        sentAttachments: List<ComposerAttachmentChip> = emptyList(),
     ) {
         if (outcome.resolvedCascadeId.isNotBlank() && outcome.resolvedCascadeId != originalCascadeId) {
             conversationSyncStore.replaceCascadeId(originalCascadeId, outcome.resolvedCascadeId)
@@ -4191,6 +4203,8 @@ public class AntigravityCoreCoordinator(
             conversationSyncStore.protectSummaryTemporarily(effectiveCid)
             if (outcome.dispatchedLive) {
                 optimisticSendActiveUntilMsByCascadeId.update { it + (effectiveCid to (currentTimeMillis() + 60_000L)) }
+            } else if (outcome.deferredToFollowUpQueue) {
+                optimisticSendActiveUntilMsByCascadeId.update { it + (effectiveCid to (currentTimeMillis() + 15_000L)) }
             } else {
                 optimisticSendActiveUntilMsByCascadeId.update { it - effectiveCid - originalCascadeId }
             }
@@ -4202,6 +4216,14 @@ public class AntigravityCoreCoordinator(
             val basePerm = draftPermissionOverrideToSync ?: existingSummary.permissionPreset
             val updatedSummary = when {
                 outcome.dispatchedLive -> existingSummary.copy(
+                    status = CortexStepStatus.IN_PROGRESS,
+                    statusSubtitle = "Running...",
+                    updatedAtEpochMs = currentTimeMillis(),
+                    isPinned = basePinned,
+                    permissionPreset = basePerm,
+                    hasAuthoritativeAnnotations = baseAuth,
+                )
+                outcome.deferredToFollowUpQueue -> existingSummary.copy(
                     status = CortexStepStatus.IN_PROGRESS,
                     statusSubtitle = "Running...",
                     updatedAtEpochMs = currentTimeMillis(),
@@ -4258,6 +4280,49 @@ public class AntigravityCoreCoordinator(
                         throw e
                     } catch (_: Throwable) {
                         // Best-effort host shard persistence after send dispatch.
+                    }
+                }
+            }
+        }
+        if (outcome.deferredToFollowUpQueue && effectiveCid.isNotBlank()) {
+            val trimmedMessage = sentMessage.trim()
+            if (trimmedMessage.isNotEmpty() || sentAttachments.isNotEmpty()) {
+                val existingQueue = orchestrationStore.state.value.queuedMessages
+                    .filter { it.cascadeId.isEmpty() || it.cascadeId == effectiveCid }
+                val alreadyQueuedAtTail = existingQueue.lastOrNull()?.let { tail ->
+                    tail.text.trim() == trimmedMessage && tail.attachments == sentAttachments
+                } == true
+                if (!alreadyQueuedAtTail) {
+                    orchestrationStore.enqueueFollowUp(
+                        text = trimmedMessage,
+                        attachments = sentAttachments,
+                        cascadeId = effectiveCid,
+                    )
+                }
+            }
+            if (!isVerificationMode) {
+                val resolvedCloudForSync = isCloud ||
+                    effectiveCid in knownCloudCascadeIds.value ||
+                    (existingSummary != null && isSummaryCloud(existingSummary))
+                val resolvedOriginUuid = instanceUuidOverride ?: existingSummary?.originInstanceUuid
+                startLiveChatStreamInternal(
+                    cascadeId = effectiveCid,
+                    isCloud = resolvedCloudForSync,
+                    instanceUuidOverride = resolvedOriginUuid ?: liveChatStreamInstanceUuidOverride,
+                    forceRestart = true,
+                )
+                scope.launch {
+                    try {
+                        forceSyncSteps(
+                            cascadeId = effectiveCid,
+                            knownStepCount = existingSummary?.stepCount ?: 0,
+                            isCloud = resolvedCloudForSync,
+                            instanceUuidOverride = resolvedOriginUuid,
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        // Best-effort refresh to pull authoritative server running/waiting state.
                     }
                 }
             }
