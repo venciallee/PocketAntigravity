@@ -448,37 +448,41 @@ public struct StructuredQuestionCardView: View {
             Divider()
                 .overlay(AntigravityTheme.subtleDivider)
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    // Assistant Intro
-                    HStack(alignment: .top, spacing: 10) {
-                        Image(systemName: "eye")
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(AntigravityTheme.inkSecondary)
-                            .padding(.top, 4)
+            AntigravityDuoFoldedSplitContainer {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        // Assistant Intro
+                        HStack(alignment: .top, spacing: 10) {
+                            Image(systemName: "eye")
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(AntigravityTheme.inkSecondary)
+                                .padding(.top, 4)
 
-                        Text(
-                            (!store.isVerificationMode && !store.questionSteps.isEmpty)
-                                ? lang.t("Agent needs your clarification before continuing. Tap options below or reply in your own words.", "Agent 需要你的确认才能继续。点击下方选项，或直接输入你的回复。")
-                                : lang.t("Before I draft the plan I need three decisions. Tap to answer — you can also reply in your own words.", "在起草方案前需要你确认三项决策。可点击选项作答，或直接输入说明。")
-                        )
-                            .font(.system(size: 15))
-                            .foregroundStyle(AntigravityTheme.inkReading)
-                            .lineSpacing(3)
-                            .fixedSize(horizontal: false, vertical: true)
+                            Text(
+                                (!store.isVerificationMode && !store.questionSteps.isEmpty)
+                                    ? lang.t("Agent needs your clarification before continuing. Tap options below or reply in your own words.", "Agent 需要你的确认才能继续。点击下方选项，或直接输入你的回复。")
+                                    : lang.t("Before I draft the plan I need three decisions. Tap to answer — you can also reply in your own words.", "在起草方案前需要你确认三项决策。可点击选项作答，或直接输入说明。")
+                            )
+                                .font(.system(size: 15))
+                                .foregroundStyle(AntigravityTheme.inkReading)
+                                .lineSpacing(3)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+
+                        // Interactive Structured Question Card
+                        questionWizardCard
                     }
-
-                    // Interactive Structured Question Card
-                    questionWizardCard
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 14)
+                    .antigravityReadableContentWidth()
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 14)
+            } secondary: {
+                // Bottom `Reply in your own words` + Mic Bar
+                freeformComposerBar
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .antigravityReadableContentWidth()
             }
-
-            // Bottom `Reply in your own words` + Mic Bar
-            freeformComposerBar
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
         }
         .background(AntigravityTheme.canvasObsidian)
     }

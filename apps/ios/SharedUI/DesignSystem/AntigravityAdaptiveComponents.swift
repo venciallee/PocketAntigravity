@@ -36,17 +36,23 @@ public struct AntigravityAdaptiveSheetModifier: ViewModifier {
     public var cornerRadius: CGFloat
     public var dragIndicator: Visibility
     public var fallbackBackground: Color
+    public var disableDuoVerticalBar: Bool
+    public var duoPlacement: AntigravityDuoSheetPlacement
 
     public init(
         detents: Set<PresentationDetent>,
         cornerRadius: CGFloat = AntigravityTheme.sheetCornerRadiusPt,
         dragIndicator: Visibility = .visible,
-        fallbackBackground: Color = AntigravityTheme.surfaceSheet
+        fallbackBackground: Color = AntigravityTheme.surfaceSheet,
+        disableDuoVerticalBar: Bool = true,
+        duoPlacement: AntigravityDuoSheetPlacement = .automatic
     ) {
         self.detents = detents
         self.cornerRadius = cornerRadius
         self.dragIndicator = dragIndicator
         self.fallbackBackground = fallbackBackground
+        self.disableDuoVerticalBar = disableDuoVerticalBar
+        self.duoPlacement = duoPlacement
     }
 
     public func body(content: Content) -> some View {
@@ -54,6 +60,10 @@ public struct AntigravityAdaptiveSheetModifier: ViewModifier {
             .presentationDetents(detents)
             .presentationDragIndicator(dragIndicator)
             .presentationCornerRadius(cornerRadius)
+            .antigravityDuoSheetBehavior(
+                disableVerticalBar: disableDuoVerticalBar,
+                placement: duoPlacement
+            )
 
         if profile.usesNativeGlassSheetBackdrop {
             base
@@ -77,14 +87,18 @@ public extension View {
         detents: Set<PresentationDetent> = [.medium, .large],
         cornerRadius: CGFloat = AntigravityTheme.sheetCornerRadiusPt,
         dragIndicator: Visibility = .visible,
-        fallbackBackground: Color = AntigravityTheme.surfaceSheet
+        fallbackBackground: Color = AntigravityTheme.surfaceSheet,
+        disableDuoVerticalBar: Bool = true,
+        duoPlacement: AntigravityDuoSheetPlacement = .automatic
     ) -> some View {
         modifier(
             AntigravityAdaptiveSheetModifier(
                 detents: detents,
                 cornerRadius: cornerRadius,
                 dragIndicator: dragIndicator,
-                fallbackBackground: fallbackBackground
+                fallbackBackground: fallbackBackground,
+                disableDuoVerticalBar: disableDuoVerticalBar,
+                duoPlacement: duoPlacement
             )
         )
     }

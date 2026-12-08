@@ -31,6 +31,7 @@ public struct RemotePairingViewController: View {
     public var onModalPresentationChanged: ((Bool) -> Void)?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.antigravityDuoLayoutProfile) private var duoLayout
     @State private var pendingRelayURL: String = ""
     @State private var pendingScannedQRCode: String? = nil
     @State private var pendingCloudSignInPayload: PendingCloudSignInPayload? = nil
@@ -767,6 +768,61 @@ public struct RemotePairingViewController: View {
                 }
             )
         }
+        .toolbar {
+            if duoLayout.usesVerticalSystemBar {
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        presentModalSheet(.qrScanner)
+                    } label: {
+                        Label(lang.t("Scan QR", "扫描二维码"), systemImage: "qrcode.viewfinder")
+                    }
+                    .accessibilityIdentifier("toolbar-settings-scan-qr")
+                }
+                .antigravityDuoToolbarVisibilityPriority(.high)
+
+                if store.hasPairedBackend && !store.isVerificationMode {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button {
+                            Task {
+                                await store.refreshAvailableRelayHosts(verifyEndToEnd: true)
+                                await store.refreshPermissionSettings()
+                            }
+                        } label: {
+                            Label(lang.t("Refresh", "刷新"), systemImage: "arrow.clockwise")
+                        }
+                        .disabled(store.isRefreshingRelayHosts)
+                        .accessibilityIdentifier("toolbar-settings-refresh-hosts")
+                    }
+                    .antigravityDuoToolbarVisibilityPriority(.automatic)
+                }
+
+                if store.hasPairedBackend || store.isLiveBackendConnected || store.isVerificationMode {
+                    #if ANTIGRAVITY_IOS27_SDK && os(iOS)
+                    if #available(iOS 27.0, *) {
+                        ToolbarOverflowMenu {
+                            settingsOverflowMenuActions
+                        }
+                    } else {
+                        ToolbarItem(placement: .primaryAction) {
+                            Menu {
+                                settingsOverflowMenuActions
+                            } label: {
+                                Label(lang.t("More", "更多"), systemImage: "ellipsis")
+                            }
+                        }
+                    }
+                    #else
+                    ToolbarItem(placement: .primaryAction) {
+                        Menu {
+                            settingsOverflowMenuActions
+                        } label: {
+                            Label(lang.t("More", "更多"), systemImage: "ellipsis")
+                        }
+                    }
+                    #endif
+                }
+            }
+        }
         .background(AntigravityTheme.canvasObsidian.ignoresSafeArea())
         .task {
             if store.hasPairedBackend
@@ -830,6 +886,48 @@ public struct RemotePairingViewController: View {
                 )
             }
         }
+    }
+
+    @ViewBuilder
+    private var settingsOverflowMenuActions: some View {
+        if store.hasPairedBackend && !store.isVerificationMode && !store.isInteractiveDemoMode {
+            Button {
+                let report = store.connectionDiagnosticsReport()
+                #if canImport(UIKit)
+                UIPasteboard.general.string = report
+                #endif
+                didCopyDiagnostics = true
+                Task {
+                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                    didCopyDiagnostics = false
+                }
+            } label: {
+                Label(
+                    lang.t("Copy Diagnostics", "复制诊断报告"),
+                    systemImage: "doc.on.doc"
+                )
+            }
+            .accessibilityIdentifier("toolbar-settings-copy-diagnostics")
+        }
+
+        Button(role: .destructive) {
+            Task {
+                if store.isInteractiveDemoMode {
+                    await store.exitInteractiveDemoMode()
+                } else {
+                    await CloudRelayCookieExtractor.clearGoogleCookies()
+                    await store.disconnectBackendAndClearKeychain()
+                }
+            }
+        } label: {
+            Label(
+                store.isInteractiveDemoMode
+                    ? lang.t("Exit Demo Mode", "退出演示模式")
+                    : lang.t("Sign Out & Disconnect", "退出登录并断开"),
+                systemImage: "rectangle.portrait.and.arrow.right"
+            )
+        }
+        .accessibilityIdentifier("toolbar-settings-disconnect")
     }
 
     private var appearanceModeCard: some View {

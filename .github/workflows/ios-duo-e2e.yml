@@ -86,15 +86,22 @@ jobs:
           chmod +x ./gradlew
           ./gradlew :shared:umbrella:assembleAntigravitySharedDebugXCFramework --no-daemon 2>&1 | tee verification/output/duo-simulator/kmp-xcframework.log
 
-      - name: Install XcodeGen & Pillow
+      - name: Install XcodeGen, Pillow & iPhone Duo Hinge CLI
         run: |
           set -euo pipefail
           if ! command -v xcodegen >/dev/null 2>&1; then
             brew install xcodegen
           fi
           python3 -m pip install --break-system-packages --quiet pillow || pip3 install --quiet pillow
+          if ! command -v hinge >/dev/null 2>&1; then
+            brew install artemnovichkov/tap/hinge || {
+              git clone --depth 1 https://github.com/artemnovichkov/hinge.git /tmp/hinge-cli
+              sudo ln -sf /tmp/hinge-cli/bin/hinge /usr/local/bin/hinge
+            }
+          fi
+          hinge --help | head -n 5 || true
 
-      - name: Build & Capture Real iPhone Duo Simulator Screenshots (with ANTIGRAVITY_IOS27_SDK)
+      - name: Build & Capture Real iPhone Duo Simulator Screenshots (Outer, Unfolded Inner & Half-Folded)
         env:
           DUO_SCREENS_CSV: ${{ inputs.screens_csv || 'UE01_AGENTS_HOME,UE07_CHAT_AND_COMPOSER,UE10_STRUCTURED_QUESTION,UE12_TURN_DIFF_REVIEW,UE06B_AUTOMATION_DETAIL,UE14_RULES_AND_SKILLS,settings' }}
         run: |
@@ -105,10 +112,13 @@ jobs:
           python3 - <<'PY'
           import json
           import os
+          import re
+          import shutil
           import subprocess
           import sys
           import time
           from pathlib import Path
+          from PIL import Image, ImageDraw, ImageStat
 
           out_dir = Path("verification/output/duo-simulator")
           out_dir.mkdir(parents=True, exist_ok=True)
@@ -120,7 +130,6 @@ jobs:
               raw_devices = json.loads(
                   subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"], text=True)
               )["devices"]
-              # 1. Prefer an existing available iPhone Duo simulator
               for runtime in sorted(raw_devices.keys(), reverse=True):
                   if "iOS" not in runtime:
                       continue
@@ -128,7 +137,6 @@ jobs:
                       if dev.get("isAvailable") and "duo" in dev.get("name", "").lower():
                           return dev["udid"], dev["name"], runtime
 
-              # 2. Try creating an iPhone Duo simulator from available devicetypes + runtimes
               raw_types = json.loads(
                   subprocess.check_output(["xcrun", "simctl", "list", "devicetypes", "-j"], text=True)
               )["devicetypes"]
@@ -198,43 +206,136 @@ jobs:
           app_path = next((derived / "Build" / "Products" / "Debug-iphonesimulator").glob("PocketIon.app"))
           subprocess.run(["xcrun", "simctl", "install", udid, str(app_path)], check=True)
 
-          captured = []
-          for screen_id in screens:
-              subprocess.run(["xcrun", "simctl", "terminate", udid, bundle_id], check=False)
-              subprocess.run(
-                  ["xcrun", "simctl", "launch", udid, bundle_id, "--ui-verify", screen_id, "--ui-appearance", "dark"],
-                  check=True,
+          def discover_displays(sim_udid):
+              probe_path = out_dir / "_display_probe.png"
+              probe = subprocess.run(
+                  ["xcrun", "simctl", "io", sim_udid, "screenshot", str(probe_path)],
+                  capture_output=True,
+                  text=True,
               )
-              time.sleep(2.4)
-              shot_path = out_dir / f"DUO_{screen_id}.png"
-              subprocess.run(["xcrun", "simctl", "io", udid, "screenshot", str(shot_path)], check=True)
-              captured.append((screen_id, shot_path))
-              print(f"  [CAPTURED] {screen_id} -> {shot_path}", flush=True)
+              probe_path.unlink(missing_ok=True)
+              if probe.returncode == 0:
+                  return [(None, "MAIN")]
+              combined = (probe.stdout or "") + "\n" + (probe.stderr or "")
+              matches = re.findall(r"--display=(\d+)\s+.*?(\d+)x(\d+)", combined)
+              if not matches:
+                  raise RuntimeError(f"Failed to probe simulator displays:\n{combined}")
+              parsed = sorted(
+                  [(int(d), int(w), int(h)) for d, w, h in matches],
+                  key=lambda item: item[1] * item[2],
+                  reverse=True,
+              )
+              labeled = []
+              for idx, (disp_id, w, h) in enumerate(parsed):
+                  tag = "INNER" if idx == 0 and len(parsed) > 1 else ("OUTER" if idx == 1 else f"DISP{disp_id}")
+                  labeled.append((str(disp_id), f"{tag}_{w}x{h}"))
+              print(f"=== Discovered iPhone Duo Displays: {labeled} ===", flush=True)
+              return labeled
 
-          # Also capture Light mode for Chat & Home
-          for screen_id in ("UE01_AGENTS_HOME", "UE07_CHAT_AND_COMPOSER"):
+          def is_non_blank_png(path: Path) -> bool:
+              if not path.is_file():
+                  return False
+              stat = ImageStat.Stat(Image.open(path).convert("RGB"))
+              return max(stat.stddev) > 1.5
+
+          def is_launch_screen_png(path: Path, appearance: str) -> bool:
+              if not path.is_file():
+                  return True
+              img = Image.open(path).convert("RGB").resize((160, 160))
+              pixels = list(img.getdata())
+              white_ratio = sum(1 for r, g, b in pixels if r > 242 and g > 242 and b > 242) / len(pixels)
+              if appearance == "dark":
+                  # Real dark UI uses Obsidian canvas; white splash screen is >75% pure white
+                  return white_ratio > 0.75
+              # Even in light mode, splash screen is almost completely blank white except the small center icon
+              return white_ratio > 0.90
+
+          hinge_bin = shutil.which("hinge")
+          displays = discover_displays(udid)
+          captured = []
+          posture_log = []
+
+          def set_posture(posture_name: str, angle_arg: str) -> bool:
+              if not hinge_bin:
+                  print(f"  [HINGE] binary unavailable, skipping posture {posture_name}", flush=True)
+                  return False
+              cmd = [hinge_bin, "-d", udid, angle_arg]
+              res = subprocess.run(cmd, capture_output=True, text=True)
+              print(f"  [HINGE] {posture_name} ({angle_arg}) rc={res.returncode} out={res.stdout.strip()} err={res.stderr.strip()}", flush=True)
+              if res.returncode != 0:
+                  return False
+              time.sleep(2.5)
+              p = subprocess.run([hinge_bin, "-d", udid, "posture"], capture_output=True, text=True)
+              posture_log.append({"posture": posture_name, "angle": angle_arg, "info": p.stdout.strip()})
+              print(f"  [HINGE] posture now: {p.stdout.strip()}", flush=True)
+              return True
+
+          def capture_screen(screen_id: str, appearance: str, posture_tag: str):
               subprocess.run(["xcrun", "simctl", "terminate", udid, bundle_id], check=False)
               subprocess.run(
-                  ["xcrun", "simctl", "launch", udid, bundle_id, "--ui-verify", screen_id, "--ui-appearance", "light"],
+                  ["xcrun", "simctl", "launch", udid, bundle_id, "--ui-verify", screen_id, "--ui-appearance", appearance],
                   check=True,
               )
-              time.sleep(2.4)
-              shot_path = out_dir / f"DUO_{screen_id}_LIGHT.png"
-              subprocess.run(["xcrun", "simctl", "io", udid, "screenshot", str(shot_path)], check=True)
-              captured.append((f"{screen_id}_LIGHT", shot_path))
-              print(f"  [CAPTURED] {screen_id}_LIGHT -> {shot_path}", flush=True)
+              time.sleep(3.5)
+              suffix = "" if appearance == "dark" else f"_{appearance.upper()}"
+              screen_hits = 0
+              for disp_id, disp_tag in displays:
+                  shot_path = out_dir / f"DUO_{posture_tag}_{screen_id}{suffix}_{disp_tag}.png"
+                  cmd = ["xcrun", "simctl", "io", udid, "screenshot"]
+                  if disp_id is not None:
+                      cmd.append(f"--display={disp_id}")
+                  cmd.append(str(shot_path))
+                  captured_this_display = False
+                  for attempt in range(8):
+                      res = subprocess.run(cmd, capture_output=True, text=True)
+                      if res.returncode != 0 or not is_non_blank_png(shot_path):
+                          shot_path.unlink(missing_ok=True)
+                          break
+                      if not is_launch_screen_png(shot_path, appearance):
+                          captured_this_display = True
+                          break
+                      if attempt < 7:
+                          print(f"  [WAIT] {posture_tag}/{screen_id} [{disp_tag}] still on launch screen (attempt {attempt + 1}/8)...", flush=True)
+                          time.sleep(1.5)
+                      else:
+                          captured_this_display = True
+                  if captured_this_display and shot_path.is_file():
+                      label = f"[{posture_tag}] {screen_id}{suffix} ({disp_tag})"
+                      captured.append((label, shot_path))
+                      screen_hits += 1
+                      print(f"  [CAPTURED] {label} -> {shot_path}", flush=True)
+              if screen_hits == 0:
+                  raise RuntimeError(f"No non-blank display screenshot captured for {posture_tag}/{screen_id} ({appearance})")
+
+          # 1. Closed / Outer Display (0 deg, 1398x2034)
+          print("=== Phase 1: Outer Display (Closed 0 deg) ===", flush=True)
+          set_posture("OUTER", "close")
+          for screen_id in screens:
+              capture_screen(screen_id, "dark", "OUTER")
+          capture_screen("UE07_CHAT_AND_COMPOSER", "light", "OUTER")
+
+          # 2. Fully Open / Unfolded Inner Display (180 deg, 2007x2853, Regular x Regular)
+          print("=== Phase 2: Unfolded Inner Display (Open 180 deg) ===", flush=True)
+          if set_posture("INNER_OPEN", "open"):
+              for screen_id in ("UE01_AGENTS_HOME", "UE07_CHAT_AND_COMPOSER", "UE12_TURN_DIFF_REVIEW", "UE10_STRUCTURED_QUESTION", "settings"):
+                  capture_screen(screen_id, "dark", "INNER_OPEN")
+              capture_screen("UE01_AGENTS_HOME", "light", "INNER_OPEN")
+
+          # 3. Half-Folded Pose (~125 deg, Inner Display divided by hinge)
+          print("=== Phase 3: Half-Folded Inner Display (125 deg) ===", flush=True)
+          if set_posture("HALF_FOLDED", "125"):
+              for screen_id in ("UE07_CHAT_AND_COMPOSER", "UE10_STRUCTURED_QUESTION"):
+                  capture_screen(screen_id, "dark", "HALF_FOLDED")
 
           # Build composite contact sheet
-          from PIL import Image, ImageDraw
-
           cols = 3
           rows = (len(captured) + cols - 1) // cols
-          thumb_w, thumb_h = 420, 720
+          thumb_w, thumb_h = 460, 720
           pad_x, pad_y, header_h = 28, 64, 96
           board = Image.new("RGB", (pad_x + cols * (thumb_w + pad_x), header_h + pad_y + rows * (thumb_h + pad_y)), (11, 12, 16))
           draw = ImageDraw.Draw(board)
           draw.text((pad_x, 24), f"PocketIon — Real iPhone Duo Simulator E2E ({sim_name} · {sim_runtime})", fill=(245, 247, 250))
-          draw.text((pad_x, 54), "Built with Xcode 27 + ANTIGRAVITY_IOS27_SDK", fill=(142, 180, 255))
+          draw.text((pad_x, 54), "Outer (0°) + Unfolded Inner (180°) + Half-Folded (125°) · Xcode 27 + ANTIGRAVITY_IOS27_SDK", fill=(142, 180, 255))
           for idx, (label, path) in enumerate(captured):
               if not path.is_file():
                   continue
@@ -255,6 +356,8 @@ jobs:
                       "simulatorName": sim_name,
                       "simulatorRuntime": sim_runtime,
                       "simulatorUDID": udid,
+                      "displays": [{"id": d, "tag": t} for d, t in displays],
+                      "postures": posture_log,
                       "captured": [label for label, _ in captured],
                   },
                   indent=2,
