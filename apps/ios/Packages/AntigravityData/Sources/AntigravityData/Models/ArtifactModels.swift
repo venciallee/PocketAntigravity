@@ -315,6 +315,8 @@ public struct ResolvedEmbedResource: Codable, Sendable, Equatable {
     public var textContent: String?
     public var binaryData: Data?
     public var source: EmbedResourceSource
+    public var isTruncated: Bool
+    public var nextByteOffset: Int64?
 
     public init(
         uri: String,
@@ -322,7 +324,9 @@ public struct ResolvedEmbedResource: Codable, Sendable, Equatable {
         mimeType: String,
         textContent: String? = nil,
         binaryData: Data? = nil,
-        source: EmbedResourceSource
+        source: EmbedResourceSource,
+        isTruncated: Bool = false,
+        nextByteOffset: Int64? = nil
     ) {
         self.uri = uri
         self.normalizedPath = normalizedPath ?? Self.normalizePath(uri)
@@ -330,6 +334,12 @@ public struct ResolvedEmbedResource: Codable, Sendable, Equatable {
         self.textContent = textContent
         self.binaryData = binaryData
         self.source = source
+        self.isTruncated = isTruncated
+        self.nextByteOffset = nextByteOffset
+    }
+
+    public var hasMoreRemoteBytes: Bool {
+        isTruncated && (nextByteOffset ?? 0) > 0
     }
 
     public var isHTML: Bool {
@@ -450,14 +460,51 @@ public struct ResolvedEmbedResource: Codable, Sendable, Equatable {
         fileType(for: rawPathOrURI)?.mimeType ?? "text/plain"
     }
 
-    /// Fetch ceiling: 16 MB for media, PDFs and documents, 4 MB for text (mirrors the Companion Bridge limits).
+    /// Per-request chunk ceiling for text/code previews (2 MB); larger files load incrementally by byte offset.
+    public static let textPreviewChunkBytes: Int = 2 * 1024 * 1024
+
+    /// Fetch ceiling: 16 MB for media, PDFs and documents, 2 MB per chunk for text/code.
     public static func maxPreviewBytes(for rawPathOrURI: String) -> Int {
         switch fileCategory(for: rawPathOrURI) {
         case .svg, .image, .video, .audio, .pdf, .document:
             return 16 * 1024 * 1024
         default:
-            return 4 * 1024 * 1024
+            return textPreviewChunkBytes
         }
+    }
+
+    /// Returns the number of incomplete trailing UTF-8 bytes (0..3) at the end of a truncated
+    /// byte chunk so callers can slice on a clean character boundary and resume `ReadFile(offset)`
+    /// at the exact start of the split character (1:1 parity with KMP `trimIncompleteTrailingUtf8Count`).
+    public static func trimIncompleteTrailingUTF8Count(_ data: Data) -> Int {
+        guard !data.isEmpty else { return 0 }
+        let maxLookback = min(3, data.count)
+        var trailingContinuations = 0
+        var idx = data.count - 1
+        let lowerBound = data.count - maxLookback
+        while idx >= lowerBound {
+            let b = data[idx]
+            if (b & 0xC0) == 0x80 {
+                trailingContinuations += 1
+                idx -= 1
+            } else {
+                let expectedLen: Int
+                if (b & 0x80) == 0 {
+                    expectedLen = 1
+                } else if (b & 0xE0) == 0xC0 {
+                    expectedLen = 2
+                } else if (b & 0xF0) == 0xE0 {
+                    expectedLen = 3
+                } else if (b & 0xF8) == 0xF0 {
+                    expectedLen = 4
+                } else {
+                    expectedLen = 1
+                }
+                let actualLen = trailingContinuations + 1
+                return actualLen < expectedLen ? actualLen : 0
+            }
+        }
+        return 0
     }
 
     public static func isEmbeddableTextArtifactPath(_ rawPathOrURI: String) -> Bool {
@@ -755,6 +802,262 @@ public struct FilePatchDiff: Codable, Sendable, Equatable, Identifiable {
             }
         }
         return result
+    }
+
+    public struct BuiltContentDiff: Sendable, Equatable {
+        public let lines: [DiffLine]
+        public let additions: Int
+        public let deletions: Int
+        public let firstHunkHeader: String
+        public let statusLetter: GitFileStatusLetter
+    }
+
+    /// Builds unified diff `DiffLine` hunks (with `@@ -oldStart,oldCount +newStart,newCount @@`
+    /// headers) directly from full `original` and `modified` file contents returned by upstream
+    /// `GetTrajectoryFileDiffs` and `GetTurnDiff`.
+    public static func buildDiffLinesFromContents(
+        original: String,
+        modified: String,
+        contextLines: Int = 3,
+        maxEmittedLines: Int = 2000
+    ) -> BuiltContentDiff {
+        let statusLetter: GitFileStatusLetter
+        if original.isEmpty && !modified.isEmpty {
+            statusLetter = .added
+        } else if !original.isEmpty && modified.isEmpty {
+            statusLetter = .deleted
+        } else {
+            statusLetter = .modified
+        }
+
+        func splitLines(_ text: String) -> [String] {
+            guard !text.isEmpty else { return [] }
+            let normalized = text
+                .replacingOccurrences(of: "\r\n", with: "\n")
+                .replacingOccurrences(of: "\r", with: "\n")
+            let stripped = normalized.hasSuffix("\n") ? String(normalized.dropLast()) : normalized
+            return stripped.components(separatedBy: "\n")
+        }
+
+        let oldLines = splitLines(original)
+        let newLines = splitLines(modified)
+
+        if oldLines == newLines {
+            return BuiltContentDiff(
+                lines: [],
+                additions: 0,
+                deletions: 0,
+                firstHunkHeader: "",
+                statusLetter: statusLetter
+            )
+        }
+
+        var prefix = 0
+        let minLen = min(oldLines.count, newLines.count)
+        while prefix < minLen && oldLines[prefix] == newLines[prefix] {
+            prefix += 1
+        }
+        var suffix = 0
+        while suffix < (minLen - prefix)
+                && oldLines[oldLines.count - 1 - suffix] == newLines[newLines.count - 1 - suffix] {
+            suffix += 1
+        }
+
+        let midOldStart = prefix
+        let midOldEnd = oldLines.count - suffix
+        let midNewStart = prefix
+        let midNewEnd = newLines.count - suffix
+
+        // kind: 0 = context, -1 = deletion, +1 = addition
+        struct RawOp {
+            let kind: Int
+            let oldIdx: Int
+            let newIdx: Int
+            let text: String
+        }
+
+        var ops: [RawOp] = []
+        ops.reserveCapacity(oldLines.count + newLines.count)
+        for i in 0..<prefix {
+            ops.append(RawOp(kind: 0, oldIdx: i + 1, newIdx: i + 1, text: oldLines[i]))
+        }
+
+        let midOldCount = midOldEnd - midOldStart
+        let midNewCount = midNewEnd - midNewStart
+        if midOldCount > 0 && midNewCount > 0 && Int64(midOldCount) * Int64(midNewCount) <= 250_000 {
+            let cols = midNewCount + 1
+            var dp = Array(repeating: 0, count: (midOldCount + 1) * cols)
+            for i in stride(from: midOldCount - 1, through: 0, by: -1) {
+                let rowOff = i * cols
+                let nextRowOff = (i + 1) * cols
+                let oLine = oldLines[midOldStart + i]
+                for j in stride(from: midNewCount - 1, through: 0, by: -1) {
+                    if oLine == newLines[midNewStart + j] {
+                        dp[rowOff + j] = dp[nextRowOff + j + 1] + 1
+                    } else {
+                        dp[rowOff + j] = max(dp[nextRowOff + j], dp[rowOff + j + 1])
+                    }
+                }
+            }
+            var i = 0
+            var j = 0
+            while i < midOldCount || j < midNewCount {
+                if i < midOldCount && j < midNewCount && oldLines[midOldStart + i] == newLines[midNewStart + j] {
+                    ops.append(RawOp(kind: 0, oldIdx: midOldStart + i + 1, newIdx: midNewStart + j + 1, text: oldLines[midOldStart + i]))
+                    i += 1
+                    j += 1
+                } else if j < midNewCount && (i == midOldCount || dp[i * cols + j + 1] >= dp[(i + 1) * cols + j]) {
+                    ops.append(RawOp(kind: 1, oldIdx: -1, newIdx: midNewStart + j + 1, text: newLines[midNewStart + j]))
+                    j += 1
+                } else {
+                    ops.append(RawOp(kind: -1, oldIdx: midOldStart + i + 1, newIdx: -1, text: oldLines[midOldStart + i]))
+                    i += 1
+                }
+            }
+        } else {
+            for i in midOldStart..<midOldEnd {
+                ops.append(RawOp(kind: -1, oldIdx: i + 1, newIdx: -1, text: oldLines[i]))
+            }
+            for j in midNewStart..<midNewEnd {
+                ops.append(RawOp(kind: 1, oldIdx: -1, newIdx: j + 1, text: newLines[j]))
+            }
+        }
+
+        for k in 0..<suffix {
+            let oIdx = midOldEnd + k
+            let nIdx = midNewEnd + k
+            ops.append(RawOp(kind: 0, oldIdx: oIdx + 1, newIdx: nIdx + 1, text: oldLines[oIdx]))
+        }
+
+        var totalAdditions = 0
+        var totalDeletions = 0
+        var changeIndices: [Int] = []
+        for (idx, op) in ops.enumerated() {
+            if op.kind == 1 {
+                totalAdditions += 1
+                changeIndices.append(idx)
+            } else if op.kind == -1 {
+                totalDeletions += 1
+                changeIndices.append(idx)
+            }
+        }
+
+        guard let firstChange = changeIndices.first else {
+            return BuiltContentDiff(
+                lines: [],
+                additions: 0,
+                deletions: 0,
+                firstHunkHeader: "",
+                statusLetter: statusLetter
+            )
+        }
+
+        let safeContext = max(0, contextLines)
+        var ranges: [ClosedRange<Int>] = []
+        var hunkStart = max(0, firstChange - safeContext)
+        var hunkEnd = min(ops.count - 1, firstChange + safeContext)
+        for cIdx in changeIndices.dropFirst() {
+            let nextStart = max(0, cIdx - safeContext)
+            let nextEnd = min(ops.count - 1, cIdx + safeContext)
+            if nextStart <= hunkEnd + 1 {
+                hunkEnd = max(hunkEnd, nextEnd)
+            } else {
+                ranges.append(hunkStart...hunkEnd)
+                hunkStart = nextStart
+                hunkEnd = nextEnd
+            }
+        }
+        ranges.append(hunkStart...hunkEnd)
+
+        var emitted: [DiffLine] = []
+        var nextLineId = 0
+        var firstHeader = ""
+        let cap = max(1, maxEmittedLines)
+
+        for range in ranges {
+            if emitted.count >= cap { break }
+            let slice = ops[range]
+            let oldCount = slice.reduce(0) { $0 + ($1.kind <= 0 ? 1 : 0) }
+            let newCount = slice.reduce(0) { $0 + ($1.kind >= 0 ? 1 : 0) }
+            let firstOldNum: Int = {
+                if let first = slice.first(where: { $0.kind <= 0 }) {
+                    return first.oldIdx
+                }
+                var lastOld = 0
+                if range.lowerBound > 0 {
+                    for k in stride(from: range.lowerBound - 1, through: 0, by: -1) {
+                        if ops[k].kind <= 0 {
+                            lastOld = ops[k].oldIdx
+                            break
+                        }
+                    }
+                }
+                return oldCount == 0 ? lastOld : lastOld + 1
+            }()
+            let firstNewNum: Int = {
+                if let first = slice.first(where: { $0.kind >= 0 }) {
+                    return first.newIdx
+                }
+                var lastNew = 0
+                if range.lowerBound > 0 {
+                    for k in stride(from: range.lowerBound - 1, through: 0, by: -1) {
+                        if ops[k].kind >= 0 {
+                            lastNew = ops[k].newIdx
+                            break
+                        }
+                    }
+                }
+                return newCount == 0 ? lastNew : lastNew + 1
+            }()
+            let header = "@@ -\(firstOldNum),\(oldCount) +\(firstNewNum),\(newCount) @@"
+            if firstHeader.isEmpty { firstHeader = header }
+            emitted.append(DiffLine(id: nextLineId, kind: .hunkHeader, text: header))
+            nextLineId += 1
+
+            for op in slice {
+                if emitted.count >= cap { break }
+                if op.kind == 1 {
+                    emitted.append(
+                        DiffLine(
+                            id: nextLineId,
+                            kind: .addition,
+                            oldLineNumber: nil,
+                            newLineNumber: op.newIdx,
+                            text: op.text
+                        )
+                    )
+                } else if op.kind == -1 {
+                    emitted.append(
+                        DiffLine(
+                            id: nextLineId,
+                            kind: .deletion,
+                            oldLineNumber: op.oldIdx,
+                            newLineNumber: nil,
+                            text: op.text
+                        )
+                    )
+                } else {
+                    emitted.append(
+                        DiffLine(
+                            id: nextLineId,
+                            kind: .context,
+                            oldLineNumber: op.oldIdx,
+                            newLineNumber: op.newIdx,
+                            text: op.text
+                        )
+                    )
+                }
+                nextLineId += 1
+            }
+        }
+
+        return BuiltContentDiff(
+            lines: emitted,
+            additions: totalAdditions,
+            deletions: totalDeletions,
+            firstHunkHeader: firstHeader,
+            statusLetter: statusLetter
+        )
     }
 
     public static func cleanDisplayFilePath(_ rawUri: String) -> String {

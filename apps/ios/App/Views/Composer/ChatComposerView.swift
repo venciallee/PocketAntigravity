@@ -226,68 +226,11 @@ public struct ChatComposerView: View {
         return .disabledSend
     }
 
-    private var modelPillComponents: (name: String, effort: String?) {
-        let config = store.selectedModelConfig
-        if config.isOrchestrator {
-            return (lang.t("Orchestrator", "编排器"), config.shortOrchestratorRoleLabel)
-        }
-        var name = config.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
-        var parsedEffort: String? = nil
-
-        let effortSuffixes: [(String, String)] = [
-            (" (XHigh)", "Extra High"),
-            (" (X-High)", "Extra High"),
-            (" (Extra High)", "Extra High"),
-            (" (Extra)", "Extra High"),
-            (" (Max)", "Max"),
-            (" (High)", "High"),
-            (" (Medium)", "Medium"),
-            (" (Med)", "Medium"),
-            (" (Low)", "Low"),
-            (" (Minimal)", "Minimal")
-        ]
-        for (suffix, label) in effortSuffixes where name.lowercased().hasSuffix(suffix.lowercased()) {
-            name = String(name.dropLast(suffix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
-            parsedEffort = label
-            break
-        }
-
-        if name.lowercased().hasSuffix(" (thinking)") {
-            name = String(name.dropLast(" (thinking)".count)).trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-
-        let effortLabel: String? = {
-            if let parsedEffort { return parsedEffort }
-            if config.supportsEffortAdjustment {
-                switch config.effort {
-                case .low: return "Low"
-                case .medium: return "Medium"
-                case .high: return "High"
-                case .extra: return "Extra High"
-                }
-            }
-            return nil
-        }()
-
-        return (name, effortLabel)
-    }
 
     private var resolvedIsRemoteSession: Bool {
         isRemoteSessionOverride ?? store.isActiveSessionCloud
     }
 
-    private var resolvedPermissionPreset: AgentPermissionPreset {
-        if isHomeComposer {
-            return store.effectivePermissionPreset(
-                for: "",
-                isRemoteOverride: resolvedIsRemoteSession
-            )
-        }
-        return store.effectivePermissionPreset(
-            for: store.activeCascadeId,
-            isRemoteOverride: resolvedIsRemoteSession
-        )
-    }
 
     private var primaryActionIconName: String {
         switch primaryActionMode {
@@ -477,10 +420,11 @@ public struct ChatComposerView: View {
                     }
                 }
 
-                // Workflow Command Pill (e.g. `⏱ automation` or `🌐 browser`)
+                // Workflow Command Pill (e.g. `/automation` or `/browser`)
                 if let rawWorkflow = store.composerWorkflowCommand?.trimmingCharacters(in: .whitespacesAndNewlines),
                    !rawWorkflow.isEmpty {
                     let workflowName = rawWorkflow.hasPrefix("/") ? String(rawWorkflow.dropFirst()) : rawWorkflow
+                    let workflowDisplay = "/\(workflowName)"
                     let workflowIcon: String = {
                         switch workflowName.lowercased() {
                         case "automation": return "clock"
@@ -492,23 +436,23 @@ public struct ChatComposerView: View {
                         Button {
                             store.composerWorkflowCommand = nil
                         } label: {
-                            HStack(spacing: 6) {
+                            HStack(spacing: 5) {
                                 Image(systemName: workflowIcon)
-                                    .font(.system(size: 12.5, weight: .medium))
-                                    .foregroundStyle(AntigravityTheme.inkSecondary)
-                                Text(workflowName)
-                                    .font(.system(size: 13.5, weight: .semibold))
-                                    .foregroundStyle(AntigravityTheme.inkReading)
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(PromptCapsuleColors.slashForeground)
+                                Text(workflowDisplay)
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(PromptCapsuleColors.slashForeground)
                                 Image(systemName: "xmark")
                                     .font(.system(size: 9.5, weight: .semibold))
-                                    .foregroundStyle(AntigravityTheme.inkSecondary)
+                                    .foregroundStyle(PromptCapsuleColors.slashForeground.opacity(0.75))
                             }
                             .padding(.horizontal, 10)
                             .frame(height: 30)
-                            .background(AntigravityTheme.surfacePill)
+                            .background(PromptCapsuleColors.slashFill)
                             .overlay(
                                 Capsule()
-                                    .stroke(AntigravityTheme.cardBorder, lineWidth: 1)
+                                    .strokeBorder(PromptCapsuleColors.slashBorder, lineWidth: 0.9)
                             )
                             .clipShape(Capsule())
                             .frame(minHeight: 36)
@@ -1118,10 +1062,10 @@ public struct ChatComposerView: View {
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("composer-image-chip-\(label)")
         } else {
-            textAttachmentChipButton(label: label, isMedia: chip?.inlineBase64Data != nil)
+            textAttachmentChipButton(label: label, chip: chip, isMedia: chip?.inlineBase64Data != nil)
         }
         #else
-        textAttachmentChipButton(label: label, isMedia: chip?.inlineBase64Data != nil)
+        textAttachmentChipButton(label: label, chip: chip, isMedia: chip?.inlineBase64Data != nil)
         #endif
     }
 
@@ -1137,37 +1081,49 @@ public struct ChatComposerView: View {
         imagePreviewPresentation = ImagePreviewPresentation(items: items, initialIndex: startIndex)
     }
 
-    private func textAttachmentChipButton(label: String, isMedia: Bool) -> some View {
-        Button {
+    private func textAttachmentChipButton(
+        label: String,
+        chip: ComposerAttachmentChip?,
+        isMedia: Bool
+    ) -> some View {
+        let parsedCapsule = chip.map { UserPromptCapsuleParser.fromComposerChip($0) }
+            ?? UserPromptCapsuleParser.classifyChip(label)
+        return Button {
             attachedChipLabels.removeAll { $0 == label }
             store.composerAttachments.removeAll { $0.label == label }
         } label: {
-            HStack(spacing: 6) {
+            Group {
                 if isMedia {
-                    Image(systemName: "paperclip")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                    HStack(spacing: 5) {
+                        Image(systemName: "paperclip")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                        Text(parsedCapsule.label)
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(PromptCapsuleColors.mentionForeground)
+                            .lineLimit(1)
+                        Image(systemName: "xmark")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(AntigravityTheme.inkSecondary)
+                    }
+                    .padding(.leading, 8)
+                    .padding(.trailing, 9)
+                    .frame(height: 30)
+                    .background(PromptCapsuleColors.mentionFill)
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(PromptCapsuleColors.mentionBorder, lineWidth: 0.9)
+                    )
+                    .clipShape(Capsule())
+                } else {
+                    PromptCapsulePillView(capsule: parsedCapsule, showRemoveIcon: true)
                 }
-                Text(label)
-                    .font(.system(size: 13, weight: .medium, design: .monospaced))
-                    .foregroundStyle(AntigravityTheme.inkReading)
-                    .lineLimit(1)
-                Image(systemName: "xmark")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(AntigravityTheme.inkSecondary)
             }
-            .padding(.horizontal, 11)
-            .frame(height: 30)
-            .background(AntigravityTheme.surfaceElevated)
-            .overlay(
-                Capsule()
-                    .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
-            )
-            .clipShape(Capsule())
             .frame(minHeight: 36)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(label)
         .accessibilityIdentifier(
             label.contains("ratelimit")
                 ? "composer-chip-ratelimit"
@@ -1178,7 +1134,6 @@ public struct ChatComposerView: View {
     // MARK: - Unified Persistent Shared-Anchor Toolbar (Text Mode ⇄ Voice Mode iOS Spring Morph)
 
     private var unifiedComposerToolbar: some View {
-        let modelPill = modelPillComponents
         let isVoiceActive = voiceManager.isVoiceSessionUIActive
         let isFinishingVoice = voiceManager.isFinishingForSend
         let isMidTurnSteer = isMidTurnStreaming && defaultMidTurnIsSteer
@@ -1240,61 +1195,24 @@ public struct ChatComposerView: View {
             // 2. Center Morphing Track: Model + Shield (GPU opacity/scale glide) ⇄ Staggered Dot-Bar Waveform
             ZStack {
                 HStack(spacing: 6) {
-                    Button {
-                        AntigravityHaptics.selection()
-                        openComposerSheet(.modelAndMode)
-                    } label: {
-                        HStack(spacing: 5) {
-                            Text(modelPill.name)
-                                .font(.system(size: 13.5, weight: .medium))
-                                .foregroundStyle(AntigravityTheme.inkReading)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.85)
-                                .truncationMode(.tail)
-                            if let effort = modelPill.effort, !effort.isEmpty {
-                                Text(effort)
-                                    .font(.system(size: 13, weight: .regular))
-                                    .foregroundStyle(AntigravityTheme.inkSecondary)
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.85)
-                                    .fixedSize(horizontal: true, vertical: false)
-                            }
-                            Image(systemName: "chevron.down")
-                                .font(.system(size: 9.5, weight: .semibold))
-                                .foregroundStyle(AntigravityTheme.inkSecondary)
+                    ComposerModelPillButton(
+                        store: store,
+                        lang: lang,
+                        onTap: {
+                            AntigravityHaptics.selection()
+                            openComposerSheet(.modelAndMode)
                         }
-                        .padding(.horizontal, 6)
-                        .frame(height: 30)
-                        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    }
-                    .buttonStyle(AntigravityTactileButtonStyle(pressedScale: 0.97, pressedOpacity: 0.78))
-                    .layoutPriority(1)
-                    .accessibilityLabel(
-                        modelPill.effort.map { "\(modelPill.name), \($0) effort" } ?? modelPill.name
                     )
-                    .accessibilityIdentifier("composer-pill-model")
 
                     Spacer(minLength: 8)
 
-                    let activePermissionPreset = resolvedPermissionPreset
-                    Button {
-                        openComposerSheet(.permissions)
-                    } label: {
-                        Image(systemName: activePermissionPreset.semanticIcon.sfSymbolName)
-                            .font(.system(size: 14.5, weight: .regular))
-                            .foregroundStyle(
-                                activePermissionPreset == .turbo
-                                    ? AntigravityTheme.statusWaiting
-                                    : AntigravityTheme.inkSecondary
-                            )
-                            .contentTransition(.symbolEffect(.replace))
-                            .frame(width: 32, height: 36)
-                            .contentShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(lang.t("Permissions \(activePermissionPreset.localizedTitle(for: lang))", "权限 \(activePermissionPreset.localizedTitle(for: lang))"))
-                    .accessibilityValue(activePermissionPreset.rawValue)
-                    .accessibilityIdentifier("composer-pill-permissions")
+                    ComposerPermissionShieldButton(
+                        store: store,
+                        isHomeComposer: isHomeComposer,
+                        isRemoteSession: resolvedIsRemoteSession,
+                        lang: lang,
+                        onTap: { openComposerSheet(.permissions) }
+                    )
                 }
                 .opacity(isVoiceActive ? 0.0 : 1.0)
                 .scaleEffect(isVoiceActive ? 0.94 : 1.0)
@@ -1891,5 +1809,126 @@ public struct ChatComposerView: View {
                 attachedChipLabels.removeAll()
             }
         }
+    }
+}
+
+/// Isolated model selector pill so switching models inside `ModelAndModeSheetView` does not
+/// invalidate the parent `ChatComposerView` body or its underlying UIKit `TextViewAdaptor`.
+private struct ComposerModelPillButton: View {
+    let store: AntigravitySessionStore
+    let lang: AppLanguage
+    let onTap: () -> Void
+
+    private var modelPillComponents: (name: String, effort: String?) {
+        let config = store.selectedModelConfig
+        if config.isOrchestrator {
+            return (lang.t("Orchestrator", "编排器"), config.shortOrchestratorRoleLabel)
+        }
+        var name = config.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        var parsedEffort: String? = nil
+
+        let effortSuffixes: [(String, String)] = [
+            (" (XHigh)", "Extra High"),
+            (" (X-High)", "Extra High"),
+            (" (Extra High)", "Extra High"),
+            (" (Extra)", "Extra High"),
+            (" (Max)", "Max"),
+            (" (High)", "High"),
+            (" (Medium)", "Medium"),
+            (" (Med)", "Medium"),
+            (" (Low)", "Low"),
+            (" (Minimal)", "Minimal")
+        ]
+        for (suffix, label) in effortSuffixes where name.lowercased().hasSuffix(suffix.lowercased()) {
+            name = String(name.dropLast(suffix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            parsedEffort = label
+            break
+        }
+
+        if name.lowercased().hasSuffix(" (thinking)") {
+            name = String(name.dropLast(" (thinking)".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        let effortLabel: String? = {
+            if let parsedEffort { return parsedEffort }
+            if config.supportsEffortAdjustment {
+                switch config.effort {
+                case .low: return "Low"
+                case .medium: return "Medium"
+                case .high: return "High"
+                case .extra: return "Extra High"
+                }
+            }
+            return nil
+        }()
+
+        return (name, effortLabel)
+    }
+
+    var body: some View {
+        let modelPill = modelPillComponents
+        Button(action: onTap) {
+            HStack(spacing: 5) {
+                Text(modelPill.name)
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(AntigravityTheme.inkReading)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                    .truncationMode(.tail)
+                if let effort = modelPill.effort, !effort.isEmpty {
+                    Text(effort)
+                        .font(.system(size: 13, weight: .regular))
+                        .foregroundStyle(AntigravityTheme.inkSecondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(AntigravityTheme.inkSecondary)
+            }
+            .padding(.horizontal, 6)
+            .frame(height: 30)
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(AntigravityTactileButtonStyle(pressedScale: 0.97, pressedOpacity: 0.78))
+        .layoutPriority(1)
+        .accessibilityLabel(
+            modelPill.effort.map { "\(modelPill.name), \($0) effort" } ?? modelPill.name
+        )
+        .accessibilityIdentifier("composer-pill-model")
+    }
+}
+
+/// Isolated permission shield button so changing permission presets inside `PermissionsSheetView`
+/// does not invalidate `ChatComposerView.body` or its underlying UIKit `TextViewAdaptor`.
+private struct ComposerPermissionShieldButton: View {
+    let store: AntigravitySessionStore
+    let isHomeComposer: Bool
+    let isRemoteSession: Bool
+    let lang: AppLanguage
+    let onTap: () -> Void
+
+    var body: some View {
+        let activePermissionPreset = store.effectivePermissionPreset(
+            for: isHomeComposer ? "" : store.activeCascadeId,
+            isRemoteOverride: isRemoteSession
+        )
+        Button(action: onTap) {
+            Image(systemName: activePermissionPreset.semanticIcon.sfSymbolName)
+                .font(.system(size: 14.5, weight: .regular))
+                .foregroundStyle(
+                    activePermissionPreset == .turbo
+                        ? AntigravityTheme.statusWaiting
+                        : AntigravityTheme.inkSecondary
+                )
+                .contentTransition(.symbolEffect(.replace))
+                .frame(width: 32, height: 36)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(lang.t("Permissions \(activePermissionPreset.localizedTitle(for: lang))", "权限 \(activePermissionPreset.localizedTitle(for: lang))"))
+        .accessibilityValue(activePermissionPreset.rawValue)
+        .accessibilityIdentifier("composer-pill-permissions")
     }
 }

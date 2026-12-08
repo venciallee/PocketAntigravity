@@ -1104,6 +1104,34 @@ public data class CascadeStep(
     }
 
     public companion object {
+        /**
+         * Returns `true` when a main-trajectory `WAITING`/`BLOCKED` step has already been superseded
+         * by a subsequent conversational or terminal step (for example, an `askQuestion` gate that
+         * timed out or advanced on the server and was followed by a newer `PLANNER_RESPONSE` or
+         * `USER_INPUT`), so the client never traps the user with a stale `Question Pending` card or
+         * `HTTP 500: input not registered for step N`.
+         */
+        public fun isSupersededWaitingStep(step: CascadeStep, steps: List<CascadeStep>): Boolean {
+            if (!step.isWaitingForUser || step.isSubagentWaitingStep) return false
+            return steps.any { later ->
+                later.stepIndex > step.stepIndex &&
+                    !later.isQueuedInOutbox &&
+                    (
+                        later.type == CortexStepType.USER_INPUT ||
+                            later.type == CortexStepType.PLANNER_RESPONSE ||
+                            later.type == CortexStepType.NOTIFY_USER ||
+                            later.type == CortexStepType.ERROR_MESSAGE
+                        )
+            }
+        }
+
+        /**
+         * Returns main-trajectory steps that are genuinely still waiting for user input, excluding
+         * stale waiting steps already superseded by later turns or responses.
+         */
+        public fun activeMainWaitingSteps(steps: List<CascadeStep>): List<CascadeStep> =
+            steps.filter { it.isWaitingForUser && !isSupersededWaitingStep(it, steps) }
+
         private val HTTP_STATUS_CODE_REGEX = Regex("""\bHTTP\s+([45]\d{2})\b""", RegexOption.IGNORE_CASE)
         private val PAREN_STATUS_CODE_REGEX = Regex("""\(\s*code\s+([45]\d{2})\s*\)""", RegexOption.IGNORE_CASE)
         private val KEY_STATUS_CODE_REGEX = Regex("""\bcode\s*=\s*([45]\d{2})\b""", RegexOption.IGNORE_CASE)

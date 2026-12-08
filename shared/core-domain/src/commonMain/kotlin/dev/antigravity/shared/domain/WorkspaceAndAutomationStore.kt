@@ -388,7 +388,12 @@ public class WorkspaceAndAutomationStore(
                 automationsDeferred.await() to optionsDeferred.await()
             }
             _state.update { prev ->
-                val nextAuth = optionsSnapshot ?: prev.cloudTriggerAuthState
+                val rawAuth = optionsSnapshot ?: prev.cloudTriggerAuthState
+                val nextAuth = if (prev.isAuthorizingCloudTriggers || prev.isAwaitingCloudTriggerOAuthReturn) {
+                    rawAuth.clearingOneTimeAuthorizeUri(prev.pendingCloudTriggerOAuthOptionId)
+                } else {
+                    rawAuth
+                }
                 prev.copy(
                     automations = remote,
                     selectedAutomationId = prev.selectedAutomationId.takeIf { id ->
@@ -421,8 +426,15 @@ public class WorkspaceAndAutomationStore(
         if (client == null) return _state.value.cloudTriggerAuthState
         return try {
             val latest = client.listCloudTriggerOptions()
-            _state.update { it.copy(cloudTriggerAuthState = latest) }
-            latest
+            _state.update { prev ->
+                val nextAuth = if (prev.isAuthorizingCloudTriggers || prev.isAwaitingCloudTriggerOAuthReturn) {
+                    latest.clearingOneTimeAuthorizeUri(prev.pendingCloudTriggerOAuthOptionId)
+                } else {
+                    latest
+                }
+                prev.copy(cloudTriggerAuthState = nextAuth)
+            }
+            _state.value.cloudTriggerAuthState
         } catch (e: CancellationException) {
             throw e
         } catch (_: Throwable) {

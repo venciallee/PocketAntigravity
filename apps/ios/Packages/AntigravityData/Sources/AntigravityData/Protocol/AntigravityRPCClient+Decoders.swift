@@ -338,15 +338,22 @@ extension AntigravityRPCClient {
             let isElicitation = (reqInt["askQuestion"] == nil && reqInt["ask_question"] == nil && reqInt["elicitation"] != nil)
             let primaryQ = qaInt["questions"]?.arrayValue?.first?.objectValue ?? qaInt
             let rawOptions = primaryQ["options"]?.arrayValue ?? []
-            let options: [String] = rawOptions.compactMap { item in
-                if let s = nonEmptyString(item.stringValue) { return s }
-                if let o = item.objectValue {
-                    return nonEmptyString(o["label"]?.stringValue)
+            var options: [String] = []
+            var optIdByLabel: [String: String] = [:]
+            for item in rawOptions {
+                if let s = nonEmptyString(item.stringValue) {
+                    options.append(s)
+                } else if let o = item.objectValue {
+                    let optId = nonEmptyString(o["id"]?.stringValue) ?? nonEmptyString(o["value"]?.stringValue)
+                    let optText = nonEmptyString(o["label"]?.stringValue)
                         ?? nonEmptyString(o["text"]?.stringValue)
                         ?? nonEmptyString(o["title"]?.stringValue)
-                        ?? nonEmptyString(o["value"]?.stringValue)
+                    guard let label = optText ?? optId else { continue }
+                    options.append(label)
+                    if let optId {
+                        optIdByLabel[label] = optId
+                    }
                 }
-                return nil
             }
             let questionText = nonEmptyString(primaryQ["question"]?.stringValue)
                 ?? nonEmptyString(qaInt["question"]?.stringValue)
@@ -358,7 +365,8 @@ extension AntigravityRPCClient {
                 askQuestion: AskQuestionInteractionSpec(
                     question: questionText,
                     options: options,
-                    isMultiSelect: primaryQ["isMultiSelect"]?.boolValue ?? qaInt["isMultiSelect"]?.boolValue ?? false
+                    isMultiSelect: primaryQ["isMultiSelect"]?.boolValue ?? qaInt["isMultiSelect"]?.boolValue ?? false,
+                    optionIdByLabel: optIdByLabel
                 ),
                 rawMemberKey: isElicitation ? "elicitation" : "askQuestion",
                 rawSummary: questionText
@@ -623,6 +631,14 @@ extension AntigravityRPCClient {
                 ?? nonEmptyString(uiObj["message"]?.stringValue)
                 ?? nonEmptyString(itemsJoined)
             if let itemArr = uiObj["items"]?.arrayValue {
+                func addChip(_ raw: String?, prefix: String = "@") {
+                    guard let trimmed = nonEmptyString(raw)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                          !trimmed.isEmpty else { return }
+                    let chip = (!prefix.isEmpty && !trimmed.hasPrefix(prefix) && !trimmed.hasPrefix("@") && !trimmed.hasPrefix("/"))
+                        ? "\(prefix)\(trimmed)"
+                        : trimmed
+                    if !mentions.contains(chip) { mentions.append(chip) }
+                }
                 for item in itemArr {
                     guard let innerItem = item.objectValue?["item"]?.objectValue else { continue }
                     if let fileObj = innerItem["file"]?.objectValue {
@@ -631,17 +647,79 @@ extension AntigravityRPCClient {
                         } else if let uri = nonEmptyString(fileObj["absoluteUri"]?.stringValue)
                             ?? nonEmptyString(fileObj["absolute_uri"]?.stringValue) {
                             let base = (uri.replacingOccurrences(of: "file://", with: "") as NSString).lastPathComponent
-                            let chip = base.hasPrefix("@") ? base : "@\(base)"
-                            if !base.isEmpty && !mentions.contains(chip) { mentions.append(chip) }
+                            addChip(base, prefix: "@")
                         }
                     }
-                    if let mentionObj = innerItem["mention"]?.objectValue {
-                        if let label = nonEmptyString(mentionObj["label"]?.stringValue)
-                            ?? nonEmptyString(mentionObj["targetUri"]?.stringValue)
-                            ?? nonEmptyString(mentionObj["target_uri"]?.stringValue) {
-                            let chip = label.hasPrefix("@") ? label : "@\(label)"
-                            if !mentions.contains(chip) { mentions.append(chip) }
+                    if let dirObj = innerItem["directory"]?.objectValue,
+                       let uri = nonEmptyString(dirObj["absoluteUri"]?.stringValue)
+                        ?? nonEmptyString(dirObj["absolute_uri"]?.stringValue) {
+                        let base = (uri.replacingOccurrences(of: "file://", with: "") as NSString).lastPathComponent
+                        addChip(base, prefix: "@")
+                    }
+                    if let ruleObj = innerItem["rule"]?.objectValue {
+                        let pathLast = (nonEmptyString(ruleObj["rulePath"]?.stringValue)
+                            ?? nonEmptyString(ruleObj["rule_path"]?.stringValue))
+                            .map { ($0 as NSString).lastPathComponent }
+                        let ruleLabel = nonEmptyString(ruleObj["ruleName"]?.stringValue)
+                            ?? nonEmptyString(ruleObj["rule_name"]?.stringValue)
+                            ?? pathLast
+                        addChip(ruleLabel, prefix: "@")
+                    }
+                    if let convObj = innerItem["conversation"]?.objectValue {
+                        addChip(nonEmptyString(convObj["title"]?.stringValue) ?? nonEmptyString(convObj["id"]?.stringValue), prefix: "@")
+                    }
+                    if let pluginObj = innerItem["plugin"]?.objectValue {
+                        let pluginLabel = nonEmptyString(pluginObj["displayName"]?.stringValue)
+                            ?? nonEmptyString(pluginObj["display_name"]?.stringValue)
+                            ?? nonEmptyString(pluginObj["name"]?.stringValue)
+                            ?? nonEmptyString(pluginObj["path"]?.stringValue)
+                        addChip(pluginLabel, prefix: "@")
+                    }
+                    if let slashObj = (innerItem["slashCommand"] ?? innerItem["slash_command"])?.objectValue {
+                        let infoObj = slashObj["info"]?.objectValue
+                        let cmdLabel = nonEmptyString(infoObj?["displayName"]?.stringValue)
+                            ?? nonEmptyString(infoObj?["display_name"]?.stringValue)
+                            ?? nonEmptyString(infoObj?["name"]?.stringValue)
+                        addChip(cmdLabel, prefix: "/")
+                    }
+                    if let termObj = innerItem["terminal"]?.objectValue {
+                        let termLabel = nonEmptyString(termObj["name"]?.stringValue)
+                            ?? nonEmptyString(termObj["processId"]?.stringValue)
+                            ?? nonEmptyString(termObj["process_id"]?.stringValue)
+                        addChip(termLabel, prefix: "@")
+                    }
+                    if let rangeObj = (innerItem["fileLineRange"] ?? innerItem["file_line_range"])?.objectValue,
+                       let uri = nonEmptyString(rangeObj["absoluteUri"]?.stringValue)
+                        ?? nonEmptyString(rangeObj["absolute_uri"]?.stringValue) {
+                        let base = (uri.replacingOccurrences(of: "file://", with: "") as NSString).lastPathComponent
+                        let startLine = rangeObj["startLine"]?.intValue ?? rangeObj["start_line"]?.intValue
+                        let endLine = rangeObj["endLine"]?.intValue ?? rangeObj["end_line"]?.intValue
+                        let formatted: String
+                        if let s = startLine, let e = endLine, e > s {
+                            formatted = "\(base):\(s)-\(e)"
+                        } else if let s = startLine {
+                            formatted = "\(base):\(s)"
+                        } else {
+                            formatted = base
                         }
+                        if !formatted.isEmpty && !mentions.contains(formatted) { mentions.append(formatted) }
+                    }
+                    if let textBlockObj = (innerItem["textBlock"] ?? innerItem["text_block"])?.objectValue,
+                       let label = nonEmptyString(textBlockObj["label"]?.stringValue),
+                       !mentions.contains(label) {
+                        mentions.append(label)
+                    }
+                    if let driveObj = (innerItem["googleDrive"] ?? innerItem["google_drive"])?.objectValue {
+                        let driveLabel = nonEmptyString(driveObj["displayName"]?.stringValue)
+                            ?? nonEmptyString(driveObj["display_name"]?.stringValue)
+                            ?? nonEmptyString(driveObj["url"]?.stringValue)
+                        addChip(driveLabel, prefix: "@")
+                    }
+                    if let mentionObj = innerItem["mention"]?.objectValue {
+                        let label = nonEmptyString(mentionObj["label"]?.stringValue)
+                            ?? nonEmptyString(mentionObj["targetUri"]?.stringValue)
+                            ?? nonEmptyString(mentionObj["target_uri"]?.stringValue)
+                        addChip(label, prefix: "@")
                     }
                     if let quoteObj = (innerItem["codeQuote"] ?? innerItem["code_quote"])?.objectValue {
                         if let label = nonEmptyString(quoteObj["label"]?.stringValue)

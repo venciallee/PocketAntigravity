@@ -18,11 +18,17 @@ public struct StructuredQuestionCardView: View {
         let pillTestId: String
         let prompt: String
         let options: [(title: String, testId: String)]
+        let isMultiSelect: Bool
 
         var id: Int { index }
     }
 
     @Bindable public var store: AntigravitySessionStore
+    public var stepIndex: Int?
+    public var isPresentedAsNativeSheet: Bool
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
 
     @State private var currentStepIndex: Int = 1 // Default to `2 Actions` (0-based index 1)
     @State private var completedSteps: Set<Int> = [0]
@@ -49,7 +55,8 @@ public struct StructuredQuestionCardView: View {
                 ("Dedicated audit_events table (PostgreSQL)", "q-opt-storage-pg"),
                 ("Append-only Kafka topic + S3 sink", "q-opt-storage-kafka"),
                 ("Both transactional DB outbox and S3 archive", "q-opt-storage-both")
-            ]
+            ],
+            isMultiSelect: false
         ),
         QuestionStepModel(
             index: 1,
@@ -61,7 +68,8 @@ public struct StructuredQuestionCardView: View {
                 ("Limit changes", "q-opt-limit"),
                 ("Manual ledger adjustments", "q-opt-ledger"),
                 ("Role & permission changes", "q-opt-role")
-            ]
+            ],
+            isMultiSelect: true
         ),
         QuestionStepModel(
             index: 2,
@@ -72,12 +80,19 @@ public struct StructuredQuestionCardView: View {
                 ("90 days hot + glacier archive", "q-opt-ret-90d"),
                 ("1 year hot queryable", "q-opt-ret-1y"),
                 ("7 years (SOC2 + financial compliance)", "q-opt-ret-7y")
-            ]
+            ],
+            isMultiSelect: false
         )
     ]
 
-    public init(store: AntigravitySessionStore) {
+    public init(
+        store: AntigravitySessionStore,
+        stepIndex: Int? = nil,
+        isPresentedAsNativeSheet: Bool = false
+    ) {
         self.store = store
+        self.stepIndex = stepIndex
+        self.isPresentedAsNativeSheet = isPresentedAsNativeSheet
     }
 
     private var lang: AppLanguage { store.appearancePreferences.language }
@@ -90,7 +105,8 @@ public struct StructuredQuestionCardView: View {
                     pillLabel: "\(item.stepNumber) \(item.shortTabTitle)",
                     pillTestId: "q-step-\(idx + 1)",
                     prompt: item.questionTitle,
-                    options: item.options.enumerated().map { oIdx, opt in (opt, "q-opt-live-\(idx)-\(oIdx)") }
+                    options: item.options.enumerated().map { oIdx, opt in (opt, "q-opt-live-\(idx)-\(oIdx)") },
+                    isMultiSelect: item.isMultiSelect
                 )
             }
         }
@@ -102,7 +118,330 @@ public struct StructuredQuestionCardView: View {
         return list[min(max(0, currentStepIndex), max(0, list.count - 1))]
     }
 
+    private var hasCurrentStepAnswer: Bool {
+        let hasSelection = !(selectedByStep[currentStepIndex]?.isEmpty ?? true)
+        let hasWriteIn = !somethingElseText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return hasSelection || hasWriteIn
+    }
+
     public var body: some View {
+        Group {
+            if isPresentedAsNativeSheet {
+                nativeLiquidGlassSheetBody
+            } else {
+                fullPageVerificationBody
+            }
+        }
+        .task {
+            if !store.isVerificationMode {
+                // Clear ESDD fixture defaults before hydrating live agent questions so stale
+                // sample option strings are never submitted to `HandleCascadeUserInteraction`.
+                currentStepIndex = 0
+                completedSteps = []
+                selectedByStep = [:]
+                somethingElseText = ""
+                freeformReplyText = ""
+                store.syncActiveLiveQuestionFromSteps(stepIndex: stepIndex)
+            }
+        }
+        .onDisappear {
+            voiceManager.stopRecording()
+        }
+    }
+
+    // MARK: - Native Liquid Glass Modal Sheet (Live)
+
+    private var nativeLiquidGlassSheetBody: some View {
+        let activeList = displayedSteps
+        let isMultiStep = activeList.count > 1
+        let isLastStep = currentStepIndex >= activeList.count - 1
+        let canAdvance = hasCurrentStepAnswer
+
+        return VStack(spacing: 0) {
+            // Compact sheet header (no full-page nav bar, back button, or conversation title)
+            HStack(alignment: .center, spacing: 10) {
+                ZStack {
+                    Circle()
+                        .fill(AntigravityTheme.accentPeriwinkle.opacity(colorScheme == .dark ? 0.16 : 0.12))
+                        .frame(width: 32, height: 32)
+                    Image(systemName: "list.bullet.rectangle.portrait")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                }
+                .accessibilityHidden(true)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(
+                        isMultiStep
+                            ? lang.t(
+                                "Question \(currentStepIndex + 1) of \(activeList.count)",
+                                "待回答问题 · 第 \(currentStepIndex + 1)/\(activeList.count) 题"
+                            )
+                            : lang.t("Question Pending", "待回答问题")
+                    )
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(AntigravityTheme.inkReading)
+                    .lineLimit(1)
+
+                    Text(
+                        activeStep.isMultiSelect
+                            ? lang.t("Select all that apply · Optional note", "可多选 · 可补充说明")
+                            : lang.t("Choose one · Optional note", "单选 · 可补充说明")
+                    )
+                    .font(.system(size: 12))
+                    .foregroundStyle(AntigravityTheme.inkSecondary)
+                    .lineLimit(1)
+                }
+
+                Spacer(minLength: 8)
+
+                Button {
+                    AntigravityHaptics.lightImpact()
+                    store.presentedSheet = nil
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(AntigravityTheme.inkSecondary)
+                        .frame(width: 32, height: 32)
+                        .antigravityFlatLiquidGlass(in: Circle(), isInteractive: true)
+                }
+                .buttonStyle(AntigravityTactileButtonStyle(pressedScale: 0.92))
+                .accessibilityLabel(lang.t("Close", "关闭"))
+                .accessibilityIdentifier("btn-close-question-sheet")
+            }
+            .padding(.horizontal, 18)
+            .padding(.top, 18)
+            .padding(.bottom, 12)
+
+            ScrollView(.vertical, showsIndicators: true) {
+                VStack(alignment: .leading, spacing: 14) {
+                    if isMultiStep {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(activeList) { step in
+                                    let isActive = step.index == currentStepIndex
+                                    let isDone = (completedSteps.contains(step.index) || !(selectedByStep[step.index]?.isEmpty ?? true)) && !isActive
+                                    Button {
+                                        AntigravityHaptics.selection()
+                                        withAnimation(AntigravityMotion.selectionPill(reduceMotion: reduceMotion)) {
+                                            currentStepIndex = step.index
+                                        }
+                                    } label: {
+                                        HStack(spacing: 5) {
+                                            if isDone {
+                                                Image(systemName: "checkmark")
+                                                    .font(.system(size: 10, weight: .bold))
+                                                    .foregroundStyle(AntigravityTheme.statusDone)
+                                            }
+                                            Text(step.pillLabel)
+                                                .font(.system(size: 12.5, weight: isActive ? .bold : .medium))
+                                                .foregroundStyle(
+                                                    isActive
+                                                        ? AntigravityTheme.pillActiveForeground
+                                                        : AntigravityTheme.inkSecondary
+                                                )
+                                                .lineLimit(1)
+                                        }
+                                        .padding(.horizontal, 12)
+                                        .frame(minHeight: 34)
+                                        .background(
+                                            isActive ? AntigravityTheme.pillActiveBackground : AntigravityTheme.surfaceSheetChip,
+                                            in: Capsule()
+                                        )
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityIdentifier(step.pillTestId)
+                                }
+                            }
+                        }
+                    }
+
+                    Text(activeStep.prompt)
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(AntigravityTheme.inkReading)
+                        .lineSpacing(3)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    if !activeStep.options.isEmpty {
+                        VStack(spacing: 8) {
+                            ForEach(activeStep.options, id: \.title) { option in
+                                sheetOptionRow(title: option.title, testId: option.testId)
+                            }
+                        }
+                    }
+
+                    // Single unified write-in input with leading edit icon (no mic button)
+                    HStack(alignment: .center, spacing: 10) {
+                        Image(systemName: "pencil")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(AntigravityTheme.inkSecondary)
+                            .accessibilityHidden(true)
+
+                        TextField(
+                            lang.t("Something else...", "其他补充..."),
+                            text: $somethingElseText,
+                            axis: .vertical
+                        )
+                        .font(.system(size: 15))
+                        .foregroundStyle(AntigravityTheme.inkReading)
+                        .lineLimit(1...3)
+                        .submitLabel(.send)
+                        .onSubmit {
+                            if hasCurrentStepAnswer {
+                                advanceOrSubmit(activeList: activeList)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                    .frame(minHeight: 48)
+                    .antigravityGlassSheetCard(cornerRadius: 15)
+                    .accessibilityIdentifier("q-input-something-else")
+                }
+                .padding(.horizontal, 18)
+                .padding(.top, 2)
+                .padding(.bottom, 14)
+            }
+
+            Rectangle()
+                .fill(AntigravityTheme.subtleDivider)
+                .frame(height: 1)
+
+            HStack(spacing: 10) {
+                if isMultiStep && currentStepIndex > 0 {
+                    Button {
+                        AntigravityHaptics.lightImpact()
+                        withAnimation(AntigravityMotion.selectionPill(reduceMotion: reduceMotion)) {
+                            currentStepIndex -= 1
+                        }
+                    } label: {
+                        Text(lang.t("Back", "上一步"))
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(AntigravityTheme.inkReading)
+                            .padding(.horizontal, 20)
+                            .frame(minWidth: 84, minHeight: 46)
+                            .antigravityFlatLiquidGlass(in: Capsule(), isInteractive: true)
+                    }
+                    .buttonStyle(AntigravityTactileButtonStyle(pressedScale: 0.96))
+                    .accessibilityIdentifier("q-btn-back")
+                }
+
+                Button {
+                    advanceOrSubmit(activeList: activeList)
+                } label: {
+                    Text(isLastStep ? lang.t("Submit", "提交回答") : lang.t("Next", "下一步"))
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(canAdvance ? AntigravityTheme.inkOnPrimaryCTA : AntigravityTheme.inkMuted)
+                        .frame(maxWidth: .infinity, minHeight: 46)
+                        .background(
+                            canAdvance ? AntigravityTheme.accentPeriwinkle : AntigravityTheme.surfaceSheetChip,
+                            in: Capsule()
+                        )
+                }
+                .buttonStyle(AntigravityTactileButtonStyle(pressedScale: 0.97))
+                .disabled(!canAdvance)
+                .accessibilityIdentifier("q-btn-next")
+            }
+            .padding(.horizontal, 18)
+            .padding(.top, 12)
+            .padding(.bottom, 16)
+        }
+        .antigravityLiquidGlassSheetSurface(isNativeSheet: true)
+    }
+
+    private func advanceOrSubmit(activeList: [QuestionStepModel]) {
+        AntigravityHaptics.lightImpact()
+        completedSteps.insert(currentStepIndex)
+        if currentStepIndex < activeList.count - 1 {
+            withAnimation(AntigravityMotion.selectionPill(reduceMotion: reduceMotion)) {
+                currentStepIndex += 1
+            }
+        } else {
+            submitStructuredAnswers()
+        }
+    }
+
+    private func sheetOptionRow(title: String, testId: String) -> some View {
+        let stepSelections = selectedByStep[currentStepIndex] ?? []
+        let isSelected = stepSelections.contains(title)
+        let rowShape = RoundedRectangle(cornerRadius: 15, style: .continuous)
+
+        return Button {
+            AntigravityHaptics.selection()
+            withAnimation(AntigravityMotion.selectionPill(reduceMotion: reduceMotion)) {
+                var updated = selectedByStep[currentStepIndex] ?? []
+                if isSelected {
+                    updated.remove(title)
+                } else if activeStep.isMultiSelect {
+                    updated.insert(title)
+                } else {
+                    updated = [title]
+                }
+                selectedByStep[currentStepIndex] = updated
+            }
+        } label: {
+            HStack(spacing: 12) {
+                if activeStep.isMultiSelect {
+                    if isSelected {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(AntigravityTheme.accentPeriwinkle)
+                                .frame(width: 22, height: 22)
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(AntigravityTheme.inkOnPrimaryCTA)
+                        }
+                    } else {
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .stroke(AntigravityTheme.inkSecondary.opacity(0.45), lineWidth: 1.5)
+                            .frame(width: 22, height: 22)
+                    }
+                } else {
+                    ZStack {
+                        Circle()
+                            .stroke(
+                                isSelected ? AntigravityTheme.accentPeriwinkle : AntigravityTheme.inkSecondary.opacity(0.45),
+                                lineWidth: isSelected ? 1.75 : 1.5
+                            )
+                            .frame(width: 20, height: 20)
+                        if isSelected {
+                            Circle()
+                                .fill(AntigravityTheme.accentPeriwinkle)
+                                .frame(width: 10, height: 10)
+                        }
+                    }
+                }
+
+                Text(title)
+                    .font(.system(size: 14.5, weight: isSelected ? .semibold : .medium))
+                    .foregroundStyle(AntigravityTheme.inkReading)
+                    .multilineTextAlignment(.leading)
+
+                Spacer(minLength: 4)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .frame(minHeight: 48, alignment: .leading)
+            .background {
+                if isSelected {
+                    rowShape
+                        .fill(AntigravityTheme.surfaceSelectionTint)
+                        .overlay(rowShape.strokeBorder(AntigravityTheme.accentPeriwinkle, lineWidth: 1.5))
+                } else {
+                    Color.clear
+                        .antigravityGlassSheetCard(cornerRadius: 15)
+                }
+            }
+            .contentShape(rowShape)
+        }
+        .buttonStyle(AntigravityTactileButtonStyle(pressedScale: 0.985))
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityIdentifier(testId)
+    }
+
+    // MARK: - Static ESDD Full-Page Verification Layout
+
+    private var fullPageVerificationBody: some View {
         VStack(spacing: 0) {
             topNavigationBar
 
@@ -146,17 +485,6 @@ public struct StructuredQuestionCardView: View {
             }
         }
         .background(AntigravityTheme.canvasObsidian)
-        .task {
-            if !store.isVerificationMode {
-                store.syncActiveLiveQuestionFromSteps()
-                if !store.questionSteps.isEmpty {
-                    currentStepIndex = 0
-                }
-            }
-        }
-        .onDisappear {
-            voiceManager.stopRecording()
-        }
     }
 
     // MARK: - Top Navigation Bar
@@ -252,10 +580,15 @@ public struct StructuredQuestionCardView: View {
             // Question Metadata & Heading
             VStack(alignment: .leading, spacing: 4) {
                 Text(
-                    lang.t(
-                        "Question \(currentStepIndex + 1) of \(max(1, activeList.count)) · Select all that apply",
-                        "第 \(currentStepIndex + 1) / \(max(1, activeList.count)) 题 · 可多选"
-                    )
+                    activeStep.isMultiSelect
+                        ? lang.t(
+                            "Question \(currentStepIndex + 1) of \(max(1, activeList.count)) · Select all that apply",
+                            "第 \(currentStepIndex + 1) / \(max(1, activeList.count)) 题 · 可多选"
+                        )
+                        : lang.t(
+                            "Question \(currentStepIndex + 1) of \(max(1, activeList.count)) · Choose one option",
+                            "第 \(currentStepIndex + 1) / \(max(1, activeList.count)) 题 · 单选"
+                        )
                 )
                     .font(.system(size: 13))
                     .foregroundStyle(AntigravityTheme.inkSecondary)
@@ -349,8 +682,10 @@ public struct StructuredQuestionCardView: View {
             var updated = selectedByStep[currentStepIndex] ?? []
             if isSelected {
                 updated.remove(title)
-            } else {
+            } else if activeStep.isMultiSelect {
                 updated.insert(title)
+            } else {
+                updated = [title]
             }
             selectedByStep[currentStepIndex] = updated
         } label: {
@@ -503,26 +838,53 @@ public struct StructuredQuestionCardView: View {
 
     private func submitStructuredAnswers() {
         voiceManager.stopRecording()
-        let answers = selectedByStep[currentStepIndex].map(Array.init) ?? []
-        if let waiting = store.pendingWaitingStep {
+        let orderedIndices = displayedSteps.map(\.index)
+        var answers: [String] = []
+        for idx in orderedIndices {
+            if let selected = selectedByStep[idx] {
+                let orderedForStep = displayedSteps[idx].options.map(\.title).filter { selected.contains($0) }
+                if orderedForStep.isEmpty {
+                    answers.append(contentsOf: selected.sorted())
+                } else {
+                    answers.append(contentsOf: orderedForStep)
+                }
+            }
+        }
+        let trimmedWriteIn = somethingElseText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let waiting = store.waitingStep(at: stepIndex) {
             store.resolveWaitingStep(
                 stepIndex: waiting.stepIndex,
                 decision: .answerQuestion(
                     selectedOptions: answers,
-                    customWriteIn: somethingElseText.isEmpty ? nil : somethingElseText
-                )
+                    customWriteIn: trimmedWriteIn.isEmpty ? nil : trimmedWriteIn
+                ),
+                stepOverride: waiting
             )
         }
-        store.currentRoute = .chatAndComposer
+        store.presentedSheet = nil
+        if !isPresentedAsNativeSheet {
+            store.currentRoute = .chatAndComposer
+        }
     }
 
     private func submitFreeformReply() {
         voiceManager.stopRecording()
         let trimmed = freeformReplyText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        store.composerDraftText = trimmed
-        store.sendCurrentDraft()
         freeformReplyText = ""
-        store.currentRoute = .chatAndComposer
+        if let waiting = store.waitingStep(at: stepIndex) {
+            store.resolveWaitingStep(
+                stepIndex: waiting.stepIndex,
+                decision: .answerQuestion(selectedOptions: [], customWriteIn: trimmed),
+                stepOverride: waiting
+            )
+        } else {
+            store.composerDraftText = trimmed
+            store.sendCurrentDraft()
+        }
+        store.presentedSheet = nil
+        if !isPresentedAsNativeSheet {
+            store.currentRoute = .chatAndComposer
+        }
     }
 }

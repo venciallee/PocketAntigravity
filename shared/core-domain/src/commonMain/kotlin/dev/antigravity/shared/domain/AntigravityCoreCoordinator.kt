@@ -6348,10 +6348,16 @@ public class AntigravityCoreCoordinator(
                 cascadeId = cascadeId,
                 fallbackSteps = activeSteps,
             )
+            val matchedSummary = conversationSyncStore.state.value.summaries.firstOrNull {
+                it.cascadeId == cascadeId ||
+                    AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, cascadeId)
+            }
             val diffs = reviewStore.refreshTurnDiff(
                 client = client,
                 cascadeId = cascadeId,
                 fallbackSteps = activeSteps,
+                instanceUuidOverride = matchedSummary?.originInstanceUuid,
+                isCloudHint = matchedSummary?.isCloud == true,
             ).ifEmpty {
                 FilePatchDiff.synthesizeFromSteps(activeSteps)
             }
@@ -8242,6 +8248,71 @@ public class AntigravityCoreCoordinator(
         cascadeId: String? = null,
     ): ResolvedEmbedResource? = withContext(workDispatcher) {
         resolveEmbedResourceInternal(uri = uri, cascadeId = cascadeId)
+    }
+
+    /**
+     * Fetches the next 2 MB byte chunk of a truncated remote file starting at [offset]
+     * strictly on [workDispatcher] (never blocking the main thread).
+     */
+    @Throws(Throwable::class)
+    public suspend fun fetchEmbedResourceChunk(
+        uri: String,
+        offset: Long,
+        cascadeId: String? = null,
+    ): ResolvedEmbedResource? = withContext(workDispatcher) {
+        val trimmed = uri.trim()
+        if (trimmed.isEmpty() || offset <= 0L) return@withContext null
+        val conn = connectionStore.state.value
+        if (conn.isNetworkingSuspended || !conn.isDeviceNetworkReachable) return@withContext null
+        val client = connectionStore.activeClient() ?: return@withContext null
+        val effectiveCascadeId = cascadeId?.takeIf { it.isNotBlank() } ?: chatStore.state.value.activeCascadeId
+        val originUuid = conversationSyncStore.state.value.summaries
+            .firstOrNull { it.cascadeId == effectiveCascadeId }
+            ?.originInstanceUuid
+        try {
+            client.fetchRemoteArtifactResource(
+                uri = trimmed,
+                cascadeId = effectiveCascadeId,
+                instanceUuidOverride = originUuid,
+                startOffset = offset,
+                maxBytesOverride = ResolvedEmbedResource.TEXT_PREVIEW_CHUNK_BYTES,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /**
+     * Fetches the next 2 MB chunk for [current] using `current.nextByteOffset`, merges the decoded
+     * text off the main thread on [workDispatcher], and updates the in-memory embed cache.
+     */
+    @Throws(Throwable::class)
+    public suspend fun loadMoreEmbedResource(
+        current: ResolvedEmbedResource,
+        cascadeId: String? = null,
+    ): ResolvedEmbedResource? = withContext(workDispatcher) {
+        if (!current.hasMoreRemoteBytes) return@withContext null
+        val nextOffset = current.nextByteOffset ?: return@withContext null
+        val chunk = fetchEmbedResourceChunk(
+            uri = current.uri,
+            offset = nextOffset,
+            cascadeId = cascadeId,
+        ) ?: return@withContext null
+        val mergedText = when {
+            current.textContent != null && chunk.textContent != null -> current.textContent + chunk.textContent
+            chunk.textContent != null -> chunk.textContent
+            else -> current.textContent
+        }
+        val merged = current.copy(
+            textContent = mergedText,
+            binaryData = null,
+            isTruncated = chunk.isTruncated,
+            nextByteOffset = chunk.nextByteOffset,
+        )
+        cacheResolvedEmbedResource(current.uri, merged)
+        merged
     }
 
     private suspend fun resolveEmbedResourceInternal(

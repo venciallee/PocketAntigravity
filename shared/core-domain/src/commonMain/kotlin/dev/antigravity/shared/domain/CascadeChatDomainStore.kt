@@ -148,8 +148,8 @@ public data class CascadeChatState(
 
     public fun pendingWaitingStepsFor(cascadeId: String): List<CascadeStep> {
         val merged = linkedMapOf<String, CascadeStep>()
-        for (step in stepsByCascadeId[cascadeId].orEmpty()) {
-            if (step.isWaitingForUser) merged[step.waitingInteractionKey] = step
+        for (step in CascadeStep.activeMainWaitingSteps(stepsByCascadeId[cascadeId].orEmpty())) {
+            merged[step.waitingInteractionKey] = step
         }
         for (step in pendingSubagentWaitingStepsByCascadeId[cascadeId].orEmpty()) {
             if (step.isWaitingForUser) merged[step.waitingInteractionKey] = step
@@ -2747,6 +2747,34 @@ public class CascadeChatDomainStore(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
+            // When the server confirms `input not registered for step N`, the interaction gate has
+            // already expired or moved past on the host. Settle it cleanly instead of rolling back
+            // into an un-dismissible WAITING + HTTP 500 error loop.
+            if (ProtocolCompatibilityEngine.isInteractionInputNotRegisteredError(e)) {
+                if (isSubagentTarget) {
+                    val remaining = _state.value.pendingSubagentWaitingStepsByCascadeId[targetCascadeId]
+                        .orEmpty()
+                        .filterNot { it.waitingInteractionKey == targetStep.waitingInteractionKey }
+                    applySubagentWaitingSteps(targetCascadeId, remaining)
+                } else {
+                    val latestSteps = _state.value.stepsByCascadeId[targetCascadeId].orEmpty()
+                    if (latestSteps.isNotEmpty()) {
+                        val settled = latestSteps.map { step ->
+                            if (step.stepIndex == stepIndex) step.copy(status = CortexStepStatus.DONE) else step
+                        }
+                        putSteps(targetCascadeId, settled)
+                        projectionStorage.saveSteps(targetCascadeId, settled)
+                    }
+                }
+                _state.update { prev ->
+                    if (prev.activeCascadeId == targetCascadeId && prev.stepLoadErrorText?.startsWith("Approval failed:") == true) {
+                        prev.copy(stepLoadErrorText = null)
+                    } else {
+                        prev
+                    }
+                }
+                return payload
+            }
             // Explicit rollback: restore waiting status and surface transparent error banner
             val rollbackStep = (originalStep ?: targetStep).copy(status = CortexStepStatus.WAITING)
             if (isSubagentTarget) {

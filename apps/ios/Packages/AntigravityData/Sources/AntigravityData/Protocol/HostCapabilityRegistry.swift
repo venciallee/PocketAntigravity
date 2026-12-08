@@ -170,7 +170,7 @@ public enum HostCapability: String, Codable, Sendable, CaseIterable, Hashable {
                 "RenewTriggerCredentials"
             ]
         case .conversationAnnotations: return ["UpdateConversationAnnotations", "DeleteCascadeTrajectory"]
-        case .turnDiff: return ["GetTurnDiff", "RevertDiffHunk", "SendDiffReviewComments"]
+        case .turnDiff: return ["GetTrajectoryFileDiffs", "GetTurnDiff", "RevertDiffHunk", "SendDiffReviewComments"]
         case .gitVcs: return ["GitStage", "GitUnstage", "GitDiscard", "GitStageFile", "GitUnstageFile", "GitDiscardFile", "GitCommit", "GitPush"]
         case .conversationOverview: return ["GetConversationOverview"]
         case .sideQuestion: return ["SendSideQuestion"]
@@ -207,7 +207,7 @@ public enum HostCapability: String, Codable, Sendable, CaseIterable, Hashable {
             return .sidecarAutomations
         case "UpdateConversationAnnotations", "DeleteCascadeTrajectory":
             return .conversationAnnotations
-        case "GetTurnDiff", "RevertDiffHunk", "SendDiffReviewComments":
+        case "GetTrajectoryFileDiffs", "GetTurnDiff", "RevertDiffHunk", "SendDiffReviewComments":
             return .turnDiff
         case "GitStage", "GitUnstage", "GitDiscard", "GitStageFile", "GitUnstageFile", "GitDiscardFile", "GitCommit", "GitPush":
             return .gitVcs
@@ -618,6 +618,21 @@ public enum ProtocolCompatibilityEngine: Sendable {
         return isTrajectoryNotFoundResponse(statusCode: code, body: body)
     }
 
+    /// Returns `true` when `HandleCascadeUserInteraction` fails because the waiting step's input gate
+    /// is no longer registered on `language_server` (e.g. HTTP 500
+    /// `[2,"input not registered for step 4 (error ID: ...)"]`) because the turn already advanced,
+    /// timed out, or was resolved on another client.
+    public static func isInteractionInputNotRegisteredResponse(body: String) -> Bool {
+        body.lowercased().contains("input not registered")
+    }
+
+    public static func isInteractionInputNotRegisteredError(_ error: Error) -> Bool {
+        if case let AntigravityRPCError.httpError(_, body) = error {
+            return isInteractionInputNotRegisteredResponse(body: body)
+        }
+        return isInteractionInputNotRegisteredResponse(body: error.localizedDescription)
+    }
+
     /// Returns `true` when a Google Cloud Relay `ProxyCommand` error indicates the target Desktop
     /// instance is no longer registered or reachable (e.g., Boq HTTP 400
     /// `[9,"instance not registered",[["type.googleapis.com/google.rpc.ErrorInfo",...]]]`).
@@ -988,8 +1003,24 @@ public enum ProtocolCompatibilityEngine: Sendable {
         return (copy, didRemove)
     }
 
+    private static let foldableRichItemFields: Set<String> = [
+        "file",
+        "directory",
+        "rule",
+        "conversation",
+        "plugin",
+        "slashCommand",
+        "terminal",
+        "fileLineRange",
+        "textBlock",
+        "googleDrive",
+        "codeQuote",
+        "mention",
+        "media"
+    ]
+
     private static func foldRichItemIfStripping(_ entry: JSONValue, fieldName: String) -> JSONValue? {
-        guard fieldName == "codeQuote" || fieldName == "mention" || fieldName == "media",
+        guard foldableRichItemFields.contains(fieldName),
               let entryObj = entry.objectValue else {
             return nil
         }
@@ -997,12 +1028,24 @@ public enum ProtocolCompatibilityEngine: Sendable {
         guard let strippedObj = container[fieldName]?.objectValue else {
             return nil
         }
+        let infoObj = strippedObj["info"]?.objectValue
         let label = strippedObj["label"]?.stringValue
+            ?? strippedObj["title"]?.stringValue
+            ?? strippedObj["displayName"]?.stringValue
+            ?? strippedObj["ruleName"]?.stringValue
+            ?? strippedObj["name"]?.stringValue
+            ?? infoObj?["displayName"]?.stringValue
+            ?? infoObj?["name"]?.stringValue
+            ?? strippedObj["absoluteUri"]?.stringValue
+            ?? strippedObj["rulePath"]?.stringValue
+            ?? strippedObj["id"]?.stringValue
             ?? strippedObj["uri"]?.stringValue
             ?? strippedObj["targetUri"]?.stringValue
             ?? strippedObj["filePath"]?.stringValue
+            ?? strippedObj["processId"]?.stringValue
             ?? fieldName
-        if let snippet = strippedObj["snippet"]?.stringValue, !snippet.isEmpty {
+        let snippet = strippedObj["snippet"]?.stringValue ?? strippedObj["content"]?.stringValue
+        if let snippet, !snippet.isEmpty {
             return .object(["text": .string("[Context: \(label)]\n\(snippet)")])
         }
         return .object(["text": .string("[Attached \(fieldName): \(label)]")])

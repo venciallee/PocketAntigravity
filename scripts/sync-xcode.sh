@@ -21,7 +21,9 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
-XCF_REL="shared/umbrella/build/XCFrameworks/debug/AntigravityShared.xcframework"
+XCF_DEBUG_REL="shared/umbrella/build/XCFrameworks/debug/AntigravityShared.xcframework"
+XCF_RELEASE_REL="shared/umbrella/build/XCFrameworks/release/AntigravityShared.xcframework"
+XCF_REL="$XCF_DEBUG_REL"
 XCF_PATH="$ROOT_DIR/$XCF_REL"
 XCODEPROJ_PATH="$ROOT_DIR/PocketAntigravity.xcodeproj"
 LEGACY_XCODEPROJ_PATH="$ROOT_DIR/iOSAntigravity.xcodeproj"
@@ -29,6 +31,7 @@ LOCAL_SIGNING_XCCONFIG="$ROOT_DIR/local.signing.xcconfig"
 
 OPEN_XCODE=0
 REBUILD_KMP=0
+RELEASE_KMP=0
 SWIFT_ONLY=0
 REQUIRE_KMP=0
 CLEAN_PROJECT=0
@@ -48,7 +51,8 @@ Options:
   --team <TEAM_ID>               Persist 10-char Apple DEVELOPMENT_TEAM into gitignored local.signing.xcconfig
   --bundle-prefix <PREFIX>       Persist custom ANTIGRAVITY_BUNDLE_PREFIX into gitignored local.signing.xcconfig
   --clean                        Remove existing PocketAntigravity.xcodeproj and DerivedData before regenerating
-  --rebuild-kmp                  Force rebuild of shared/umbrella/build/XCFrameworks/debug/AntigravityShared.xcframework
+  --rebuild-kmp                  Force rebuild of KMP AntigravityShared.xcframework (debug by default, or release with --release-kmp)
+  --release-kmp                  Build and link Release KMP XCFramework (shared/umbrella/build/XCFrameworks/release/AntigravityShared.xcframework) for App Store/TestFlight archives
   --swift-only                   Skip Gradle KMP XCFramework build and generate a pure-Swift Xcode project
   --require-kmp                  Fail instead of falling back to --swift-only if JDK/Gradle cannot build the XCFramework
   --install-hooks                Configure git core.hooksPath=.githooks (Xcode auto-sync + pre-push history guard)
@@ -63,6 +67,7 @@ while [[ $# -gt 0 ]]; do
   case "$arg" in
     --open) OPEN_XCODE=1 ;;
     --rebuild-kmp) REBUILD_KMP=1 ;;
+    --release-kmp) RELEASE_KMP=1 ;;
     --swift-only) SWIFT_ONLY=1 ;;
     --require-kmp) REQUIRE_KMP=1 ;;
     --clean) CLEAN_PROJECT=1 ;;
@@ -160,6 +165,7 @@ canonical_dirs = [
     "shared/umbrella/build",
     "shared/umbrella/build/XCFrameworks",
     "shared/umbrella/build/XCFrameworks/debug",
+    "shared/umbrella/build/XCFrameworks/release",
     "shared/core-model",
     "shared/core-protocol",
     "shared/core-markdown",
@@ -313,6 +319,22 @@ if removed == 0:
     sys.stderr.write("[!] Warning: AntigravityShared.xcframework dependency entry not found in project.yml\n")
 
 Path(sys.argv[2]).write_text("".join(out), encoding="utf-8")
+PY
+}
+
+write_release_kmp_spec() {
+  local src_spec="$1"
+  local dst_spec="$2"
+  python3 - "$src_spec" "$dst_spec" <<'PY'
+import sys
+from pathlib import Path
+
+src = Path(sys.argv[1]).read_text(encoding="utf-8")
+old = "shared/umbrella/build/XCFrameworks/debug/AntigravityShared.xcframework"
+new = "shared/umbrella/build/XCFrameworks/release/AntigravityShared.xcframework"
+if old not in src:
+    sys.stderr.write("[!] Warning: debug AntigravityShared.xcframework entry not found in project.yml\n")
+Path(sys.argv[2]).write_text(src.replace(old, new), encoding="utf-8")
 PY
 }
 
@@ -815,13 +837,20 @@ verify_kmp_for_xcode_build() {
     return 0
   fi
 
+  local resolved_xcf_dir="$xcf_dir"
+  local rebuild_hint="bash scripts/sync-xcode.sh --rebuild-kmp"
+  if [[ -n "$pbxproj" ]] && grep -q "XCFrameworks/release/AntigravityShared\.xcframework" "$pbxproj" 2>/dev/null; then
+    resolved_xcf_dir="$repo_root/$XCF_RELEASE_REL"
+    rebuild_hint="bash scripts/sync-xcode.sh --release-kmp --rebuild-kmp"
+  fi
+
   local status
-  status="$(check_kmp_xcframework_freshness "$repo_root" "$xcf_dir")"
+  status="$(check_kmp_xcframework_freshness "$repo_root" "$resolved_xcf_dir")"
   if [[ "$status" == "FRESH" ]]; then
     return 0
   fi
 
-  echo "error: AntigravityShared.xcframework is ${status} (out of sync with Kotlin sources in shared/). Run 'bash scripts/sync-xcode.sh --rebuild-kmp' (or 'bash scripts/sync-xcode.sh --swift-only' if JDK 17/21 is unavailable) so Xcode does not link stale KMP networking code." >&2
+  echo "error: AntigravityShared.xcframework is ${status} (out of sync with Kotlin sources in shared/). Run '${rebuild_hint}' (or 'bash scripts/sync-xcode.sh --swift-only' if JDK 17/21 is unavailable) so Xcode does not link stale KMP networking code." >&2
   return 1
 }
 
@@ -870,6 +899,19 @@ assert "target: PocketAGYLiveActivity" in txt, "PocketAGYLiveActivity target was
 assert "target: PocketAGYShare" in txt, "PocketAGYShare target was lost"
 assert "target: PocketAGYWatch" in txt, "PocketAGYWatch target was lost"
 assert "PocketAGYUITests:" in txt, "PocketAGYUITests target was lost"
+PY
+
+  # 3b. Release KMP spec rewriting switches XCFramework path from debug -> release
+  write_release_kmp_spec "$ROOT_DIR/project.yml" "$tmp_dir/project.release-kmp.yml"
+  python3 - "$tmp_dir/project.release-kmp.yml" <<'PY'
+import sys
+from pathlib import Path
+
+txt = Path(sys.argv[1]).read_text(encoding="utf-8")
+assert "shared/umbrella/build/XCFrameworks/release/AntigravityShared.xcframework" in txt, "Release XCFramework path missing"
+assert "shared/umbrella/build/XCFrameworks/debug/AntigravityShared.xcframework" not in txt, "Debug XCFramework path still present"
+assert "PrivacyInfo.xcprivacy" in txt, "PrivacyInfo.xcprivacy resource missing"
+assert "ITSAppUsesNonExemptEncryption: false" in txt, "ITSAppUsesNonExemptEncryption missing"
 PY
 
   # 4. KMP freshness detection: missing -> fresh -> stale
@@ -1064,6 +1106,11 @@ PY
   echo "[PASS] sync-xcode.sh self-tests passed!"
 }
 
+if [[ "$RELEASE_KMP" -eq 1 ]]; then
+  XCF_REL="$XCF_RELEASE_REL"
+  XCF_PATH="$ROOT_DIR/$XCF_REL"
+fi
+
 if [[ "$SELF_TEST" -eq 1 ]]; then
   run_self_test
   exit 0
@@ -1147,10 +1194,14 @@ else
     echo "[*] KMP AntigravityShared.xcframework status: ${XCF_STATE}${REBUILD_NOTE}"
     FOUND_JAVA="$(find_java_home || true)"
     if [[ -n "$FOUND_JAVA" ]]; then
-      echo "[*] Assembling KMP AntigravityShared.xcframework via Gradle (JAVA_HOME=${FOUND_JAVA})..."
+      GRADLE_XCF_TASK=":shared:umbrella:assembleAntigravitySharedDebugXCFramework"
+      if [[ "$RELEASE_KMP" -eq 1 ]]; then
+        GRADLE_XCF_TASK=":shared:umbrella:assembleAntigravitySharedReleaseXCFramework"
+      fi
+      echo "[*] Assembling KMP AntigravityShared.xcframework via Gradle (${GRADLE_XCF_TASK}, JAVA_HOME=${FOUND_JAVA})..."
       chmod +x "$ROOT_DIR/gradlew"
       if JAVA_HOME="$FOUND_JAVA" PATH="$FOUND_JAVA/bin:$PATH" \
-        "$ROOT_DIR/gradlew" :shared:umbrella:assembleAntigravitySharedDebugXCFramework --no-daemon; then
+        "$ROOT_DIR/gradlew" "$GRADLE_XCF_TASK" --no-daemon; then
         POST_BUILD_STATE="$(check_kmp_xcframework_freshness "$ROOT_DIR" "$XCF_PATH")"
         if [[ "$POST_BUILD_STATE" == "FRESH" ]]; then
           USE_KMP_XCF=1
@@ -1223,8 +1274,15 @@ cleanup_tmp_spec() {
 trap cleanup_tmp_spec EXIT
 
 if [[ "$USE_KMP_XCF" -eq 1 ]]; then
-  echo "[*] Generating PocketAntigravity.xcodeproj (with KMP AntigravityShared.xcframework)..."
-  xcodegen generate --spec "$ROOT_DIR/project.yml" --project "$ROOT_DIR"
+  if [[ "$RELEASE_KMP" -eq 1 ]]; then
+    TMP_SPEC="$ROOT_DIR/.project.release-kmp.tmp.yml"
+    write_release_kmp_spec "$ROOT_DIR/project.yml" "$TMP_SPEC"
+    echo "[*] Generating PocketAntigravity.xcodeproj (with Release KMP AntigravityShared.xcframework)..."
+    xcodegen generate --spec "$TMP_SPEC" --project "$ROOT_DIR"
+  else
+    echo "[*] Generating PocketAntigravity.xcodeproj (with KMP AntigravityShared.xcframework)..."
+    xcodegen generate --spec "$ROOT_DIR/project.yml" --project "$ROOT_DIR"
+  fi
 else
   TMP_SPEC="$ROOT_DIR/.project.swift-only.tmp.yml"
   write_swift_only_spec "$ROOT_DIR/project.yml" "$TMP_SPEC"

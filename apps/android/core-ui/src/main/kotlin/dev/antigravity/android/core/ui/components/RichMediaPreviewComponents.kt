@@ -39,9 +39,12 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Code
@@ -91,9 +94,12 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
 import dev.antigravity.android.core.ui.icons.toMaterialIcon
 import dev.antigravity.android.core.ui.theme.LocalAntigravityColors
+import dev.antigravity.android.core.ui.theme.LocalAppLanguage
 import dev.antigravity.android.core.ui.theme.tr
 import dev.antigravity.shared.markdown.AntigravityMarkdownParser
+import dev.antigravity.shared.markdown.MarkdownDesktopOnlyLinkKind
 import dev.antigravity.shared.markdown.MarkdownEmbedKind
+import dev.antigravity.shared.model.EmbedFileCategory
 import dev.antigravity.shared.model.EmbedResourceSource
 import dev.antigravity.shared.model.ResolvedEmbedResource
 import dev.antigravity.shared.model.SemanticIcon
@@ -603,6 +609,7 @@ fun MarkdownAgentEmbedCard(
     val colors = LocalAntigravityColors.current
     val clipboard = LocalClipboardManager.current
     val resolver = LocalEmbedResourceResolver.current
+    val moreLoader = LocalEmbedResourceMoreLoader.current
     val isDark = isSystemInDarkTheme()
 
     val displayTitle = remember(src, explicitTitle) {
@@ -692,13 +699,15 @@ fun MarkdownAgentEmbedCard(
         )
     }
 
+    val fillsDialogHeight = expandedHeightMode && ResolvedEmbedResource.fileCategory(src) == EmbedFileCategory.TEXT
+
     Surface(
-        modifier = modifier.fillMaxWidth(),
+        modifier = if (fillsDialogHeight) modifier.fillMaxSize() else modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
         color = colors.surfaceCard,
         border = BorderStroke(1.dp, colors.accentPeriwinkle.copy(alpha = 0.24f)),
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = if (fillsDialogHeight) Modifier.fillMaxSize() else Modifier.fillMaxWidth()) {
             // Card Header
             Row(
                 modifier = Modifier
@@ -847,24 +856,32 @@ fun MarkdownAgentEmbedCard(
                 }
 
                 showSourceCode && res?.textContent != null -> {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = if (expandedHeightMode) 520.dp else 280.dp)
-                            .background(colors.surfaceCodeBlock)
-                            .verticalScroll(rememberScrollState())
-                            .horizontalScroll(rememberScrollState())
-                            .padding(12.dp),
-                    ) {
-                        Text(
-                            text = res.textContent.orEmpty().take(8_000),
-                            style = MaterialTheme.typography.bodySmall.copy(
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 11.5.sp,
-                            ),
-                            color = colors.inkLabel,
-                        )
-                    }
+                    val rawSource = res.textContent.orEmpty()
+                    ProgressiveCodePreviewBox(
+                        text = rawSource,
+                        hasMoreRemoteBytes = res.hasMoreRemoteBytes,
+                        loadedByteCount = res.nextByteOffset ?: rawSource.encodeToByteArray().size.toLong(),
+                        initialLineLimit = if (expandedHeightMode) 300 else 160,
+                        fillsAvailableHeight = fillsDialogHeight,
+                        onLoadMoreRemote = if (moreLoader != null && res.hasMoreRemoteBytes) {
+                            {
+                                val updated = moreLoader(res)
+                                if (updated != null) {
+                                    resolved = updated
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                        } else {
+                            null
+                        },
+                        modifier = if (fillsDialogHeight) {
+                            Modifier.fillMaxWidth().weight(1f)
+                        } else {
+                            Modifier.fillMaxWidth().heightIn(max = if (expandedHeightMode) 520.dp else 280.dp)
+                        },
+                    )
                 }
 
                 res != null && (res.isHtml || res.isSvg) && !res.textContent.isNullOrEmpty() -> {
@@ -976,24 +993,32 @@ fun MarkdownAgentEmbedCard(
                 }
 
                 res != null && !res.textContent.isNullOrEmpty() -> {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = if (expandedHeightMode) 640.dp else 320.dp)
-                            .background(colors.surfaceCodeBlock)
-                            .verticalScroll(rememberScrollState())
-                            .horizontalScroll(rememberScrollState())
-                            .padding(12.dp),
-                    ) {
-                        Text(
-                            text = res.textContent.orEmpty().take(if (expandedHeightMode) 60_000 else 12_000),
-                            style = MaterialTheme.typography.bodySmall.copy(
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 11.5.sp,
-                            ),
-                            color = colors.inkLabel,
-                        )
-                    }
+                    val rawText = res.textContent.orEmpty()
+                    ProgressiveCodePreviewBox(
+                        text = rawText,
+                        hasMoreRemoteBytes = res.hasMoreRemoteBytes,
+                        loadedByteCount = res.nextByteOffset ?: rawText.encodeToByteArray().size.toLong(),
+                        initialLineLimit = if (expandedHeightMode) 300 else 180,
+                        fillsAvailableHeight = fillsDialogHeight,
+                        onLoadMoreRemote = if (moreLoader != null && res.hasMoreRemoteBytes) {
+                            {
+                                val updated = moreLoader(res)
+                                if (updated != null) {
+                                    resolved = updated
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                        } else {
+                            null
+                        },
+                        modifier = if (fillsDialogHeight) {
+                            Modifier.fillMaxWidth().weight(1f)
+                        } else {
+                            Modifier.fillMaxWidth().heightIn(max = if (expandedHeightMode) 640.dp else 320.dp)
+                        },
+                    )
                 }
 
                 res != null && res.isDocument && res.binaryData?.isNotEmpty() == true -> {
@@ -1021,10 +1046,16 @@ fun MarkdownAgentEmbedCard(
                 }
 
                 else -> {
+                    val desktopKind = MarkdownDesktopOnlyLinkKind.detect(src, explicitTitle)
+                    val isDesktopOnlyPanel = kind == MarkdownEmbedKind.SIDECAR || desktopKind != null
                     EmbedUnavailableFooter(
                         src = src,
-                        reason = null,
-                        canRetry = resolver != null,
+                        reason = if (isDesktopOnlyPanel) {
+                            (desktopKind ?: MarkdownDesktopOnlyLinkKind.DESKTOP_PANEL).alertMessage(LocalAppLanguage.current)
+                        } else {
+                            null
+                        },
+                        canRetry = resolver != null && !isDesktopOnlyPanel,
                         onRetry = { reloadNonce += 1 },
                         onCopyPath = {
                             clipboard.setText(AnnotatedString(ResolvedEmbedResource.normalizePath(src)))
@@ -1115,6 +1146,263 @@ private fun EmbedUnavailableFooter(
     }
 }
 
+private const val CODE_PREVIEW_LINES_PER_BLOCK = 60
+private const val CODE_PREVIEW_PAGE_STEP_LINES = 400
+
+private fun buildCodePreviewChunks(
+    rawText: String,
+    linesPerBlock: Int = CODE_PREVIEW_LINES_PER_BLOCK,
+): Pair<List<String>, Int> {
+    if (rawText.isEmpty()) return emptyList<String>() to 0
+    val lines = rawText.split('\n')
+    val total = lines.size
+    val blocks = ArrayList<String>((total + linesPerBlock - 1) / linesPerBlock)
+    var start = 0
+    while (start < total) {
+        val end = minOf(total, start + linesPerBlock)
+        blocks.add(lines.subList(start, end).joinToString("\n"))
+        start = end
+    }
+    return blocks to total
+}
+
+/**
+ * Off-main-thread chunked code/text preview backed by a virtualized [LazyColumn] of 60-line blocks,
+ * horizontal scrolling, progressive local "Load more" / "Show all", and 2 MB offset-based remote
+ * continuation (1:1 parity with iOS `ProgressiveCodePreviewView`).
+ */
+@Composable
+private fun ProgressiveCodePreviewBox(
+    text: String,
+    hasMoreRemoteBytes: Boolean,
+    loadedByteCount: Long,
+    initialLineLimit: Int = 300,
+    fillsAvailableHeight: Boolean = false,
+    onLoadMoreRemote: (suspend () -> Boolean)? = null,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalAntigravityColors.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val horizontalScrollState = rememberScrollState()
+
+    var blocks by remember { mutableStateOf<List<String>>(emptyList()) }
+    var totalLines by remember { mutableIntStateOf(0) }
+    var isPreparingChunks by remember { mutableStateOf(true) }
+    var visibleLineLimit by remember(initialLineLimit) { mutableIntStateOf(initialLineLimit) }
+    var isLoadingRemoteMore by remember { mutableStateOf(false) }
+    var remoteLoadFailed by remember { mutableStateOf(false) }
+
+    LaunchedEffect(text.length, text.hashCode()) {
+        if (blocks.isEmpty()) isPreparingChunks = true
+        val (builtBlocks, count) = withContext(Dispatchers.Default) {
+            buildCodePreviewChunks(text)
+        }
+        blocks = builtBlocks
+        totalLines = count
+        isPreparingChunks = false
+    }
+
+    val visibleBlockCount = if (blocks.isEmpty()) {
+        0
+    } else {
+        val needed = (visibleLineLimit + CODE_PREVIEW_LINES_PER_BLOCK - 1) / CODE_PREVIEW_LINES_PER_BLOCK
+        minOf(blocks.size, maxOf(1, needed))
+    }
+    val displayedLineCount = minOf(totalLines, visibleBlockCount * CODE_PREVIEW_LINES_PER_BLOCK)
+    val hasMoreLocalLines = displayedLineCount < totalLines
+    val shouldShowFooter = !isPreparingChunks && (hasMoreLocalLines || hasMoreRemoteBytes || isLoadingRemoteMore || remoteLoadFailed)
+    val formattedSize = remember(loadedByteCount) {
+        Formatter.formatShortFileSize(context, loadedByteCount.coerceAtLeast(0L))
+    }
+
+    Column(
+        modifier = modifier.background(colors.surfaceCodeBlock),
+    ) {
+        if (isPreparingChunks && blocks.isEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (fillsAvailableHeight) Modifier.weight(1f) else Modifier)
+                    .padding(14.dp),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(15.dp),
+                    strokeWidth = 2.dp,
+                    color = colors.accentPeriwinkle,
+                )
+                Text(
+                    text = tr("Preparing code preview…", "正在准备代码预览…"),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.inkSecondary,
+                )
+            }
+        } else {
+            val visibleBlocks = remember(blocks, visibleBlockCount) {
+                blocks.take(visibleBlockCount)
+            }
+            SelectionContainer(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (fillsAvailableHeight) Modifier.weight(1f) else Modifier.weight(1f, fill = false)),
+            ) {
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(12.dp),
+                ) {
+                    itemsIndexed(
+                        items = visibleBlocks,
+                        key = { index, _ -> index },
+                    ) { _, block ->
+                        Text(
+                            text = block,
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = if (fillsAvailableHeight) 12.sp else 11.5.sp,
+                            ),
+                            color = colors.inkLabel,
+                            softWrap = false,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(horizontalScrollState),
+                        )
+                    }
+                }
+            }
+        }
+
+        if (shouldShowFooter) {
+            HorizontalDivider(color = colors.subtleDivider)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.surfaceSubtleBox)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = if (hasMoreRemoteBytes) {
+                            tr(
+                                "$displayedLineCount / $totalLines+ lines · $formattedSize",
+                                "已显示 $displayedLineCount / $totalLines+ 行 · $formattedSize",
+                            )
+                        } else {
+                            tr(
+                                "$displayedLineCount / $totalLines lines",
+                                "已显示 $displayedLineCount / $totalLines 行",
+                            )
+                        },
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                        color = colors.inkSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+
+                    if (hasMoreLocalLines) {
+                        Surface(
+                            shape = CircleShape,
+                            color = colors.accentPeriwinkle.copy(alpha = 0.14f),
+                            modifier = Modifier
+                                .testTag("button-code-load-more")
+                                .clickable { visibleLineLimit += CODE_PREVIEW_PAGE_STEP_LINES },
+                        ) {
+                            Text(
+                                text = tr("Load more", "加载更多"),
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.accentPeriwinkle,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            )
+                        }
+                        if (totalLines - displayedLineCount > CODE_PREVIEW_PAGE_STEP_LINES) {
+                            Surface(
+                                shape = CircleShape,
+                                color = colors.surfaceElevated,
+                                modifier = Modifier
+                                    .testTag("button-code-show-all")
+                                    .clickable { visibleLineLimit = totalLines },
+                            ) {
+                                Text(
+                                    text = tr("Show all", "显示全部"),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                    color = colors.inkLabel,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                )
+                            }
+                        }
+                    } else if (hasMoreRemoteBytes && onLoadMoreRemote != null) {
+                        Surface(
+                            shape = CircleShape,
+                            color = colors.accentPeriwinkle.copy(alpha = 0.14f),
+                            modifier = Modifier
+                                .testTag("button-code-load-more-remote")
+                                .clickable(enabled = !isLoadingRemoteMore) {
+                                    isLoadingRemoteMore = true
+                                    remoteLoadFailed = false
+                                    scope.launch {
+                                        val ok = try {
+                                            onLoadMoreRemote()
+                                        } catch (e: CancellationException) {
+                                            throw e
+                                        } catch (_: Throwable) {
+                                            false
+                                        }
+                                        isLoadingRemoteMore = false
+                                        if (ok) {
+                                            visibleLineLimit += CODE_PREVIEW_PAGE_STEP_LINES
+                                        } else {
+                                            remoteLoadFailed = true
+                                        }
+                                    }
+                                },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                if (isLoadingRemoteMore) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(11.dp),
+                                        strokeWidth = 1.6.dp,
+                                        color = colors.accentPeriwinkle,
+                                    )
+                                }
+                                Text(
+                                    text = if (isLoadingRemoteMore) {
+                                        tr("Loading…", "加载中…")
+                                    } else {
+                                        tr("Load more (+2 MB)", "加载更多 (+2 MB)")
+                                    },
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.accentPeriwinkle,
+                                )
+                            }
+                        }
+                    }
+                }
+                if (remoteLoadFailed) {
+                    Text(
+                        text = tr(
+                            "Failed to load next chunk. Tap Load more to retry.",
+                            "加载下一分块失败，请点击“加载更多”重试。",
+                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.statusError,
+                    )
+                }
+            }
+        }
+    }
+}
+
 /**
  * Full-screen Material 3 artifact preview dialog (parity with iOS `RemoteArtifactPreviewSheet`).
  */
@@ -1130,6 +1418,9 @@ fun RemoteArtifactPreviewDialog(
         AntigravityMarkdownParser.humanReadableEmbedTitle(uri, explicitTitle)
     }
     val kind = remember(uri) { MarkdownEmbedKind.detect(uri) }
+    val isFullHeightTextFile = remember(uri) {
+        ResolvedEmbedResource.fileCategory(uri) == EmbedFileCategory.TEXT
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -1170,21 +1461,40 @@ fun RemoteArtifactPreviewDialog(
                     }
                 }
                 HorizontalDivider(color = colors.subtleDivider)
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .verticalScroll(rememberScrollState())
-                        .padding(14.dp),
-                ) {
-                    MarkdownAgentEmbedCard(
-                        src = uri,
-                        explicitTitle = explicitTitle,
-                        kind = kind,
-                        isStreamingIncomplete = false,
-                        allowFullScreenButton = false,
-                        expandedHeightMode = true,
-                        initialResolved = initialResolved,
-                    )
+                if (isFullHeightTextFile) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                    ) {
+                        MarkdownAgentEmbedCard(
+                            src = uri,
+                            explicitTitle = explicitTitle,
+                            kind = kind,
+                            isStreamingIncomplete = false,
+                            allowFullScreenButton = false,
+                            expandedHeightMode = true,
+                            initialResolved = initialResolved,
+                        )
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .verticalScroll(rememberScrollState())
+                            .padding(14.dp),
+                    ) {
+                        MarkdownAgentEmbedCard(
+                            src = uri,
+                            explicitTitle = explicitTitle,
+                            kind = kind,
+                            isStreamingIncomplete = false,
+                            allowFullScreenButton = false,
+                            expandedHeightMode = true,
+                            initialResolved = initialResolved,
+                        )
+                    }
                 }
             }
         }

@@ -973,7 +973,7 @@ extension AntigravitySessionStore {
     public func pendingWaitingSteps(for cascadeId: String) -> [CascadeStep] {
         var out: [CascadeStep] = []
         var seen = Set<String>()
-        for step in (stepsByCascadeId[cascadeId] ?? []) where step.isWaitingForUser {
+        for step in CascadeStep.activeMainWaitingSteps(in: stepsByCascadeId[cascadeId] ?? []) {
             if seen.insert(step.waitingInteractionKey).inserted {
                 out.append(step)
             }
@@ -1681,7 +1681,9 @@ extension AntigravitySessionStore {
                 )
             }
         }
-        workspaces = keptWorkspaces
+        if keptWorkspaces != workspaces {
+            workspaces = keptWorkspaces
+        }
 
         let existingById = Dictionary(
             summaries.map { ($0.cascadeId, $0) },
@@ -1857,14 +1859,19 @@ extension AntigravitySessionStore {
             }
             return activeHost.hostname
         }()
-        projects = Self.reconcileLiveProjects(
+        let reconciledProjects = Self.reconcileLiveProjects(
             workspaces: workspaces,
             summaries: &mergedList,
             existingProjects: projects,
             hostName: reconcileDefaultHostName,
             cloudProjects: effectiveCloudProjects
         )
-        summaries = mergedList
+        if reconciledProjects != projects {
+            projects = reconciledProjects
+        }
+        if mergedList != summaries {
+            summaries = mergedList
+        }
 
         reconcileSelectedProjectForCurrentHostScope()
 

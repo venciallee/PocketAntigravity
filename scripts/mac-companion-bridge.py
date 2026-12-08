@@ -2575,6 +2575,7 @@ def create_bridge_server(
 
             if method == "GetTurnDiff":
                 req_obj = self._parse_json(raw_body)
+                _conv_id = str(req_obj.get("conversationId") or req_obj.get("cascadeId") or "").strip()
                 compare_mode = str(req_obj.get("compareMode") or "Per Turn")
                 files = []
                 try:

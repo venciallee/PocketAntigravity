@@ -9938,47 +9938,121 @@ public class AntigravityKmpRpcClient(
                     ComposerAttachmentChip.Kind.IMAGE_SCREENSHOT,
                     ComposerAttachmentChip.Kind.AUDIO_CLIP,
                     ComposerAttachmentChip.Kind.VIDEO_CLIP,
-                    ComposerAttachmentChip.Kind.PDF_DOCUMENT -> {
+                    ComposerAttachmentChip.Kind.PDF_DOCUMENT,
+                    ComposerAttachmentChip.Kind.FILE_MENTION -> {
                         add(buildJsonObject {
                             put("item", buildJsonObject {
                                 put("file", buildJsonObject {
                                     put("absoluteUri", uri)
-                                    put("label", chip.label)
                                 })
                             })
                         })
                     }
-                    ComposerAttachmentChip.Kind.DIFF_QUOTE -> add(buildJsonObject {
-                        put("item", buildJsonObject {
-                            put("codeQuote", buildJsonObject {
-                                put("uri", uri)
-                                put("label", chip.label)
+                    ComposerAttachmentChip.Kind.FOLDER -> {
+                        add(buildJsonObject {
+                            put("item", buildJsonObject {
+                                put("directory", buildJsonObject {
+                                    put("absoluteUri", uri)
+                                })
                             })
                         })
-                    })
+                    }
+                    ComposerAttachmentChip.Kind.RULE_MENTION -> {
+                        val ruleName = chip.label.trim().removePrefix("@rule:").removePrefix("@").trim()
+                        add(buildJsonObject {
+                            put("item", buildJsonObject {
+                                put("rule", buildJsonObject {
+                                    put("rulePath", uri)
+                                    if (ruleName.isNotEmpty()) put("ruleName", ruleName)
+                                })
+                            })
+                        })
+                    }
+                    ComposerAttachmentChip.Kind.CONVERSATION_MENTION -> {
+                        val convTitle = chip.label.trim().removePrefix("@").trim()
+                        add(buildJsonObject {
+                            put("item", buildJsonObject {
+                                put("conversation", buildJsonObject {
+                                    put("id", uri)
+                                    if (convTitle.isNotEmpty()) put("title", convTitle)
+                                })
+                            })
+                        })
+                    }
+                    ComposerAttachmentChip.Kind.PLUGIN_MENTION -> {
+                        val displayName = chip.label.trim().removePrefix("@").trim()
+                        val pluginName = uri.removePrefix("plugin://").trim().ifEmpty { displayName }
+                        add(buildJsonObject {
+                            put("item", buildJsonObject {
+                                put("plugin", buildJsonObject {
+                                    put("name", pluginName)
+                                    if (displayName.isNotEmpty()) put("displayName", displayName)
+                                    put("path", uri)
+                                })
+                            })
+                        })
+                    }
                     ComposerAttachmentChip.Kind.SKILL,
-                    ComposerAttachmentChip.Kind.WORKFLOW,
-                    ComposerAttachmentChip.Kind.CONVERSATION_MENTION,
-                    ComposerAttachmentChip.Kind.RULE_MENTION,
-                    ComposerAttachmentChip.Kind.PLUGIN_MENTION -> add(buildJsonObject {
-                        put("item", buildJsonObject {
-                            put("mention", buildJsonObject {
-                                put("kind", chip.kind.name.lowercase())
-                                put("targetUri", uri)
-                                put("label", chip.label)
+                    ComposerAttachmentChip.Kind.WORKFLOW -> {
+                        val cmdName = chip.label.trim().removePrefix("/").removePrefix("@").trim()
+                        val cmdType = if (chip.kind == ComposerAttachmentChip.Kind.SKILL) {
+                            "SLASH_COMMAND_TYPE_SKILL"
+                        } else {
+                            "SLASH_COMMAND_TYPE_SYSTEM"
+                        }
+                        add(buildJsonObject {
+                            put("item", buildJsonObject {
+                                put("slashCommand", buildJsonObject {
+                                    put("info", buildJsonObject {
+                                        put("name", cmdName.ifEmpty { uri })
+                                        put("type", cmdType)
+                                    })
+                                })
                             })
                         })
-                    })
-                    ComposerAttachmentChip.Kind.FILE_MENTION,
-                    ComposerAttachmentChip.Kind.FOLDER,
-                    ComposerAttachmentChip.Kind.TERMINAL_LOG -> add(buildJsonObject {
-                        put("item", buildJsonObject {
-                            put("file", buildJsonObject {
-                                put("absoluteUri", uri)
-                                put("label", chip.label)
+                    }
+                    ComposerAttachmentChip.Kind.TERMINAL_LOG -> {
+                        val procId = uri.removePrefix("terminal://").trim()
+                        val termName = chip.label.trim()
+                        add(buildJsonObject {
+                            put("item", buildJsonObject {
+                                put("terminal", buildJsonObject {
+                                    if (procId.isNotEmpty()) put("processId", procId)
+                                    if (termName.isNotEmpty()) put("name", termName)
+                                })
                             })
                         })
-                    })
+                    }
+                    ComposerAttachmentChip.Kind.DIFF_QUOTE -> {
+                        val lineRangeRegex = Regex("""^(.*?)(?:#L(\d+)(?:-L?(\d+))?|:(\d+)(?:-(\d+))?)$""")
+                        val match = lineRangeRegex.matchEntire(uri)
+                        val baseUri = match?.groupValues?.getOrNull(1)?.takeIf { it.isNotEmpty() } ?: uri
+                        val startLine = (match?.groupValues?.getOrNull(2)?.takeIf { it.isNotEmpty() }
+                            ?: match?.groupValues?.getOrNull(4)?.takeIf { it.isNotEmpty() })?.toIntOrNull()
+                        val endLine = (match?.groupValues?.getOrNull(3)?.takeIf { it.isNotEmpty() }
+                            ?: match?.groupValues?.getOrNull(5)?.takeIf { it.isNotEmpty() })?.toIntOrNull()
+                            ?: startLine
+                        if (baseUri.startsWith("file://") || baseUri.startsWith("/")) {
+                            add(buildJsonObject {
+                                put("item", buildJsonObject {
+                                    put("fileLineRange", buildJsonObject {
+                                        put("absoluteUri", baseUri)
+                                        if (startLine != null) put("startLine", startLine)
+                                        if (endLine != null) put("endLine", endLine)
+                                    })
+                                })
+                            })
+                        } else {
+                            add(buildJsonObject {
+                                put("item", buildJsonObject {
+                                    put("textBlock", buildJsonObject {
+                                        put("label", chip.label)
+                                        put("content", uri)
+                                    })
+                                })
+                            })
+                        }
+                    }
                 }
             }
         }
@@ -11276,21 +11350,47 @@ public class AntigravityKmpRpcClient(
             lower.endsWith("+xml")
     }
 
+    private class ReadFileChunkResult(
+        val bytes: ByteArray,
+        val isTruncated: Boolean,
+        val nextByteOffset: Long?,
+    )
+
     private fun buildResolvedEmbedResource(
         uri: String,
         normalizedTarget: String,
         mime: String,
         bytes: ByteArray,
         source: EmbedResourceSource,
+        isTruncated: Boolean = false,
+        nextByteOffset: Long? = null,
     ): ResolvedEmbedResource {
-        val text = if (isTextualEmbedMime(mime)) ResolvedEmbedResource.decodePreviewTextOrNull(bytes) else null
+        val isTextual = isTextualEmbedMime(mime)
+        val trimCount = if (isTextual && isTruncated) {
+            ResolvedEmbedResource.trimIncompleteTrailingUtf8Count(bytes)
+        } else {
+            0
+        }
+        val cleanBytes = if (trimCount > 0 && trimCount < bytes.size) {
+            bytes.copyOf(bytes.size - trimCount)
+        } else {
+            bytes
+        }
+        val adjustedNextOffset = if (isTruncated && nextByteOffset != null) {
+            (nextByteOffset - trimCount.toLong()).coerceAtLeast(0L)
+        } else {
+            nextByteOffset
+        }
+        val text = if (isTextual) ResolvedEmbedResource.decodePreviewTextOrNull(cleanBytes) else null
         return ResolvedEmbedResource(
             uri = uri,
             normalizedPath = normalizedTarget,
             mimeType = mime,
             textContent = text,
-            binaryData = bytes,
+            binaryData = cleanBytes,
             source = source,
+            isTruncated = isTruncated && (adjustedNextOffset ?: 0L) > 0L,
+            nextByteOffset = adjustedNextOffset?.takeIf { isTruncated && it > 0L },
         )
     }
 
@@ -11299,10 +11399,12 @@ public class AntigravityKmpRpcClient(
         cascadeId: String,
         maxBytes: Int,
         instanceUuidOverride: String?,
-    ): ByteArray? {
+        startOffset: Long = 0L,
+    ): ReadFileChunkResult? {
         val chunks = mutableListOf<ByteArray>()
         var totalBytes = 0
-        var offset = 0L
+        var offset = startOffset.coerceAtLeast(0L)
+        var lastTruncated = false
         for (attempt in 0 until 16) {
             val res = runCatching {
                 callUnaryJson(
@@ -11327,25 +11429,35 @@ public class AntigravityKmpRpcClient(
             chunks.add(chunk)
             totalBytes += chunk.size
             val truncated = (res["truncated"] as? JsonPrimitive)?.booleanOrNull ?: false
+            lastTruncated = truncated
+            offset = startOffset.coerceAtLeast(0L) + totalBytes.toLong()
             if (!truncated || totalBytes >= maxBytes) break
-            offset = totalBytes.toLong()
         }
         if (totalBytes == 0) return null
-        if (chunks.size == 1) return chunks[0]
-        return ByteArray(totalBytes).also { out ->
-            var pos = 0
-            for (c in chunks) {
-                c.copyInto(out, pos)
-                pos += c.size
+        val merged = if (chunks.size == 1) {
+            chunks[0]
+        } else {
+            ByteArray(totalBytes).also { out ->
+                var pos = 0
+                for (c in chunks) {
+                    c.copyInto(out, pos)
+                    pos += c.size
+                }
             }
         }
+        return ReadFileChunkResult(
+            bytes = merged,
+            isTruncated = lastTruncated,
+            nextByteOffset = if (lastTruncated) offset else null,
+        )
     }
 
     private suspend fun readDirectCloudFileViaOnePlatform(
         fileUri: String,
         cascadeId: String,
         maxBytes: Int,
-    ): ByteArray? {
+        startOffset: Long = 0L,
+    ): ReadFileChunkResult? {
         if (channel != RemoteConnectionChannel.CLOUD_RELAY) return null
         if (stateMutex.withLock { directOnePlatformCloudUnsupported }) return null
         val trimmedCid = cascadeId.trim()
@@ -11355,8 +11467,9 @@ public class AntigravityKmpRpcClient(
         for (candidate in candidates) {
             val chunks = mutableListOf<ByteArray>()
             var totalBytes = 0
-            var offset = 0L
+            var offset = startOffset.coerceAtLeast(0L)
             var foundMatch = false
+            var lastTruncated = false
             for (attempt in 0 until 16) {
                 val reqBytes = DirectOnePlatformCodec.encodeReadFileRequest(
                     uri = fileUri,
@@ -11382,8 +11495,9 @@ public class AntigravityKmpRpcClient(
                         if (decoded.content.isEmpty()) break
                         chunks.add(decoded.content)
                         totalBytes += decoded.content.size
+                        lastTruncated = decoded.truncated
+                        offset = startOffset.coerceAtLeast(0L) + totalBytes.toLong()
                         if (!decoded.truncated || totalBytes >= maxBytes) break
-                        offset = totalBytes.toLong()
                     }
                     is DirectOnePlatformUnaryResult.NotFound -> break
                     is DirectOnePlatformUnaryResult.Unavailable -> {
@@ -11394,14 +11508,22 @@ public class AntigravityKmpRpcClient(
                 if (!foundMatch) break
             }
             if (totalBytes > 0) {
-                if (chunks.size == 1) return chunks[0]
-                return ByteArray(totalBytes).also { out ->
-                    var pos = 0
-                    for (c in chunks) {
-                        c.copyInto(out, pos)
-                        pos += c.size
+                val merged = if (chunks.size == 1) {
+                    chunks[0]
+                } else {
+                    ByteArray(totalBytes).also { out ->
+                        var pos = 0
+                        for (c in chunks) {
+                            c.copyInto(out, pos)
+                            pos += c.size
+                        }
                     }
                 }
+                return ReadFileChunkResult(
+                    bytes = merged,
+                    isTruncated = lastTruncated,
+                    nextByteOffset = if (lastTruncated) offset else null,
+                )
             }
         }
         return null
@@ -11411,13 +11533,16 @@ public class AntigravityKmpRpcClient(
         uri: String,
         cascadeId: String,
         instanceUuidOverride: String? = null,
+        startOffset: Long = 0L,
+        maxBytesOverride: Int? = null,
     ): ResolvedEmbedResource? {
         val normalizedTarget = ResolvedEmbedResource.normalizePath(uri)
         if (normalizedTarget.isEmpty()) return null
         val targetBaseName = normalizedTarget.trimEnd('/').substringAfterLast('/').lowercase()
         val fileUri = ResolvedEmbedResource.toFileUriIfLocalPath(uri)
         val mime = ResolvedEmbedResource.inferredMimeType(uri)
-        val maxBytes = ResolvedEmbedResource.maxPreviewBytes(uri)
+        val maxBytes = (maxBytesOverride ?: ResolvedEmbedResource.maxPreviewBytes(uri)).coerceAtLeast(1)
+        val safeOffset = startOffset.coerceAtLeast(0L)
         val isKnownCloud = channel == RemoteConnectionChannel.CLOUD_RELAY &&
             cascadeId.isNotEmpty() &&
             isKnownCloudCascade(cascadeId, isCloud = false)
@@ -11426,14 +11551,49 @@ public class AntigravityKmpRpcClient(
         var triedDirectCloud = false
         if (isKnownCloud) {
             triedDirectCloud = true
-            readDirectCloudFileViaOnePlatform(fileUri, cascadeId, maxBytes)?.let { bytes ->
-                return buildResolvedEmbedResource(uri, normalizedTarget, mime, bytes, EmbedResourceSource.REMOTE_HOST)
+            readDirectCloudFileViaOnePlatform(fileUri, cascadeId, maxBytes, startOffset = safeOffset)?.let { chunk ->
+                return buildResolvedEmbedResource(
+                    uri = uri,
+                    normalizedTarget = normalizedTarget,
+                    mime = mime,
+                    bytes = chunk.bytes,
+                    source = EmbedResourceSource.REMOTE_HOST,
+                    isTruncated = chunk.isTruncated,
+                    nextByteOffset = chunk.nextByteOffset,
+                )
             }
         }
 
         // 2. Upstream `LanguageServerService/ReadFile` (works over Direct LAN & Official Cloud Relay!)
-        readDesktopFileViaReadFileRpc(fileUri, cascadeId, maxBytes, instanceUuidOverride)?.let { bytes ->
-            return buildResolvedEmbedResource(uri, normalizedTarget, mime, bytes, EmbedResourceSource.REMOTE_HOST)
+        readDesktopFileViaReadFileRpc(fileUri, cascadeId, maxBytes, instanceUuidOverride, startOffset = safeOffset)?.let { chunk ->
+            return buildResolvedEmbedResource(
+                uri = uri,
+                normalizedTarget = normalizedTarget,
+                mime = mime,
+                bytes = chunk.bytes,
+                source = EmbedResourceSource.REMOTE_HOST,
+                isTruncated = chunk.isTruncated,
+                nextByteOffset = chunk.nextByteOffset,
+            )
+        }
+
+        // Offset-based continuation only works with `ReadFile`; never fall back to offset-unaware endpoints
+        // that would duplicate the start of the file.
+        if (safeOffset > 0L) {
+            if (channel == RemoteConnectionChannel.CLOUD_RELAY && !triedDirectCloud && cascadeId.isNotEmpty()) {
+                readDirectCloudFileViaOnePlatform(fileUri, cascadeId, maxBytes, startOffset = safeOffset)?.let { chunk ->
+                    return buildResolvedEmbedResource(
+                        uri = uri,
+                        normalizedTarget = normalizedTarget,
+                        mime = mime,
+                        bytes = chunk.bytes,
+                        source = EmbedResourceSource.REMOTE_HOST,
+                        isTruncated = chunk.isTruncated,
+                        nextByteOffset = chunk.nextByteOffset,
+                    )
+                }
+            }
+            return null
         }
 
         // 3. Companion Bridge / Direct LAN `ReadArtifactFile` fallback
@@ -11476,8 +11636,16 @@ public class AntigravityKmpRpcClient(
 
         // 5. Fallback Direct Cloud `ReadFile` on Cloud Relay if Desktop paths failed
         if (channel == RemoteConnectionChannel.CLOUD_RELAY && !triedDirectCloud && cascadeId.isNotEmpty()) {
-            readDirectCloudFileViaOnePlatform(fileUri, cascadeId, maxBytes)?.let { bytes ->
-                return buildResolvedEmbedResource(uri, normalizedTarget, mime, bytes, EmbedResourceSource.REMOTE_HOST)
+            readDirectCloudFileViaOnePlatform(fileUri, cascadeId, maxBytes, startOffset = safeOffset)?.let { chunk ->
+                return buildResolvedEmbedResource(
+                    uri = uri,
+                    normalizedTarget = normalizedTarget,
+                    mime = mime,
+                    bytes = chunk.bytes,
+                    source = EmbedResourceSource.REMOTE_HOST,
+                    isTruncated = chunk.isTruncated,
+                    nextByteOffset = chunk.nextByteOffset,
+                )
             }
         }
 
@@ -11536,16 +11704,106 @@ public class AntigravityKmpRpcClient(
         turnNumber: Int? = null,
         mode: DiffCompareMode = DiffCompareMode.TURN,
         instanceUuidOverride: String? = null,
+        stepIndex: Int? = null,
+        isCloudHint: Boolean = false,
     ): List<FilePatchDiff> {
+        val trimmedCid = cascadeId.trim()
+        val isCloud = channel == RemoteConnectionChannel.CLOUD_RELAY &&
+            trimmedCid.isNotEmpty() &&
+            isKnownCloudCascade(trimmedCid, isCloud = isCloudHint)
+
+        // 1. Direct Cloud OnePlatform `JetskiRemoteAgentProxyService/GetTurnDiff` for Cloud conversations
+        if (isCloud && !stateMutex.withLock { directOnePlatformCloudUnsupported }) {
+            val candidates = buildDirectCloudConversationCandidates(trimmedCid)
+            var lastErrorDetail: String? = null
+            for (candidate in candidates) {
+                val reqBytes = DirectOnePlatformCodec.encodeGetTurnDiffRequest(
+                    conversationId = candidate,
+                    stepIndex = stepIndex,
+                    statsOnly = false,
+                )
+                val directRes = callDirectOnePlatformUnary(
+                    rpcMethod = "GetTurnDiff",
+                    requestBody = reqBytes,
+                    perCallTimeoutMs = 15_000L,
+                    allowNotFoundOn400 = true,
+                )
+                when (directRes) {
+                    is DirectOnePlatformUnaryResult.Ok -> {
+                        if (candidate.isNotEmpty()) {
+                            recordDirectCloudConversationMatch(trimmedCid, candidate)
+                        }
+                        val decoded = DirectOnePlatformCodec.decodeGetTurnDiffResponse(directRes.payload)
+                        return decoded.fileDiffs.mapNotNull { entry ->
+                            if (entry.isArtifactFile) return@mapNotNull null
+                            V233RpcPayloadCodec.buildFilePatchDiffFromContents(
+                                path = entry.uri,
+                                originalContents = entry.originalContents,
+                                modifiedContents = entry.modifiedContents,
+                                explicitAdditions = entry.additions,
+                                explicitDeletions = entry.deletions,
+                                defaultTurn = turnNumber ?: 1,
+                                defaultScope = mode,
+                            )
+                        }
+                    }
+                    is DirectOnePlatformUnaryResult.NotFound -> {
+                        lastErrorDetail = directRes.detail
+                        continue
+                    }
+                    is DirectOnePlatformUnaryResult.Unavailable -> {
+                        lastErrorDetail = directRes.reason
+                        break
+                    }
+                }
+            }
+            val hasReachableDesktop = selectReachableRelayUuid(instanceUuidOverride, allowCrossHostFailover = true) != null
+            if (!hasReachableDesktop) {
+                throw AntigravityRpcError.HttpError(
+                    503,
+                    lastErrorDetail ?: "Cloud GetTurnDiff unavailable",
+                )
+            }
+        }
+
+        // 2. Upstream Desktop `LanguageServerService/GetTrajectoryFileDiffs` for full-conversation changed files
+        if (stepIndex == null) {
+            try {
+                val trajectoryRes = callUnaryJson(
+                    method = "GetTrajectoryFileDiffs",
+                    body = buildJsonObject {
+                        put("conversationId", trimmedCid)
+                    },
+                    instanceUuidOverride = instanceUuidOverride,
+                    allowCrossHostFailover = isCloud,
+                )
+                return V233RpcPayloadCodec.parseFilePatchDiffs(
+                    trajectoryRes,
+                    defaultTurn = turnNumber ?: 1,
+                    defaultScope = mode,
+                )
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Throwable) {
+                if (!ProtocolCompatibilityEngine.isMethodUnimplementedError(e)) {
+                    throw e
+                }
+            }
+        }
+
+        // 3. Upstream `LanguageServerService/GetTurnDiff` (or Companion Bridge / older host fallback)
+        //    Uses verified proto fields `conversationId` + optional `stepIndex` only (never invented keys).
         val body = buildJsonObject {
-            put("cascadeId", cascadeId)
-            put("compareMode", mode.displayTitle)
-            if (turnNumber != null) put("turnNumber", turnNumber)
+            put("conversationId", trimmedCid)
+            if (stepIndex != null && stepIndex >= 0) {
+                put("stepIndex", stepIndex)
+            }
         }
         val res = callUnaryJson(
             method = "GetTurnDiff",
             body = body,
             instanceUuidOverride = instanceUuidOverride,
+            allowCrossHostFailover = isCloud,
         )
         return V233RpcPayloadCodec.parseFilePatchDiffs(res, defaultTurn = turnNumber ?: 1, defaultScope = mode)
     }

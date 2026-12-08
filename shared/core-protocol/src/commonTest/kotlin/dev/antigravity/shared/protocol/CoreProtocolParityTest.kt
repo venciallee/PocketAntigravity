@@ -1980,4 +1980,75 @@ class CoreProtocolParityTest {
         assertEquals("PocketAntigravity", convs[0].projectSlug)
         assertTrue(convs[0].isArchived)
     }
+
+    @Test
+    fun testFetchRemoteArtifactResourcePaginatesByOffsetWithUtf8BoundaryAlignment() = runTest {
+        val fullText = "line1-你好世界\nline2-结束"
+        val fullBytes = fullText.encodeToByteArray()
+        // Split deliberately inside the 3-byte UTF-8 character '好' (after 1 byte of '好')
+        val firstSplitEnd = "line1-你".encodeToByteArray().size + 1
+        val observedOffsets = mutableListOf<Long>()
+
+        val mockEngine = MockEngine { request ->
+            val bodyStr = (request.body as? io.ktor.http.content.ByteArrayContent)?.bytes()?.decodeToString().orEmpty()
+            val offsetMatch = Regex(""""offset"\s*:\s*(\d+)""").find(bodyStr)
+            val reqOffset = offsetMatch?.groupValues?.get(1)?.toLongOrNull() ?: 0L
+            observedOffsets.add(reqOffset)
+            if (reqOffset == 0L) {
+                val slice = fullBytes.copyOfRange(0, firstSplitEnd)
+                val b64 = okio.ByteString.of(*slice).base64()
+                respond(
+                    content = """{"content":"$b64","truncated":true}""",
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                )
+            } else {
+                val slice = fullBytes.copyOfRange(reqOffset.toInt(), fullBytes.size)
+                val b64 = okio.ByteString.of(*slice).base64()
+                respond(
+                    content = """{"content":"$b64","truncated":false}""",
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                )
+            }
+        }
+        val host = dev.antigravity.shared.model.RemoteHostInstance(
+            instanceId = "host-readfile-offset",
+            hostname = "Dev-Mac",
+            endpointUrl = "http://127.0.0.1:8787",
+            channel = RemoteConnectionChannel.DIRECT_HOST,
+        )
+        val client = AntigravityKmpRpcClient(
+            host = host,
+            csrfToken = "csrf-test",
+            httpClientOverride = HttpClient(mockEngine),
+        )
+
+        val page1 = client.fetchRemoteArtifactResource(
+            uri = "file:///Users/dev/big.py",
+            cascadeId = "cas-big",
+            startOffset = 0L,
+            maxBytesOverride = firstSplitEnd,
+        )
+        assertNotNull(page1)
+        assertTrue(page1.isTruncated)
+        assertTrue(page1.hasMoreRemoteBytes)
+        assertEquals("line1-你", page1.textContent)
+        val expectedNextOffset = "line1-你".encodeToByteArray().size.toLong()
+        assertEquals(expectedNextOffset, page1.nextByteOffset)
+
+        val page2 = client.fetchRemoteArtifactResource(
+            uri = "file:///Users/dev/big.py",
+            cascadeId = "cas-big",
+            startOffset = page1.nextByteOffset!!,
+            maxBytesOverride = 1024,
+        )
+        assertNotNull(page2)
+        assertFalse(page2.isTruncated)
+        assertFalse(page2.hasMoreRemoteBytes)
+        assertNull(page2.nextByteOffset)
+        assertEquals(fullText, page1.textContent + page2.textContent)
+        assertEquals(listOf(0L, expectedNextOffset), observedOffsets)
+        client.close()
+    }
 }

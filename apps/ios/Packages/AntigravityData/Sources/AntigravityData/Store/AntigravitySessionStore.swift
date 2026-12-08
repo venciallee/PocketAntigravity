@@ -204,6 +204,9 @@ public final class AntigravitySessionStore {
     public var expandedEvidenceGroupIds: Set<String> = []
     public var expandedStepPlanGroupIds: Set<String> = []
     public var expandedTerminalStepIds: Set<String> = []
+    /// Monotonic counter bumped whenever any timeline expand/collapse or step feedback state mutates,
+    /// guaranteeing O(1) collision-free invalidation of `ChatTimelineCollectionView`'s render fingerprint.
+    public internal(set) var timelineInteractionRevision: UInt64 = 0
     public var isAutoScrollPinnedToBottom: Bool = true
     public var userScrollToBottomNonce: Int = 0
     public var unreadStreamingStepCount: Int = 0
@@ -1002,7 +1005,7 @@ public final class AntigravitySessionStore {
         }
     }
 
-    internal static func mergeConfirmedServerPrefix(
+    nonisolated internal static func mergeConfirmedServerPrefix(
         existingConfirmed: [CascadeStep],
         incoming: [CascadeStep]
     ) -> [CascadeStep] {
@@ -1239,7 +1242,7 @@ public final class AntigravitySessionStore {
         return merged
     }
 
-    internal var isSummaryStreamHealthy: Bool {
+    public var isSummaryStreamHealthy: Bool {
         if let engine = kmpEngine {
             return kmpSummaryStreamTask != nil && engine.isSummaryStreamHealthy
         }
@@ -1949,9 +1952,9 @@ public final class AntigravitySessionStore {
 
     private func scheduleDebouncedStepsPersist(_ steps: [CascadeStep], for cascadeId: String, immediate: Bool) {
         guard !isVerificationMode, !steps.isEmpty else { return }
-        let canonical = CascadeStep.canonicalizeSteps(steps)
-        // Never overwrite disk cache with an incomplete tail-only partial slice.
-        guard (canonical.first?.stepIndex ?? 0) == 0 else { return }
+        // Fast O(1) check on `@MainActor`: never overwrite disk cache with an incomplete tail-only slice;
+        // defer full O(N log N) `canonicalizeSteps` off `@MainActor` right before writing to disk.
+        guard (steps.first?.stepIndex ?? 0) == 0 else { return }
         liveStepPersistDebounceTasks[cascadeId]?.cancel()
         let now = Date()
         let prevCount = lastPersistedStepCountByCascadeId[cascadeId]
@@ -1966,7 +1969,9 @@ public final class AntigravitySessionStore {
         if shouldFlushNow {
             markStepsPersistedToDisk(steps, for: cascadeId, at: now)
             liveStepPersistDebounceTasks.removeValue(forKey: cascadeId)
-            Task {
+            Task.detached(priority: .utility) {
+                let canonical = CascadeStep.canonicalizeSteps(steps)
+                guard (canonical.first?.stepIndex ?? 0) == 0 else { return }
                 await storeRef.saveProjectedSteps(canonical, for: cascadeId)
             }
             return
@@ -1974,6 +1979,10 @@ public final class AntigravitySessionStore {
         liveStepPersistDebounceTasks[cascadeId] = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 1_000_000_000)
             guard !Task.isCancelled else { return }
+            let canonical = await Task.detached(priority: .utility) {
+                CascadeStep.canonicalizeSteps(steps)
+            }.value
+            guard !Task.isCancelled, (canonical.first?.stepIndex ?? 0) == 0 else { return }
             await storeRef.saveProjectedSteps(canonical, for: cascadeId)
             await MainActor.run {
                 self?.markStepsPersistedToDisk(steps, for: cascadeId)

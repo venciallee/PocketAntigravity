@@ -450,6 +450,13 @@ public protocol AntigravityKmpEnginePort: Sendable {
         cascadeId: String?
     ) async -> ResolvedEmbedResource?
 
+    /// Fetches the next 2 MB byte chunk of a truncated remote file starting at `offset` via KMP `ReadFile`.
+    func fetchEmbedResourceChunk(
+        uri: String,
+        offset: Int64,
+        cascadeId: String?
+    ) async -> ResolvedEmbedResource?
+
     /// Marks a Pull Request as opened externally so foreground return forces a fresh status check.
     func markPullRequestOpenedExternally(_ pullRequest: GitHubPullRequestInfo)
 
@@ -955,6 +962,10 @@ public extension AntigravityKmpEnginePort {
     }
 
     func resolveEmbedResource(uri: String, cascadeId: String?) async -> ResolvedEmbedResource? {
+        nil
+    }
+
+    func fetchEmbedResourceChunk(uri: String, offset: Int64, cascadeId: String?) async -> ResolvedEmbedResource? {
         nil
     }
 

@@ -79,21 +79,42 @@ extension AntigravityRPCClient {
             || lower.hasSuffix("+xml")
     }
 
+    private struct ReadFileChunkResult {
+        let data: Data
+        let isTruncated: Bool
+        let nextByteOffset: Int64?
+    }
+
     private static func buildResolvedEmbedResource(
         uri: String,
         normalizedTarget: String,
         mime: String,
         bytes: Data,
-        source: EmbedResourceSource
+        source: EmbedResourceSource,
+        isTruncated: Bool = false,
+        nextByteOffset: Int64? = nil
     ) -> ResolvedEmbedResource {
-        let text: String? = isTextualEmbedMime(mime) ? ResolvedEmbedResource.decodePreviewText(bytes) : nil
+        let isTextual = isTextualEmbedMime(mime)
+        let trimCount = (isTextual && isTruncated)
+            ? ResolvedEmbedResource.trimIncompleteTrailingUTF8Count(bytes)
+            : 0
+        let cleanBytes: Data = (trimCount > 0 && trimCount < bytes.count)
+            ? bytes.prefix(bytes.count - trimCount)
+            : bytes
+        let adjustedNextOffset: Int64? = (isTruncated && nextByteOffset != nil)
+            ? max(0, nextByteOffset! - Int64(trimCount))
+            : nextByteOffset
+        let effectiveTruncated = isTruncated && (adjustedNextOffset ?? 0) > 0
+        let text: String? = isTextual ? ResolvedEmbedResource.decodePreviewText(cleanBytes) : nil
         return ResolvedEmbedResource(
             uri: uri,
             normalizedPath: normalizedTarget,
             mimeType: mime,
             textContent: text,
-            binaryData: bytes,
-            source: source
+            binaryData: cleanBytes,
+            source: source,
+            isTruncated: effectiveTruncated,
+            nextByteOffset: effectiveTruncated ? adjustedNextOffset : nil
         )
     }
 
@@ -101,10 +122,13 @@ extension AntigravityRPCClient {
         fileUri: String,
         cascadeId: String,
         maxBytes: Int,
-        instanceUuidOverride: String?
-    ) async -> Data? {
+        instanceUuidOverride: String?,
+        startOffset: Int64 = 0
+    ) async -> ReadFileChunkResult? {
         var accumulated = Data()
-        var offset: Int64 = 0
+        let baseOffset = max(0, startOffset)
+        var offset: Int64 = baseOffset
+        var lastTruncated = false
         for _ in 0..<16 {
             if Task.isCancelled { return nil }
             var body: [String: JSONValue] = [
@@ -123,10 +147,10 @@ extension AntigravityRPCClient {
                 instanceUuidOverride: instanceUuidOverride,
                 timeoutInterval: 15.0
             ) else {
-                return accumulated.isEmpty ? nil : accumulated
+                break
             }
             guard let rawContent = res["content"]?.stringValue, !rawContent.isEmpty else {
-                return accumulated.isEmpty ? nil : accumulated
+                break
             }
             let chunk: Data
             if let decoded = Data(base64Encoded: rawContent, options: .ignoreUnknownCharacters), !decoded.isEmpty {
@@ -134,32 +158,41 @@ extension AntigravityRPCClient {
             } else if res["encoding"]?.stringValue?.lowercased() == "utf-8" {
                 chunk = Data(rawContent.utf8)
             } else {
-                return accumulated.isEmpty ? nil : accumulated
+                break
             }
             accumulated.append(chunk)
             let truncated = res["truncated"]?.boolValue ?? false
+            lastTruncated = truncated
+            offset = baseOffset + Int64(accumulated.count)
             if !truncated || accumulated.count >= maxBytes {
                 break
             }
-            offset = Int64(accumulated.count)
         }
-        return accumulated.isEmpty ? nil : accumulated
+        guard !accumulated.isEmpty else { return nil }
+        return ReadFileChunkResult(
+            data: accumulated,
+            isTruncated: lastTruncated,
+            nextByteOffset: lastTruncated ? offset : nil
+        )
     }
 
     private func readDirectCloudFileViaOnePlatform(
         fileUri: String,
         cascadeId: String,
-        maxBytes: Int
-    ) async -> Data? {
+        maxBytes: Int,
+        startOffset: Int64 = 0
+    ) async -> ReadFileChunkResult? {
         guard channel == .cloudRelay, !directOnePlatformCloudUnsupported else { return nil }
         let trimmedCid = cascadeId.trimmingCharacters(in: .whitespacesAndNewlines)
         let candidates = trimmedCid.isEmpty ? [""] : buildDirectCloudConversationCandidates(for: trimmedCid)
         guard !candidates.isEmpty else { return nil }
 
+        let baseOffset = max(0, startOffset)
         for candidate in candidates {
             var accumulated = Data()
-            var offset: Int64 = 0
+            var offset: Int64 = baseOffset
             var foundMatch = false
+            var lastTruncated = false
             for _ in 0..<16 {
                 if Task.isCancelled { return nil }
                 let reqBytes = DirectOnePlatformCodec.encodeReadFileRequest(
@@ -184,22 +217,39 @@ extension AntigravityRPCClient {
                     }
                     let decoded = DirectOnePlatformCodec.decodeReadFileResponse(data)
                     if decoded.content.isEmpty {
-                        return accumulated.isEmpty ? nil : accumulated
+                        return accumulated.isEmpty ? nil : ReadFileChunkResult(
+                            data: accumulated,
+                            isTruncated: lastTruncated,
+                            nextByteOffset: lastTruncated ? offset : nil
+                        )
                     }
                     accumulated.append(decoded.content)
+                    lastTruncated = decoded.truncated
+                    offset = baseOffset + Int64(accumulated.count)
                     if !decoded.truncated || accumulated.count >= maxBytes {
-                        return accumulated
+                        return ReadFileChunkResult(
+                            data: accumulated,
+                            isTruncated: lastTruncated,
+                            nextByteOffset: lastTruncated ? offset : nil
+                        )
                     }
-                    offset = Int64(accumulated.count)
                 case .notFound:
                     break
                 case .unavailable:
-                    return accumulated.isEmpty ? nil : accumulated
+                    return accumulated.isEmpty ? nil : ReadFileChunkResult(
+                        data: accumulated,
+                        isTruncated: lastTruncated,
+                        nextByteOffset: lastTruncated ? offset : nil
+                    )
                 }
                 if !foundMatch { break }
             }
             if !accumulated.isEmpty {
-                return accumulated
+                return ReadFileChunkResult(
+                    data: accumulated,
+                    isTruncated: lastTruncated,
+                    nextByteOffset: lastTruncated ? offset : nil
+                )
             }
         }
         return nil
@@ -212,14 +262,17 @@ extension AntigravityRPCClient {
     public func fetchRemoteArtifactResource(
         uri: String,
         cascadeId: String,
-        instanceUuidOverride: String? = nil
+        instanceUuidOverride: String? = nil,
+        startOffset: Int64 = 0,
+        maxBytesOverride: Int? = nil
     ) async -> ResolvedEmbedResource? {
         let normalizedTarget = ResolvedEmbedResource.normalizePath(uri)
         let targetBaseName = (normalizedTarget as NSString).lastPathComponent.lowercased()
         guard !normalizedTarget.isEmpty else { return nil }
         let fileUri = ResolvedEmbedResource.toFileURIIfLocalPath(uri)
         let mime = ResolvedEmbedResource.inferredMimeType(for: uri)
-        let maxBytes = ResolvedEmbedResource.maxPreviewBytes(for: uri)
+        let maxBytes = max(1, maxBytesOverride ?? ResolvedEmbedResource.maxPreviewBytes(for: uri))
+        let safeOffset = max(0, startOffset)
         let isKnownCloud = channel == .cloudRelay
             && !cascadeId.isEmpty
             && isKnownCloudCascade(cascadeId, isCloudHint: false)
@@ -228,35 +281,65 @@ extension AntigravityRPCClient {
         var triedDirectCloud = false
         if isKnownCloud {
             triedDirectCloud = true
-            if let bytes = await readDirectCloudFileViaOnePlatform(
+            if let chunk = await readDirectCloudFileViaOnePlatform(
                 fileUri: fileUri,
                 cascadeId: cascadeId,
-                maxBytes: maxBytes
+                maxBytes: maxBytes,
+                startOffset: safeOffset
             ) {
                 return Self.buildResolvedEmbedResource(
                     uri: uri,
                     normalizedTarget: normalizedTarget,
                     mime: mime,
-                    bytes: bytes,
-                    source: .remoteHost
+                    bytes: chunk.data,
+                    source: .remoteHost,
+                    isTruncated: chunk.isTruncated,
+                    nextByteOffset: chunk.nextByteOffset
                 )
             }
         }
 
         // 2. Upstream `LanguageServerService/ReadFile` (works over Direct LAN & Official Cloud Relay!)
-        if let bytes = await readDesktopFileViaReadFileRPC(
+        if let chunk = await readDesktopFileViaReadFileRPC(
             fileUri: fileUri,
             cascadeId: cascadeId,
             maxBytes: maxBytes,
-            instanceUuidOverride: instanceUuidOverride
+            instanceUuidOverride: instanceUuidOverride,
+            startOffset: safeOffset
         ) {
             return Self.buildResolvedEmbedResource(
                 uri: uri,
                 normalizedTarget: normalizedTarget,
                 mime: mime,
-                bytes: bytes,
-                source: .remoteHost
+                bytes: chunk.data,
+                source: .remoteHost,
+                isTruncated: chunk.isTruncated,
+                nextByteOffset: chunk.nextByteOffset
             )
+        }
+
+        // Offset-based continuation only works with `ReadFile`; never fall back to offset-unaware endpoints
+        // that would duplicate the start of the file.
+        if safeOffset > 0 {
+            if channel == .cloudRelay && !triedDirectCloud && !cascadeId.isEmpty {
+                if let chunk = await readDirectCloudFileViaOnePlatform(
+                    fileUri: fileUri,
+                    cascadeId: cascadeId,
+                    maxBytes: maxBytes,
+                    startOffset: safeOffset
+                ) {
+                    return Self.buildResolvedEmbedResource(
+                        uri: uri,
+                        normalizedTarget: normalizedTarget,
+                        mime: mime,
+                        bytes: chunk.data,
+                        source: .remoteHost,
+                        isTruncated: chunk.isTruncated,
+                        nextByteOffset: chunk.nextByteOffset
+                    )
+                }
+            }
+            return nil
         }
 
         // 3. Companion Bridge / Direct LAN `ReadArtifactFile` fallback (older bridge versions)
@@ -319,17 +402,20 @@ extension AntigravityRPCClient {
 
         // 5. Fallback Direct Cloud `ReadFile` if conversation may be hosted in Cloud Relay
         if channel == .cloudRelay && !triedDirectCloud && !cascadeId.isEmpty {
-            if let bytes = await readDirectCloudFileViaOnePlatform(
+            if let chunk = await readDirectCloudFileViaOnePlatform(
                 fileUri: fileUri,
                 cascadeId: cascadeId,
-                maxBytes: maxBytes
+                maxBytes: maxBytes,
+                startOffset: safeOffset
             ) {
                 return Self.buildResolvedEmbedResource(
                     uri: uri,
                     normalizedTarget: normalizedTarget,
                     mime: mime,
-                    bytes: bytes,
-                    source: .remoteHost
+                    bytes: chunk.data,
+                    source: .remoteHost,
+                    isTruncated: chunk.isTruncated,
+                    nextByteOffset: chunk.nextByteOffset
                 )
             }
         }
@@ -388,16 +474,107 @@ extension AntigravityRPCClient {
     public func getTurnDiff(
         cascadeId: String,
         turnNumber: Int?,
-        compareMode: DiffCompareMode = .turn
+        compareMode: DiffCompareMode = .turn,
+        instanceUuidOverride: String? = nil,
+        stepIndex: Int? = nil,
+        isCloudHint: Bool = false
     ) async throws -> [FilePatchDiff] {
-        var body: [String: JSONValue] = [
-            "cascadeId": .string(cascadeId),
-            "compareMode": .string(compareMode.rawValue)
-        ]
-        if let turnNumber {
-            body["turnNumber"] = .int(turnNumber)
+        let trimmedCid = cascadeId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isCloud = channel == .cloudRelay
+            && !trimmedCid.isEmpty
+            && isKnownCloudCascade(trimmedCid, isCloudHint: isCloudHint)
+
+        // 1. Direct Cloud OnePlatform `JetskiRemoteAgentProxyService/GetTurnDiff` for Cloud conversations
+        if isCloud && !directOnePlatformCloudUnsupported {
+            let candidates = buildDirectCloudConversationCandidates(for: trimmedCid)
+            var lastErrorDetail: String?
+            for candidate in candidates {
+                let reqBytes = DirectOnePlatformCodec.encodeGetTurnDiffRequest(
+                    conversationId: candidate,
+                    stepIndex: stepIndex,
+                    statsOnly: false
+                )
+                let directRes = try await callDirectOnePlatformUnary(
+                    rpcMethod: "GetTurnDiff",
+                    requestBody: reqBytes,
+                    timeoutInterval: 15.0,
+                    allowNotFoundOn400: true
+                )
+                switch directRes {
+                case .ok(let data):
+                    if !candidate.isEmpty {
+                        recordDirectCloudConversationMatch(bareOrRawId: trimmedCid, matchedId: candidate)
+                    }
+                    let decoded = DirectOnePlatformCodec.decodeGetTurnDiffResponse(data)
+                    return decoded.fileDiffs.compactMap { entry -> FilePatchDiff? in
+                        guard !entry.isArtifactFile else { return nil }
+                        return Self.buildFilePatchDiffFromContents(
+                            path: entry.uri,
+                            originalContents: entry.originalContents,
+                            modifiedContents: entry.modifiedContents,
+                            explicitAdditions: entry.additions,
+                            explicitDeletions: entry.deletions,
+                            defaultTurn: turnNumber ?? 1,
+                            defaultScope: compareMode
+                        )
+                    }
+                case .notFound(let detail):
+                    lastErrorDetail = detail
+                    continue
+                case .unavailable(let detail):
+                    lastErrorDetail = detail
+                    break
+                }
+            }
+            let hasReachableDesktop = selectReachableRelayUuid(
+                preferred: instanceUuidOverride,
+                allowCrossHostFailover: true
+            ) != nil
+            if !hasReachableDesktop {
+                throw AntigravityRPCError.httpError(
+                    statusCode: 503,
+                    body: lastErrorDetail ?? "Cloud GetTurnDiff unavailable"
+                )
+            }
         }
-        let res = try await callUnaryJSON(method: "GetTurnDiff", body: body)
+
+        // 2. Upstream Desktop `LanguageServerService/GetTrajectoryFileDiffs` for full-conversation changed files
+        if stepIndex == nil {
+            do {
+                let trajectoryRes = try await callUnaryJSON(
+                    method: "GetTrajectoryFileDiffs",
+                    body: ["conversationId": .string(trimmedCid)],
+                    instanceUuidOverride: instanceUuidOverride,
+                    allowCrossHostFailover: isCloud
+                )
+                return Self.parseFilePatchDiffs(
+                    from: trajectoryRes,
+                    defaultTurn: turnNumber ?? 1,
+                    defaultScope: compareMode
+                )
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                if !ProtocolCompatibilityEngine.isMethodUnimplementedError(error) {
+                    throw error
+                }
+            }
+        }
+
+        // 3. Upstream `LanguageServerService/GetTurnDiff` (or Companion Bridge / older host fallback)
+        //    Uses verified proto fields `conversationId` + optional `stepIndex` only (never invented keys).
+        var body: [String: JSONValue] = [
+            "conversationId": .string(trimmedCid)
+        ]
+        if let stepIndex, stepIndex >= 0 {
+            body["stepIndex"] = .int(stepIndex)
+        }
+        let res = try await callUnaryJSON(
+            method: "GetTurnDiff",
+            body: body,
+            instanceUuidOverride: instanceUuidOverride,
+            allowCrossHostFailover: isCloud
+        )
         return Self.parseFilePatchDiffs(from: res, defaultTurn: turnNumber ?? 1, defaultScope: compareMode)
     }
 
@@ -406,15 +583,67 @@ extension AntigravityRPCClient {
         defaultTurn: Int = 1,
         defaultScope: DiffCompareMode = .turn
     ) -> [FilePatchDiff] {
+        // 1. Upstream `GetTurnDiffResponse`: `fileDiffs` map (`{ "<uri>": FileDiffData }`)
+        if let fileDiffsMap = response["fileDiffs"]?.objectValue {
+            let sortedKeys = fileDiffsMap.keys.sorted()
+            return sortedKeys.compactMap { uriKey -> FilePatchDiff? in
+                guard let obj = fileDiffsMap[uriKey]?.objectValue else { return nil }
+                if obj["isArtifactFile"]?.boolValue == true { return nil }
+                guard let path = nonEmptyString(uriKey) else { return nil }
+                return buildFilePatchDiffFromContents(
+                    path: path,
+                    originalContents: obj["originalContents"]?.stringValue ?? obj["originalContent"]?.stringValue ?? "",
+                    modifiedContents: obj["modifiedContents"]?.stringValue ?? obj["modifiedContent"]?.stringValue ?? "",
+                    explicitAdditions: obj["additions"]?.intValue,
+                    explicitDeletions: obj["deletions"]?.intValue,
+                    defaultTurn: defaultTurn,
+                    defaultScope: defaultScope
+                )
+            }
+        }
+
+        // 2. Upstream `GetTrajectoryFileDiffsResponse` (`diffs[]` with `uri` + `originalContent`/`modifiedContent`)
+        //    and Companion Bridge / legacy format (`files[]` or `diffs[]` with `filePath`/`path` + `lines`/`hunks`/`patch`)
         guard let rawFiles = response["files"]?.arrayValue ?? response["diffs"]?.arrayValue else {
             return []
         }
         return rawFiles.compactMap { entry -> FilePatchDiff? in
-            guard let obj = entry.objectValue,
-                  let path = nonEmptyString(obj["filePath"]?.stringValue ?? obj["path"]?.stringValue) else {
+            guard let obj = entry.objectValue else { return nil }
+            if obj["isArtifactFile"]?.boolValue == true
+                || obj["isKnowledgeFile"]?.boolValue == true
+                || obj["isNoop"]?.boolValue == true {
+                return nil
+            }
+            guard let path = nonEmptyString(
+                obj["filePath"]?.stringValue
+                    ?? obj["path"]?.stringValue
+                    ?? obj["uri"]?.stringValue
+            ) else {
                 return nil
             }
             let turn = obj["turnNumber"]?.intValue ?? defaultTurn
+            let hasRawContents = obj["originalContent"] != nil
+                || obj["modifiedContent"] != nil
+                || obj["originalContents"] != nil
+                || obj["modifiedContents"] != nil
+            if obj["lines"]?.arrayValue == nil
+                && obj["hunks"]?.arrayValue == nil
+                && obj["patch"]?.stringValue == nil
+                && obj["unifiedDiff"]?.stringValue == nil
+                && hasRawContents {
+                let orig = obj["originalContent"]?.stringValue ?? obj["originalContents"]?.stringValue ?? ""
+                let mod = obj["modifiedContent"]?.stringValue ?? obj["modifiedContents"]?.stringValue ?? ""
+                return buildFilePatchDiffFromContents(
+                    path: path,
+                    originalContents: orig,
+                    modifiedContents: mod,
+                    explicitAdditions: obj["additions"]?.intValue,
+                    explicitDeletions: obj["deletions"]?.intValue,
+                    defaultTurn: turn,
+                    defaultScope: defaultScope
+                )
+            }
+
             let statusLetter = GitFileStatusLetter(
                 rawValue: (obj["statusLetter"]?.stringValue ?? obj["status"]?.stringValue ?? "M").uppercased()
             ) ?? .modified
@@ -492,6 +721,48 @@ extension AntigravityRPCClient {
                 lines: parsedLines
             )
         }
+    }
+
+    internal static func buildFilePatchDiffFromContents(
+        path: String,
+        originalContents: String,
+        modifiedContents: String,
+        explicitAdditions: Int? = nil,
+        explicitDeletions: Int? = nil,
+        defaultTurn: Int = 1,
+        defaultScope: DiffCompareMode = .turn
+    ) -> FilePatchDiff? {
+        let built = FilePatchDiff.buildDiffLinesFromContents(
+            original: originalContents,
+            modified: modifiedContents
+        )
+        let additions: Int
+        if let exp = explicitAdditions, exp > 0 || built.additions == 0 {
+            additions = exp
+        } else {
+            additions = built.additions
+        }
+        let deletions: Int
+        if let exp = explicitDeletions, exp > 0 || built.deletions == 0 {
+            deletions = exp
+        } else {
+            deletions = built.deletions
+        }
+        if built.lines.isEmpty && additions == 0 && deletions == 0 {
+            return nil
+        }
+        return FilePatchDiff(
+            turnNumber: defaultTurn,
+            filePath: path,
+            additions: additions,
+            deletions: deletions,
+            hunkHeader: built.firstHunkHeader.isEmpty ? "@@ -1,1 +1,1 @@" : built.firstHunkHeader,
+            isReviewed: false,
+            statusLetter: built.statusLetter,
+            isStaged: false,
+            compareScope: defaultScope,
+            lines: built.lines
+        )
     }
 
     internal static func parseUnifiedDiffText(_ unifiedDiff: String) -> [DiffLine] {

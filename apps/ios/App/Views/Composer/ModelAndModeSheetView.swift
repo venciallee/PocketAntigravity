@@ -18,7 +18,6 @@ public struct ModelAndModeSheetView: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Namespace private var orchestratorPillNamespace
 
     @State private var showMoreModels: Bool = false
     @State private var showUsagePage: Bool = false
@@ -52,10 +51,6 @@ public struct ModelAndModeSheetView: View {
         catalogModels.filter { $0.isOrchestrator && !$0.isDisabled }
     }
 
-    private var activeOrchestrator: CascadeModelConfig? {
-        orchestratorModels.first(where: { $0.containsModelId(store.selectedModelConfig.modelId) })
-            ?? orchestratorModels.first
-    }
 
     private var partitionedModels: (primary: [CascadeModelConfig], extra: [CascadeModelConfig]) {
         CascadeModelConfig.partitionPrimaryAndExtraModels(catalogModels)
@@ -116,8 +111,6 @@ public struct ModelAndModeSheetView: View {
                 }
             }
         }
-        .sensoryFeedback(.selection, trigger: store.selectedModelConfig.modelId)
-        .sensoryFeedback(.selection, trigger: store.selectedModelConfig.effort)
         .onAppear {
             revealExtraModelsIfSelected()
         }
@@ -221,8 +214,16 @@ public struct ModelAndModeSheetView: View {
                         if isLivePairedMode && !store.hasLiveModelCatalog {
                             liveCatalogSyncBanner
                         }
-                        if let orch = activeOrchestrator {
-                            orchestratorFeatureCard(orch)
+                        let orchModels = orchestratorModels
+                        if !orchModels.isEmpty {
+                            ModelPickerOrchestratorSection(
+                                store: store,
+                                orchestratorModels: orchModels,
+                                lang: lang,
+                                colorScheme: colorScheme,
+                                reduceMotion: reduceMotion,
+                                onSelectModel: { selectModelOption($0) }
+                            )
                         }
                         borderlessModelStack(primaries: partitioned.primary, extras: partitioned.extra)
                         if !lockedModels.isEmpty {
@@ -269,133 +270,6 @@ public struct ModelAndModeSheetView: View {
         .accessibilityIdentifier("model-sync-status-banner")
     }
 
-    // MARK: - Section 1: Standalone Orchestrator Feature Card
-
-    private func orchestratorFeatureCard(_ orch: CascadeModelConfig) -> some View {
-        let isOrchSelected = store.selectedModelConfig.isOrchestrator
-        let cardShape = RoundedRectangle(cornerRadius: 18, style: .continuous)
-        let trailingWash: Color = colorScheme == .dark
-            ? Color.white.opacity(0.035)
-            : Color.white.opacity(0.86)
-        let leadingWash: Color = AntigravityTheme.accentPeriwinkle.opacity(
-            isOrchSelected
-                ? (colorScheme == .dark ? 0.17 : 0.13)
-                : (colorScheme == .dark ? 0.11 : 0.08)
-        )
-        let borderColor = AntigravityTheme.accentPeriwinkle.opacity(
-            isOrchSelected
-                ? (colorScheme == .dark ? 0.42 : 0.36)
-                : (colorScheme == .dark ? 0.20 : 0.18)
-        )
-
-        return VStack(alignment: .leading, spacing: 12) {
-            Button {
-                withAnimation(AntigravityMotion.disclosure(reduceMotion: reduceMotion)) {
-                    selectModelOption(orch)
-                }
-            } label: {
-                HStack(spacing: 12) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(AntigravityTheme.accentPeriwinkle.opacity(isOrchSelected ? 0.24 : 0.16))
-                            .frame(width: 34, height: 34)
-                        Image(systemName: "sparkles")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                    }
-                    .accessibilityHidden(true)
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(lang.t("Orchestrator", "编排器"))
-                            .font(.system(size: 15.5, weight: .semibold))
-                            .foregroundStyle(AntigravityTheme.inkReading)
-                        Text(orch.orchestratorSubtitle)
-                            .font(.system(size: 12.5, weight: .regular))
-                            .foregroundStyle(AntigravityTheme.inkSecondary)
-                            .lineLimit(1)
-                    }
-
-                    Spacer(minLength: 8)
-
-                    if isOrchSelected {
-                        Image(systemName: "checkmark")
-                            .font(.system(size: 14, weight: .bold))
-                            .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                    } else {
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(AntigravityTheme.accentPeriwinkle.opacity(0.75))
-                    }
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(AntigravityTactileButtonStyle(pressedScale: 0.985, pressedOpacity: 0.90))
-            .accessibilityIdentifier("model-row-orchestrator")
-
-            if isOrchSelected && orchestratorModels.count > 1 {
-                HStack(spacing: 4) {
-                    ForEach(orchestratorModels, id: \.modelId) { preset in
-                        let isPresetSelected = preset.containsModelId(store.selectedModelConfig.modelId)
-                        Button {
-                            withAnimation(AntigravityMotion.selectionPill(reduceMotion: reduceMotion)) {
-                                selectModelOption(preset)
-                            }
-                        } label: {
-                            Text(preset.shortOrchestratorRoleLabel)
-                                .font(.system(size: 13, weight: isPresetSelected ? .semibold : .medium))
-                                .foregroundStyle(
-                                    isPresetSelected
-                                        ? AntigravityTheme.inkEffortSelection
-                                        : AntigravityTheme.inkSecondary
-                                )
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.85)
-                                .frame(maxWidth: .infinity, minHeight: 34)
-                                .background {
-                                    if isPresetSelected {
-                                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                            .fill(AntigravityTheme.surfaceEffortSelection)
-                                            .overlay(
-                                                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                                    .strokeBorder(AntigravityTheme.borderEffortSelection, lineWidth: 1)
-                                            )
-                                            .matchedGeometryEffect(id: "activeOrchestratorPill", in: orchestratorPillNamespace)
-                                    }
-                                }
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("orchestrator-chip-\(preset.shortOrchestratorRoleLabel.lowercased())")
-                        .accessibilityAddTraits(isPresetSelected ? [.isSelected] : [])
-                    }
-                }
-                .padding(4)
-                .background(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(AntigravityTheme.surfaceEffortTrack)
-                )
-                .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top)))
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        .background(
-            cardShape.fill(
-                LinearGradient(
-                    colors: [leadingWash, trailingWash],
-                    startPoint: .leading,
-                    endPoint: .trailing
-                )
-            )
-        )
-        .overlay(cardShape.strokeBorder(borderColor, lineWidth: 1))
-        .shadow(
-            color: colorScheme == .light ? Color.black.opacity(0.05) : Color.clear,
-            radius: colorScheme == .light ? 8 : 0,
-            x: 0,
-            y: colorScheme == .light ? 2 : 0
-        )
-    }
 
     // MARK: - Section 2: Borderless Model Stack (Focused Floating Active Card)
 
@@ -403,10 +277,7 @@ public struct ModelAndModeSheetView: View {
         primaries: [CascadeModelConfig],
         extras: [CascadeModelConfig]
     ) -> some View {
-        let selectedModelId = store.selectedModelConfig.modelId
-        let selectedEffort = store.selectedModelConfig.effort
-
-        return VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 4) {
             Text(lang.t("Models", "模型"))
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(AntigravityTheme.inkMuted)
@@ -414,45 +285,29 @@ public struct ModelAndModeSheetView: View {
                 .padding(.bottom, 2)
 
             ForEach(primaries, id: \.modelId) { model in
-                ModelPickerRowView(
+                ModelPickerRowObserver(
+                    store: store,
                     model: model,
-                    isSelected: model.containsModelId(selectedModelId),
-                    selectedEffort: selectedEffort,
                     lang: lang,
                     colorScheme: colorScheme,
                     accessibilityId: Self.accessibilityId(for: model),
-                    onSelectModel: {
-                        withAnimation(AntigravityMotion.disclosure(reduceMotion: reduceMotion)) {
-                            selectModelOption(model)
-                        }
-                    },
-                    onSelectEffort: { effort in
-                        withAnimation(AntigravityMotion.selectionPill(reduceMotion: reduceMotion)) {
-                            selectEffortOption(effort)
-                        }
-                    }
+                    reduceMotion: reduceMotion,
+                    onSelectModel: { selectModelOption(model) },
+                    onSelectEffort: { selectEffortOption($0) }
                 )
             }
 
             if showMoreModels && !extras.isEmpty {
                 ForEach(extras, id: \.modelId) { extra in
-                    ModelPickerRowView(
+                    ModelPickerRowObserver(
+                        store: store,
                         model: extra,
-                        isSelected: extra.containsModelId(selectedModelId),
-                        selectedEffort: selectedEffort,
                         lang: lang,
                         colorScheme: colorScheme,
                         accessibilityId: Self.accessibilityId(for: extra),
-                        onSelectModel: {
-                            withAnimation(AntigravityMotion.disclosure(reduceMotion: reduceMotion)) {
-                                selectModelOption(extra)
-                            }
-                        },
-                        onSelectEffort: { effort in
-                            withAnimation(AntigravityMotion.selectionPill(reduceMotion: reduceMotion)) {
-                                selectEffortOption(effort)
-                            }
-                        }
+                        reduceMotion: reduceMotion,
+                        onSelectModel: { selectModelOption(extra) },
+                        onSelectEffort: { selectEffortOption($0) }
                     )
                     .transition(.opacity.combined(with: .move(edge: .top)))
                 }
@@ -926,7 +781,11 @@ public struct ModelAndModeSheetView: View {
     }
 
     private func selectModelOption(_ option: CascadeModelConfig) {
+        let previousModelId = store.selectedModelConfig.modelId
         store.selectModel(option)
+        if store.selectedModelConfig.modelId != previousModelId {
+            AntigravityHaptics.selection()
+        }
         onSelectConfiguration?(
             store.selectedModelConfig.mode.rawValue,
             store.selectedModelConfig.displayName,
@@ -935,7 +794,11 @@ public struct ModelAndModeSheetView: View {
     }
 
     private func selectEffortOption(_ effort: ThinkingEffortLevel) {
+        let previousEffort = store.selectedModelConfig.effort
         store.selectThinkingEffort(effort)
+        if store.selectedModelConfig.effort != previousEffort {
+            AntigravityHaptics.selection()
+        }
         onSelectConfiguration?(
             store.selectedModelConfig.mode.rawValue,
             store.selectedModelConfig.displayName,
@@ -967,10 +830,190 @@ public struct ModelAndModeSheetView: View {
     }
 }
 
+/// Isolated orchestrator card observing `store.selectedModelConfig` locally so switching
+/// models never invalidates the parent `ModelAndModeSheetView` body.
+private struct ModelPickerOrchestratorSection: View {
+    let store: AntigravitySessionStore
+    let orchestratorModels: [CascadeModelConfig]
+    let lang: AppLanguage
+    let colorScheme: ColorScheme
+    let reduceMotion: Bool
+    let onSelectModel: (CascadeModelConfig) -> Void
+
+    @Namespace private var orchestratorPillNamespace
+
+    var body: some View {
+        let selectedConfig = store.selectedModelConfig
+        if let orch = orchestratorModels.first(where: { $0.containsModelId(selectedConfig.modelId) }) ?? orchestratorModels.first {
+            let isOrchSelected = selectedConfig.isOrchestrator
+            let cardShape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+            let trailingWash: Color = colorScheme == .dark
+                ? Color.white.opacity(0.035)
+                : Color.white.opacity(0.86)
+            let leadingWash: Color = AntigravityTheme.accentPeriwinkle.opacity(
+                isOrchSelected
+                    ? (colorScheme == .dark ? 0.17 : 0.13)
+                    : (colorScheme == .dark ? 0.11 : 0.08)
+            )
+            let borderColor = AntigravityTheme.accentPeriwinkle.opacity(
+                isOrchSelected
+                    ? (colorScheme == .dark ? 0.42 : 0.36)
+                    : (colorScheme == .dark ? 0.20 : 0.18)
+            )
+
+            VStack(alignment: .leading, spacing: 12) {
+                Button {
+                    withAnimation(AntigravityMotion.disclosure(reduceMotion: reduceMotion)) {
+                        onSelectModel(orch)
+                    }
+                } label: {
+                    HStack(spacing: 12) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(AntigravityTheme.accentPeriwinkle.opacity(isOrchSelected ? 0.24 : 0.16))
+                                .frame(width: 34, height: 34)
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                        }
+                        .accessibilityHidden(true)
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(lang.t("Orchestrator", "编排器"))
+                                .font(.system(size: 15.5, weight: .semibold))
+                                .foregroundStyle(AntigravityTheme.inkReading)
+                            Text(orch.orchestratorSubtitle)
+                                .font(.system(size: 12.5, weight: .regular))
+                                .foregroundStyle(AntigravityTheme.inkSecondary)
+                                .lineLimit(1)
+                        }
+
+                        Spacer(minLength: 8)
+
+                        if isOrchSelected {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 14, weight: .bold))
+                                .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                        } else {
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(AntigravityTheme.accentPeriwinkle.opacity(0.75))
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(AntigravityTactileButtonStyle(pressedScale: 0.985, pressedOpacity: 0.90))
+                .accessibilityIdentifier("model-row-orchestrator")
+
+                if isOrchSelected && orchestratorModels.count > 1 {
+                    HStack(spacing: 4) {
+                        ForEach(orchestratorModels, id: \.modelId) { preset in
+                            let isPresetSelected = preset.containsModelId(selectedConfig.modelId)
+                            Button {
+                                withAnimation(AntigravityMotion.selectionPill(reduceMotion: reduceMotion)) {
+                                    onSelectModel(preset)
+                                }
+                            } label: {
+                                Text(preset.shortOrchestratorRoleLabel)
+                                    .font(.system(size: 13, weight: isPresetSelected ? .semibold : .medium))
+                                    .foregroundStyle(
+                                        isPresetSelected
+                                            ? AntigravityTheme.inkEffortSelection
+                                            : AntigravityTheme.inkSecondary
+                                    )
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
+                                    .frame(maxWidth: .infinity, minHeight: 34)
+                                    .background {
+                                        if isPresetSelected {
+                                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                                .fill(AntigravityTheme.surfaceEffortSelection)
+                                                .overlay(
+                                                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                                        .strokeBorder(AntigravityTheme.borderEffortSelection, lineWidth: 1)
+                                                )
+                                                .matchedGeometryEffect(id: "activeOrchestratorPill", in: orchestratorPillNamespace)
+                                        }
+                                    }
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("orchestrator-chip-\(preset.shortOrchestratorRoleLabel.lowercased())")
+                            .accessibilityAddTraits(isPresetSelected ? [.isSelected] : [])
+                        }
+                    }
+                    .padding(4)
+                    .background(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(AntigravityTheme.surfaceEffortTrack)
+                    )
+                    .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top)))
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .background(
+                cardShape.fill(
+                    LinearGradient(
+                        colors: [leadingWash, trailingWash],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                )
+            )
+            .overlay(cardShape.strokeBorder(borderColor, lineWidth: 1))
+            .shadow(
+                color: colorScheme == .light ? Color.black.opacity(0.05) : Color.clear,
+                radius: colorScheme == .light ? 8 : 0,
+                x: 0,
+                y: colorScheme == .light ? 2 : 0
+            )
+        }
+    }
+}
+
+/// Thin per-row observer that reads `store.selectedModelConfig` locally and gates
+/// `ModelPickerRowView` behind `Equatable` so unselected rows skip body re-evaluation.
+private struct ModelPickerRowObserver: View {
+    let store: AntigravitySessionStore
+    let model: CascadeModelConfig
+    let lang: AppLanguage
+    let colorScheme: ColorScheme
+    let accessibilityId: String
+    let reduceMotion: Bool
+    let onSelectModel: () -> Void
+    let onSelectEffort: (ThinkingEffortLevel) -> Void
+
+    var body: some View {
+        let config = store.selectedModelConfig
+        let isSelected = model.containsModelId(config.modelId)
+        let effort = isSelected ? config.effort : model.effort
+        ModelPickerRowView(
+            model: model,
+            isSelected: isSelected,
+            selectedEffort: effort,
+            lang: lang,
+            colorScheme: colorScheme,
+            accessibilityId: accessibilityId,
+            onSelectModel: {
+                withAnimation(AntigravityMotion.disclosure(reduceMotion: reduceMotion)) {
+                    onSelectModel()
+                }
+            },
+            onSelectEffort: { nextEffort in
+                withAnimation(AntigravityMotion.selectionPill(reduceMotion: reduceMotion)) {
+                    onSelectEffort(nextEffort)
+                }
+            }
+        )
+        .equatable()
+    }
+}
+
 /// Isolated model picker row with its own local `@Namespace` so `matchedGeometryEffect`
 /// only slides the active thinking-effort pill within the same selected model, avoiding
 /// cross-row geometry morphing and spring contention when switching between models.
-private struct ModelPickerRowView: View {
+private struct ModelPickerRowView: View, Equatable {
     let model: CascadeModelConfig
     let isSelected: Bool
     let selectedEffort: ThinkingEffortLevel
@@ -981,6 +1024,18 @@ private struct ModelPickerRowView: View {
     let onSelectEffort: (ThinkingEffortLevel) -> Void
 
     @Namespace private var effortPillNamespace
+
+    nonisolated static func == (lhs: ModelPickerRowView, rhs: ModelPickerRowView) -> Bool {
+        lhs.model.modelId == rhs.model.modelId
+            && lhs.model.displayName == rhs.model.displayName
+            && lhs.model.badgeTitle == rhs.model.badgeTitle
+            && lhs.model.supportedEfforts == rhs.model.supportedEfforts
+            && lhs.isSelected == rhs.isSelected
+            && lhs.selectedEffort == rhs.selectedEffort
+            && lhs.lang == rhs.lang
+            && lhs.colorScheme == rhs.colorScheme
+            && lhs.accessibilityId == rhs.accessibilityId
+    }
 
     var body: some View {
         let cleanName = model.canonicalDisplayName

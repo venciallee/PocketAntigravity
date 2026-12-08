@@ -1213,8 +1213,18 @@ public object JsonStepAndSummaryDecoder {
                 ?: nonEmpty(itemsJoined)
 
             uiObj.arr("items")?.forEach { itemEl ->
-                val innerItem = (itemEl as? JsonObject)?.obj("item")
-                val fileObj = innerItem?.obj("file")
+                val innerItem = (itemEl as? JsonObject)?.obj("item") ?: return@forEach
+                fun addChip(raw: String?, prefix: String = "@") {
+                    val trimmed = raw?.trim().orEmpty()
+                    if (trimmed.isEmpty()) return
+                    val chip = if (prefix.isNotEmpty() && !trimmed.startsWith(prefix) && !trimmed.startsWith("@") && !trimmed.startsWith("/")) {
+                        "$prefix$trimmed"
+                    } else {
+                        trimmed
+                    }
+                    if (chip !in mentions) mentions.add(chip)
+                }
+                val fileObj = innerItem.obj("file")
                 if (fileObj != null) {
                     val label = nonEmpty(fileObj.str("label"))
                     if (label != null) {
@@ -1223,22 +1233,88 @@ public object JsonStepAndSummaryDecoder {
                         val absUri = nonEmpty(fileObj.str("absoluteUri")) ?: nonEmpty(fileObj.str("absolute_uri"))
                         if (absUri != null) {
                             val base = ResolvedEmbedResource.normalizePath(absUri).trimEnd('/').substringAfterLast('/')
-                            val chip = if (base.startsWith("@")) base else "@$base"
-                            if (base.isNotEmpty() && chip !in mentions) mentions.add(chip)
+                            addChip(base, prefix = "@")
                         }
                     }
                 }
-                val mentionObj = innerItem?.obj("mention")
+                val dirObj = innerItem.obj("directory")
+                if (dirObj != null) {
+                    val absUri = nonEmpty(dirObj.str("absoluteUri")) ?: nonEmpty(dirObj.str("absolute_uri"))
+                    if (absUri != null) {
+                        val base = ResolvedEmbedResource.normalizePath(absUri).trimEnd('/').substringAfterLast('/')
+                        addChip(base, prefix = "@")
+                    }
+                }
+                val ruleObj = innerItem.obj("rule")
+                if (ruleObj != null) {
+                    val ruleLabel = nonEmpty(ruleObj.str("ruleName"))
+                        ?: nonEmpty(ruleObj.str("rule_name"))
+                        ?: nonEmpty(ruleObj.str("rulePath"))?.substringAfterLast('/')
+                        ?: nonEmpty(ruleObj.str("rule_path"))?.substringAfterLast('/')
+                    addChip(ruleLabel, prefix = "@")
+                }
+                val convObj = innerItem.obj("conversation")
+                if (convObj != null) {
+                    addChip(nonEmpty(convObj.str("title")) ?: nonEmpty(convObj.str("id")), prefix = "@")
+                }
+                val pluginObj = innerItem.obj("plugin")
+                if (pluginObj != null) {
+                    val pluginLabel = nonEmpty(pluginObj.str("displayName"))
+                        ?: nonEmpty(pluginObj.str("display_name"))
+                        ?: nonEmpty(pluginObj.str("name"))
+                        ?: nonEmpty(pluginObj.str("path"))
+                    addChip(pluginLabel, prefix = "@")
+                }
+                val slashObj = innerItem.obj("slashCommand") ?: innerItem.obj("slash_command")
+                if (slashObj != null) {
+                    val infoObj = slashObj.obj("info")
+                    val cmdLabel = nonEmpty(infoObj?.str("displayName"))
+                        ?: nonEmpty(infoObj?.str("display_name"))
+                        ?: nonEmpty(infoObj?.str("name"))
+                    addChip(cmdLabel, prefix = "/")
+                }
+                val termObj = innerItem.obj("terminal")
+                if (termObj != null) {
+                    val termLabel = nonEmpty(termObj.str("name"))
+                        ?: nonEmpty(termObj.str("processId"))
+                        ?: nonEmpty(termObj.str("process_id"))
+                    addChip(termLabel, prefix = "@")
+                }
+                val rangeObj = innerItem.obj("fileLineRange") ?: innerItem.obj("file_line_range")
+                if (rangeObj != null) {
+                    val absUri = nonEmpty(rangeObj.str("absoluteUri")) ?: nonEmpty(rangeObj.str("absolute_uri"))
+                    if (absUri != null) {
+                        val base = ResolvedEmbedResource.normalizePath(absUri).trimEnd('/').substringAfterLast('/')
+                        val startLine = rangeObj.int("startLine") ?: rangeObj.int("start_line")
+                        val endLine = rangeObj.int("endLine") ?: rangeObj.int("end_line")
+                        val formatted = when {
+                            startLine != null && endLine != null && endLine > startLine -> "$base:$startLine-$endLine"
+                            startLine != null -> "$base:$startLine"
+                            else -> base
+                        }
+                        if (formatted.isNotEmpty() && formatted !in mentions) mentions.add(formatted)
+                    }
+                }
+                val textBlockObj = innerItem.obj("textBlock") ?: innerItem.obj("text_block")
+                if (textBlockObj != null) {
+                    val label = nonEmpty(textBlockObj.str("label"))
+                    if (label != null && label !in mentions) mentions.add(label)
+                }
+                val driveObj = innerItem.obj("googleDrive") ?: innerItem.obj("google_drive")
+                if (driveObj != null) {
+                    val driveLabel = nonEmpty(driveObj.str("displayName"))
+                        ?: nonEmpty(driveObj.str("display_name"))
+                        ?: nonEmpty(driveObj.str("url"))
+                    addChip(driveLabel, prefix = "@")
+                }
+                val mentionObj = innerItem.obj("mention")
                 if (mentionObj != null) {
                     val label = nonEmpty(mentionObj.str("label"))
                         ?: nonEmpty(mentionObj.str("targetUri"))
                         ?: nonEmpty(mentionObj.str("target_uri"))
-                    if (label != null) {
-                        val chip = if (label.startsWith("@")) label else "@$label"
-                        if (chip !in mentions) mentions.add(chip)
-                    }
+                    addChip(label, prefix = "@")
                 }
-                val quoteObj = innerItem?.obj("codeQuote") ?: innerItem?.obj("code_quote")
+                val quoteObj = innerItem.obj("codeQuote") ?: innerItem.obj("code_quote")
                 if (quoteObj != null) {
                     val label = nonEmpty(quoteObj.str("label")) ?: nonEmpty(quoteObj.str("uri"))
                     if (label != null && label !in mentions) {
@@ -2043,13 +2119,25 @@ public object JsonStepAndSummaryDecoder {
                 ?: nonEmpty(qa.str("question"))
                 ?: nonEmpty(qa.str("message"))
                 ?: "Clarification needed"
-            val opts = (firstEntry?.arr("options") ?: qa.arr("options"))?.mapNotNull { el ->
+            val opts = mutableListOf<String>()
+            val optIdByLabel = linkedMapOf<String, String>()
+            (firstEntry?.arr("options") ?: qa.arr("options"))?.forEach { el ->
                 when (el) {
-                    is JsonPrimitive -> nonEmpty(el.contentOrNull)
-                    is JsonObject -> nonEmpty(el.str("text")) ?: nonEmpty(el.str("id"))
-                    else -> null
+                    is JsonPrimitive -> nonEmpty(el.contentOrNull)?.let { opts.add(it) }
+                    is JsonObject -> {
+                        val optId = nonEmpty(el.str("id")) ?: nonEmpty(el.str("value"))
+                        val optText = nonEmpty(el.str("text"))
+                            ?: nonEmpty(el.str("label"))
+                            ?: nonEmpty(el.str("title"))
+                        val label = optText ?: optId ?: return@forEach
+                        opts.add(label)
+                        if (optId != null) {
+                            optIdByLabel[label] = optId
+                        }
+                    }
+                    else -> Unit
                 }
-            } ?: emptyList()
+            }
             val multi = firstEntry?.bool("isMultiSelect")
                 ?: firstEntry?.bool("is_multi_select")
                 ?: qa.bool("isMultiSelect")
@@ -2060,6 +2148,7 @@ public object JsonStepAndSummaryDecoder {
                     question = qText,
                     options = opts,
                     isMultiSelect = multi,
+                    optionIdByLabel = optIdByLabel,
                 ),
                 rawMemberKey = key,
             )

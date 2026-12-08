@@ -218,13 +218,15 @@ public object InteractionBuilder {
             RequestedInteraction.MemberKind.ASK_QUESTION,
             RequestedInteraction.MemberKind.ELICITATION -> {
                 val answer = decision as? InteractionDecision.AnswerQuestion ?: return null
+                val idMap = requested.askQuestion?.optionIdByLabel.orEmpty()
+                val resolvedOptionIds = answer.selectedOptions.map { label -> idMap[label] ?: label }
                 CascadeUserInteractionPayload(
                     cascadeId = targetCascadeId,
                     stepIndex = resolvedStepIndex,
                     kind = requested.kind,
                     workspaceUri = workspaceUri,
                     askQuestion = CascadeUserInteractionPayload.AskQuestionAnswer(
-                        selectedOptions = answer.selectedOptions,
+                        selectedOptions = resolvedOptionIds,
                         customResponse = answer.customWriteIn?.takeIf { it.isNotEmpty() },
                     ),
                     rawMemberKey = requested.rawMemberKey ?: requested.kind.wireKey,

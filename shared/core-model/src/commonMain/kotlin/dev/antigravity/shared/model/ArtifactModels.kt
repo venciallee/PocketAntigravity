@@ -273,7 +273,12 @@ public data class ResolvedEmbedResource(
     public val textContent: String? = null,
     public val binaryData: ByteArray? = null,
     public val source: EmbedResourceSource,
+    public val isTruncated: Boolean = false,
+    public val nextByteOffset: Long? = null,
 ) {
+    public val hasMoreRemoteBytes: Boolean
+        get() = isTruncated && (nextByteOffset ?: 0L) > 0L
+
     public val isHtml: Boolean
         get() = mimeType.lowercase().contains("html") ||
             normalizedPath.lowercase().endsWith(".html") ||
@@ -314,7 +319,9 @@ public data class ResolvedEmbedResource(
             mimeType == other.mimeType &&
             textContent == other.textContent &&
             (binaryData?.contentEquals(other.binaryData) ?: (other.binaryData == null)) &&
-            source == other.source
+            source == other.source &&
+            isTruncated == other.isTruncated &&
+            nextByteOffset == other.nextByteOffset
     }
 
     override fun hashCode(): Int {
@@ -324,6 +331,8 @@ public data class ResolvedEmbedResource(
         result = 31 * result + (textContent?.hashCode() ?: 0)
         result = 31 * result + (binaryData?.contentHashCode() ?: 0)
         result = 31 * result + source.hashCode()
+        result = 31 * result + isTruncated.hashCode()
+        result = 31 * result + (nextByteOffset?.hashCode() ?: 0)
         return result
     }
 
@@ -392,7 +401,10 @@ public data class ResolvedEmbedResource(
 
         public fun inferredMimeType(rawPathOrUri: String): String = fileType(rawPathOrUri)?.first ?: "text/plain"
 
-        /** Fetch ceiling: 16 MB for media, PDFs and documents, 4 MB for text (mirrors the Companion Bridge limits). */
+        /** Per-request chunk ceiling for text/code previews (2 MB); larger files load incrementally by byte offset. */
+        public const val TEXT_PREVIEW_CHUNK_BYTES: Int = 2 * 1024 * 1024
+
+        /** Fetch ceiling: 16 MB for media, PDFs and documents, 2 MB per chunk for text/code. */
         public fun maxPreviewBytes(rawPathOrUri: String): Int = when (fileCategory(rawPathOrUri)) {
             EmbedFileCategory.SVG,
             EmbedFileCategory.IMAGE,
@@ -401,7 +413,37 @@ public data class ResolvedEmbedResource(
             EmbedFileCategory.PDF,
             EmbedFileCategory.DOCUMENT,
             -> 16 * 1024 * 1024
-            else -> 4 * 1024 * 1024
+            else -> TEXT_PREVIEW_CHUNK_BYTES
+        }
+
+        /**
+         * Returns the number of incomplete trailing UTF-8 bytes (0..3) at the end of a truncated
+         * byte chunk so callers can slice on a clean character boundary and resume `ReadFile(offset)`
+         * at the exact start of the split character.
+         */
+        public fun trimIncompleteTrailingUtf8Count(bytes: ByteArray): Int {
+            if (bytes.isEmpty()) return 0
+            val maxLookback = minOf(3, bytes.size)
+            var trailingContinuations = 0
+            var idx = bytes.size - 1
+            while (idx >= bytes.size - maxLookback) {
+                val b = bytes[idx].toInt() and 0xFF
+                if ((b and 0xC0) == 0x80) {
+                    trailingContinuations += 1
+                    idx -= 1
+                } else {
+                    val expectedLen = when {
+                        (b and 0x80) == 0 -> 1
+                        (b and 0xE0) == 0xC0 -> 2
+                        (b and 0xF0) == 0xE0 -> 3
+                        (b and 0xF8) == 0xF0 -> 4
+                        else -> 1
+                    }
+                    val actualLen = trailingContinuations + 1
+                    return if (actualLen < expectedLen) actualLen else 0
+                }
+            }
+            return 0
         }
 
         public fun isEmbeddableTextArtifactPath(rawPathOrUri: String): Boolean {
@@ -600,6 +642,251 @@ public data class FilePatchDiff(
                 }
             }
             return result
+        }
+
+        public data class BuiltContentDiff(
+            public val lines: List<DiffLine>,
+            public val additions: Int,
+            public val deletions: Int,
+            public val firstHunkHeader: String,
+            public val statusLetter: GitFileStatusLetter,
+        )
+
+        /**
+         * Builds unified diff [DiffLine] hunks (with `@@ -oldStart,oldCount +newStart,newCount @@`
+         * headers) directly from full [original] and [modified] file contents returned by upstream
+         * `GetTrajectoryFileDiffs` and `GetTurnDiff`.
+         */
+        public fun buildDiffLinesFromContents(
+            original: String,
+            modified: String,
+            contextLines: Int = 3,
+            maxEmittedLines: Int = 2000,
+        ): BuiltContentDiff {
+            val statusLetter = when {
+                original.isEmpty() && modified.isNotEmpty() -> GitFileStatusLetter.ADDED
+                original.isNotEmpty() && modified.isEmpty() -> GitFileStatusLetter.DELETED
+                else -> GitFileStatusLetter.MODIFIED
+            }
+
+            fun splitLines(text: String): List<String> {
+                if (text.isEmpty()) return emptyList()
+                val normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+                val stripped = if (normalized.endsWith("\n")) normalized.dropLast(1) else normalized
+                return stripped.split("\n")
+            }
+
+            val oldLines = splitLines(original)
+            val newLines = splitLines(modified)
+
+            if (oldLines == newLines) {
+                return BuiltContentDiff(
+                    lines = emptyList(),
+                    additions = 0,
+                    deletions = 0,
+                    firstHunkHeader = "",
+                    statusLetter = statusLetter,
+                )
+            }
+
+            var prefix = 0
+            val minLen = minOf(oldLines.size, newLines.size)
+            while (prefix < minLen && oldLines[prefix] == newLines[prefix]) {
+                prefix++
+            }
+            var suffix = 0
+            while (suffix < (minLen - prefix) &&
+                oldLines[oldLines.size - 1 - suffix] == newLines[newLines.size - 1 - suffix]
+            ) {
+                suffix++
+            }
+
+            val midOldStart = prefix
+            val midOldEnd = oldLines.size - suffix
+            val midNewStart = prefix
+            val midNewEnd = newLines.size - suffix
+
+            // Op: 0 = context, -1 = deletion, +1 = addition
+            data class RawOp(val kind: Int, val oldIdx: Int, val newIdx: Int, val text: String)
+
+            val ops = ArrayList<RawOp>(oldLines.size + newLines.size)
+            for (i in 0 until prefix) {
+                ops.add(RawOp(0, i + 1, i + 1, oldLines[i]))
+            }
+
+            val midOldCount = midOldEnd - midOldStart
+            val midNewCount = midNewEnd - midNewStart
+            if (midOldCount > 0 && midNewCount > 0 && midOldCount.toLong() * midNewCount.toLong() <= 250_000L) {
+                // Exact LCS table on the changed middle region
+                val cols = midNewCount + 1
+                val dp = IntArray((midOldCount + 1) * cols)
+                for (i in midOldCount - 1 downTo 0) {
+                    val rowOff = i * cols
+                    val nextRowOff = (i + 1) * cols
+                    val oLine = oldLines[midOldStart + i]
+                    for (j in midNewCount - 1 downTo 0) {
+                        dp[rowOff + j] = if (oLine == newLines[midNewStart + j]) {
+                            dp[nextRowOff + j + 1] + 1
+                        } else {
+                            maxOf(dp[nextRowOff + j], dp[rowOff + j + 1])
+                        }
+                    }
+                }
+                var i = 0
+                var j = 0
+                while (i < midOldCount || j < midNewCount) {
+                    when {
+                        i < midOldCount && j < midNewCount && oldLines[midOldStart + i] == newLines[midNewStart + j] -> {
+                            ops.add(RawOp(0, midOldStart + i + 1, midNewStart + j + 1, oldLines[midOldStart + i]))
+                            i++
+                            j++
+                        }
+                        j < midNewCount && (i == midOldCount || dp[i * cols + j + 1] >= dp[(i + 1) * cols + j]) -> {
+                            ops.add(RawOp(1, -1, midNewStart + j + 1, newLines[midNewStart + j]))
+                            j++
+                        }
+                        else -> {
+                            ops.add(RawOp(-1, midOldStart + i + 1, -1, oldLines[midOldStart + i]))
+                            i++
+                        }
+                    }
+                }
+            } else {
+                // Bounded fallback for very large rewrites
+                for (i in midOldStart until midOldEnd) {
+                    ops.add(RawOp(-1, i + 1, -1, oldLines[i]))
+                }
+                for (j in midNewStart until midNewEnd) {
+                    ops.add(RawOp(1, -1, j + 1, newLines[j]))
+                }
+            }
+
+            for (k in 0 until suffix) {
+                val oIdx = midOldEnd + k
+                val nIdx = midNewEnd + k
+                ops.add(RawOp(0, oIdx + 1, nIdx + 1, oldLines[oIdx]))
+            }
+
+            var totalAdditions = 0
+            var totalDeletions = 0
+            val changeIndices = ArrayList<Int>()
+            for (idx in ops.indices) {
+                when (ops[idx].kind) {
+                    1 -> {
+                        totalAdditions++
+                        changeIndices.add(idx)
+                    }
+                    -1 -> {
+                        totalDeletions++
+                        changeIndices.add(idx)
+                    }
+                }
+            }
+
+            if (changeIndices.isEmpty()) {
+                return BuiltContentDiff(
+                    lines = emptyList(),
+                    additions = 0,
+                    deletions = 0,
+                    firstHunkHeader = "",
+                    statusLetter = statusLetter,
+                )
+            }
+
+            // Group changes into hunks with surrounding context
+            val safeContext = contextLines.coerceAtLeast(0)
+            val ranges = ArrayList<IntRange>()
+            var hunkStart = (changeIndices.first() - safeContext).coerceAtLeast(0)
+            var hunkEnd = (changeIndices.first() + safeContext).coerceAtMost(ops.lastIndex)
+            for (cIdx in 1 until changeIndices.size) {
+                val nextStart = (changeIndices[cIdx] - safeContext).coerceAtLeast(0)
+                val nextEnd = (changeIndices[cIdx] + safeContext).coerceAtMost(ops.lastIndex)
+                if (nextStart <= hunkEnd + 1) {
+                    hunkEnd = maxOf(hunkEnd, nextEnd)
+                } else {
+                    ranges.add(hunkStart..hunkEnd)
+                    hunkStart = nextStart
+                    hunkEnd = nextEnd
+                }
+            }
+            ranges.add(hunkStart..hunkEnd)
+
+            val emitted = ArrayList<DiffLine>()
+            var nextLineId = 0
+            var firstHeader = ""
+            val cap = maxEmittedLines.coerceAtLeast(1)
+
+            for (range in ranges) {
+                if (emitted.size >= cap) break
+                val slice = ops.subList(range.first, range.last + 1)
+                val oldCount = slice.count { it.kind <= 0 }
+                val newCount = slice.count { it.kind >= 0 }
+                val firstOldNum = slice.firstOrNull { it.kind <= 0 }?.oldIdx
+                    ?: run {
+                        var lastOld = 0
+                        for (k in range.first - 1 downTo 0) {
+                            if (ops[k].kind <= 0) {
+                                lastOld = ops[k].oldIdx
+                                break
+                            }
+                        }
+                        if (oldCount == 0) lastOld else lastOld + 1
+                    }
+                val firstNewNum = slice.firstOrNull { it.kind >= 0 }?.newIdx
+                    ?: run {
+                        var lastNew = 0
+                        for (k in range.first - 1 downTo 0) {
+                            if (ops[k].kind >= 0) {
+                                lastNew = ops[k].newIdx
+                                break
+                            }
+                        }
+                        if (newCount == 0) lastNew else lastNew + 1
+                    }
+                val header = "@@ -$firstOldNum,$oldCount +$firstNewNum,$newCount @@"
+                if (firstHeader.isEmpty()) firstHeader = header
+                emitted.add(DiffLine(id = nextLineId++, kind = DiffLine.Kind.HUNK_HEADER, text = header))
+                for (op in slice) {
+                    if (emitted.size >= cap) break
+                    when (op.kind) {
+                        1 -> emitted.add(
+                            DiffLine(
+                                id = nextLineId++,
+                                kind = DiffLine.Kind.ADDITION,
+                                oldLineNumber = null,
+                                newLineNumber = op.newIdx,
+                                text = op.text,
+                            ),
+                        )
+                        -1 -> emitted.add(
+                            DiffLine(
+                                id = nextLineId++,
+                                kind = DiffLine.Kind.DELETION,
+                                oldLineNumber = op.oldIdx,
+                                newLineNumber = null,
+                                text = op.text,
+                            ),
+                        )
+                        else -> emitted.add(
+                            DiffLine(
+                                id = nextLineId++,
+                                kind = DiffLine.Kind.CONTEXT,
+                                oldLineNumber = op.oldIdx,
+                                newLineNumber = op.newIdx,
+                                text = op.text,
+                            ),
+                        )
+                    }
+                }
+            }
+
+            return BuiltContentDiff(
+                lines = emitted,
+                additions = totalAdditions,
+                deletions = totalDeletions,
+                firstHunkHeader = firstHeader,
+                statusLetter = statusLetter,
+            )
         }
 
         public fun cleanDisplayFilePath(rawUri: String): String {
