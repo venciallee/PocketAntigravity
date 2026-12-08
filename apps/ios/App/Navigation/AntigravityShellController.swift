@@ -524,7 +524,7 @@ public struct AntigravityRootContainerView: View {
         .overlay(alignment: .top) {
             let trimmedNotice = store.compatibilityNoticeText?
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            let visibleNotice = (!store.isVerificationMode && trimmedNotice?.isEmpty == false)
+            let visibleNotice = (!store.isVerificationMode && !store.isSidebarPresented && trimmedNotice?.isEmpty == false)
                 ? trimmedNotice
                 : nil
 

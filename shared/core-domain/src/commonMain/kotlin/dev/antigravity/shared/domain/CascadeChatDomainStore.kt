@@ -132,6 +132,8 @@ public data class CascadeChatState(
     public val forkProgressTarget: ForkConversationTarget? = null,
     public val forkWarningText: String? = null,
     public val pendingSubagentWaitingStepsByCascadeId: Map<String, List<CascadeStep>> = emptyMap(),
+    public val submittingApprovalKeys: Set<String> = emptySet(),
+    public val approvalFailureByKey: Map<String, String> = emptyMap(),
     public val timelineRevisionByCascadeId: Map<String, Long> = emptyMap(),
 ) {
     public val activeTimelineRevision: Long
@@ -178,9 +180,20 @@ public data class CascadeChatState(
     public fun feedbackForStep(stepId: String): MessageFeedbackKind? =
         stepFeedbackByStepId[stepId]
 
+    public fun isSubmittingApproval(cascadeId: String, step: CascadeStep): Boolean =
+        approvalStateKey(cascadeId, step) in submittingApprovalKeys
+
+    public fun approvalFailureMessage(cascadeId: String, step: CascadeStep): String? =
+        approvalFailureByKey[approvalStateKey(cascadeId, step)]
+
     public fun draftForCascade(cascadeId: String): String {
         val key = AntigravityCloudDetector.bareCascadeIdentifier(cascadeId)
         return if (key.isEmpty()) "" else draftsByCascadeId[key].orEmpty()
+    }
+
+    public companion object {
+        public fun approvalStateKey(cascadeId: String, step: CascadeStep): String =
+            "$cascadeId|${step.waitingInteractionKey}"
     }
 }
 
@@ -2760,9 +2773,12 @@ public class CascadeChatDomainStore(
             summaryTrajectoryId = if (isSubagentTarget) null else summaryTrajectoryId,
         ) ?: throw AntigravityRpcError.InteractionRejected("Step $stepIndex has no requestedInteraction")
 
+        val approvalKey = CascadeChatState.approvalStateKey(targetCascadeId, targetStep)
         _state.update {
             it.copy(
                 lastDispatchedInteraction = payload,
+                submittingApprovalKeys = it.submittingApprovalKeys + approvalKey,
+                approvalFailureByKey = it.approvalFailureByKey - approvalKey,
                 stepLoadErrorText = if (it.activeCascadeId == targetCascadeId && it.stepLoadErrorText?.startsWith("Approval failed:") == true) {
                     null
                 } else {
@@ -2831,11 +2847,14 @@ public class CascadeChatDomainStore(
                     }
                 }
                 _state.update { prev ->
-                    if (prev.activeCascadeId == targetCascadeId && prev.stepLoadErrorText?.startsWith("Approval failed:") == true) {
-                        prev.copy(stepLoadErrorText = null)
-                    } else {
-                        prev
-                    }
+                    prev.copy(
+                        approvalFailureByKey = prev.approvalFailureByKey - approvalKey,
+                        stepLoadErrorText = if (prev.activeCascadeId == targetCascadeId && prev.stepLoadErrorText?.startsWith("Approval failed:") == true) {
+                            null
+                        } else {
+                            prev.stepLoadErrorText
+                        },
+                    )
                 }
                 return payload
             }
@@ -2858,14 +2877,20 @@ public class CascadeChatDomainStore(
             }
             val detail = (e.message ?: e::class.simpleName ?: "Unknown error").trim()
             _state.update { prev ->
-                if (prev.activeCascadeId == targetCascadeId) {
-                    prev.copy(stepLoadErrorText = "Approval failed: $detail")
-                } else {
-                    prev
-                }
+                prev.copy(
+                    approvalFailureByKey = prev.approvalFailureByKey + (approvalKey to detail),
+                    stepLoadErrorText = if (prev.activeCascadeId == targetCascadeId) {
+                        "Approval failed: $detail"
+                    } else {
+                        prev.stepLoadErrorText
+                    },
+                )
             }
             throw e
         } finally {
+            _state.update { prev ->
+                prev.copy(submittingApprovalKeys = prev.submittingApprovalKeys - approvalKey)
+            }
             projectionStorage.removeOutbox(outboxEntry.id)
             refreshOutboxCount()
         }

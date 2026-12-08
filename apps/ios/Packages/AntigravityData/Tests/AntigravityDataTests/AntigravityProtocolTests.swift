@@ -7572,14 +7572,35 @@ final class AntigravityProtocolTests: XCTestCase {
         store.stepsByCascadeId["cas-238-sync"] = [decoded[0]]
 
         store.resolveWaitingStep(stepIndex: 0, decision: .allowOnce)
-        // Wait for async failure rollback
+        XCTAssertTrue(
+            store.isSubmittingApproval(for: decoded[0]),
+            "Live approval submit must enter submitting state while RPC is in flight"
+        )
+        XCTAssertEqual(
+            store.stepsByCascadeId["cas-238-sync"]?.first?.status,
+            .waiting,
+            "Live approval submit must keep step in waiting until RPC succeeds so the docked popup does not vanish or fall into the timeline"
+        )
+        // Wait for async failure handling
         for _ in 0..<40 {
-            if store.stepLoadErrorText?.hasPrefix("Approval failed:") == true { break }
+            if !store.isSubmittingApproval(for: decoded[0]),
+               store.approvalFailureMessage(for: decoded[0]) != nil {
+                break
+            }
             try await Task.sleep(nanoseconds: 25_000_000)
         }
-        XCTAssertTrue(store.stepLoadErrorText?.hasPrefix("Approval failed:") == true, "Approval RPC failure must surface error banner")
-        XCTAssertEqual(store.stepsByCascadeId["cas-238-sync"]?.first?.status, .waiting, "Failed approval must roll step status back to waiting")
-        XCTAssertEqual(store.summaries.first?.status, .waiting, "Failed approval must roll summary status back to waiting")
+        XCTAssertFalse(store.isSubmittingApproval(for: decoded[0]), "Submitting state must clear after RPC failure")
+        XCTAssertNotNil(
+            store.approvalFailureMessage(for: decoded[0]),
+            "Failed approval must record inline failure message for retry under the approval title"
+        )
+        XCTAssertNil(
+            store.compatibilityNoticeText,
+            "Approval RPC failure must never trigger global compatibilityNoticeText banner over the sidebar drawer"
+        )
+        XCTAssertTrue(store.stepLoadErrorText?.hasPrefix("Approval failed:") == true, "Approval RPC failure must surface error state")
+        XCTAssertEqual(store.stepsByCascadeId["cas-238-sync"]?.first?.status, .waiting, "Failed approval must keep step status in waiting")
+        XCTAssertEqual(store.summaries.first?.status, .waiting, "Failed approval must keep summary status in waiting")
     }
 
     @MainActor
