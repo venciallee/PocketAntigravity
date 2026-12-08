@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# PocketAntigravity — Sync KMP AntigravityShared.xcframework & Xcode Project
+# PocketIon — Sync KMP AntigravityShared.xcframework & Xcode Project
 # ==============================================================================
 # Keeps the gitignored local `PocketIon.xcodeproj` and KMP
 # `AntigravityShared.xcframework` cleanly synchronized with `project.yml` after

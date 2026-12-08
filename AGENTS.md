@@ -1,14 +1,14 @@
-# PocketAntigravity Engineering Guidelines
+# PocketIon Engineering Guidelines
 
 0. **Make Things Simple and Safe (Core Product & Technical Design Philosophy)**:
-   - **Design Philosophy & Competitive Advantage**: **Make Things Simple and Safe** is the foundational product and technical design philosophy of `PocketAntigravity`. Every product experience and technical solution MUST be **sensible, simple, and safe** — this is one of our most important advantages over competing tools and takes precedence over feature bloat or unnecessary complexity.
+   - **Design Philosophy & Competitive Advantage**: **Make Things Simple and Safe** is the foundational product and technical design philosophy of `PocketIon`. Every product experience and technical solution MUST be **sensible, simple, and safe** — this is one of our most important advantages over competing tools and takes precedence over feature bloat or unnecessary complexity.
    - **Product & UX Simplicity**: Favor clear, intuitive, minimal user flows with sensible defaults over cluttered settings, redundant screens, or avoidable cognitive load. Every UI element, control, and prompt must earn its place.
    - **Technical Simplicity**: Choose the simplest, cleanest, most idiomatic implementation that directly addresses the root cause — avoid over-engineering, speculative abstractions, fragile workarounds, or duplicated platform logic when a straightforward shared KMP or native design suffices.
    - **Safety by Default**: Protect credentials, tokens, user data, and remote host actions with strict least-privilege defaults, explicit user confirmation / biometric gating for risky or destructive actions, transparent error states (never silent failures), and predictable fallbacks.
    - **History Integrity (Purged Leak)**: `main` was re-rooted to purge a leaked key, and GitHub keeps every pushed PR head forever. Never `--allow-unrelated-histories`, revive, or push a branch rooted outside `origin/main`; if `git merge origin/main` refuses, branch fresh from `origin/main` and cherry-pick only your own commits. Enforced by `.githooks/pre-push` and `.github/workflows/history-guard.yml`.
 
 1. **Personal Open-Source Policy (Strict & Non-Negotiable)**:
-   - **Zero Corporate / Work Traces**: `PocketAntigravity` is an independent personal open-source project. NEVER introduce employer/company names, corporate emails/domains, internal services/URLs/proxies/registries, corporate Apple Team IDs, real work hostnames/paths (`/Users/<corporate-user>/...`), colleagues' names, or real work session data anywhere in code, tests, specs, screenshots, commits, or PRs. Use clearly generic synthetic placeholders only (e.g. `/Users/dev/...`, `demo-agent`, `sample-svc`).
+   - **Zero Corporate / Work Traces**: `PocketIon` is an independent personal open-source project. NEVER introduce employer/company names, corporate emails/domains, internal services/URLs/proxies/registries, corporate Apple Team IDs, real work hostnames/paths (`/Users/<corporate-user>/...`), colleagues' names, or real work session data anywhere in code, tests, specs, screenshots, commits, or PRs. Use clearly generic synthetic placeholders only (e.g. `/Users/dev/...`, `demo-agent`, `sample-svc`).
    - **Personal Git Identity**: Before committing or pushing, verify `git config user.name` and `git config user.email` resolve to the contributor's own personal GitHub identity (e.g. `<id>+<username>@users.noreply.github.com` via `git config --local` or `~/.gitconfig` `includeIf`). Never commit or push with an employer or corporate email.
 
 2. **Architecture Boundaries & Cross-Platform Parity**:
@@ -24,9 +24,9 @@
    - **Code / Config Changes (Full Autonomous Loop)**: Unless the user asks for a draft/no-merge workflow, always complete the full pipeline:
      1. Fetch and branch off `origin/main` (never push directly to `main`).
      2. Run local fast checks: `./scripts/verify.py`, plus `./gradlew :shared:core-model:jvmTest :shared:core-protocol:jvmTest :shared:core-markdown:jvmTest :shared:core-domain:jvmTest :shared:umbrella:jvmTest --no-daemon` when `shared/` changes and `./gradlew :apps:android:app:testDebugUnitTest :apps:android:app:lintDebug --no-daemon` when `apps/android/` changes.
-     3. Commit, push, and open a PR targeting `main` (`gh pr create -R venciallee/PocketAntigravity`).
+     3. Commit, push, and open a PR targeting `main` (`gh pr create -R venciallee/PocketIon`).
      4. Watch PR CI workflows (`gh run watch -i 45`); auto-fix any CI failure or merge conflict with `origin/main` (re-verify `mergeable == "MERGEABLE"` both after opening and after CI passes).
-     5. Once all checks pass and the PR is conflict-free, squash-merge (`gh pr merge <pr> -R venciallee/PocketAntigravity --squash --delete-branch`), fast-forward local `main`, and report the PR link, `main` SHA, and CI run link.
+     5. Once all checks pass and the PR is conflict-free, squash-merge (`gh pr merge <pr> -R venciallee/PocketIon --squash --delete-branch`), fast-forward local `main`, and report the PR link, `main` SHA, and CI run link.
 
 4. **Hard Guardrails (Compatibility, Runtime & Docs)**:
    - **Bidirectional Compat & Upstream RPCs**: Follow `.agents/skills/upstream-rpc-verification/SKILL.md` for any RPC/protocol change (never guess RPC names; keep Swift ↔ KMP ↔ Companion Bridge parity and resilient enums; never silently swallow live write RPC errors).

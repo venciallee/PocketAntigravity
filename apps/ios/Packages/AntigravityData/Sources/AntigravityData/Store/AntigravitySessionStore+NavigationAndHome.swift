@@ -2376,8 +2376,10 @@ extension AntigravitySessionStore {
             }
             if prioritizeLatestRefresh && !isVerificationMode {
                 let isCloudTarget = resolveEffectiveCloudRuntime(for: cascadeId, summary: selectedSummary)
+                let isActivelyConnecting = !isLiveBackendConnected
+                    && (isConnectingToBackend || connectionLifecyclePhase == .connecting)
                 let isConfirmedOfflineLocal = hasPairedBackend
-                    && isLiveBackendConnected
+                    && !isActivelyConnecting
                     && !isCloudTarget
                     && !isSummaryHostOnline(selectedSummary)
                 if isDeviceNetworkReachable && !isConfirmedOfflineLocal {
@@ -2386,7 +2388,7 @@ extension AntigravitySessionStore {
                 syncStepsForCascade(
                     cascadeId,
                     pollUntilIdle: true,
-                    forceRefresh: true,
+                    forceRefresh: !isConfirmedOfflineLocal,
                     showLatestSyncIndicator: isSyncingLatestSteps
                 )
             } else {

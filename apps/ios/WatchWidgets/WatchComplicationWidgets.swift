@@ -146,7 +146,7 @@ private struct VoiceComplicationView: View {
                 .foregroundStyle(Self.periwinkle)
                 .widgetAccentable()
                 .widgetLabel {
-                    Text("Ask AGY")
+                    Text("Ask PocketIon")
                 }
         case .accessoryInline:
             Label("Ask PocketIon", systemImage: "mic.fill")

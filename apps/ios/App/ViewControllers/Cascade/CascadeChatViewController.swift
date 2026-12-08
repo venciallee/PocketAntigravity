@@ -851,13 +851,25 @@ public struct CascadeChatViewController: View {
             .padding(.top, 13)
             .accessibilityIdentifier("chat-subagent-blocked-header")
         case .subagentWaiting(let subStep):
-            if let req = subStep.effectiveRequestedInteraction {
-                StepInlineApprovalCardView(
-                    store: store,
-                    step: subStep,
-                    requested: req
-                )
-                .padding(.top, 8)
+            if subStep.effectiveRequestedInteraction != nil {
+                let roleTitle = subStep.subagentRole?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let summaryText = subStep.displayToolSummary?.trimmingCharacters(in: .whitespacesAndNewlines)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(
+                        (roleTitle?.isEmpty == false ? roleTitle! : nil)
+                            ?? (summaryText?.isEmpty == false ? summaryText! : nil)
+                            ?? lang.t("Subagent action pending approval", "子代理操作等待审批")
+                    )
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(AntigravityTheme.inkSecondary)
+                    .lineLimit(2)
+                    Text(lang.t("Waiting for user input.", "等待你的确认。"))
+                        .font(.system(size: 13))
+                        .foregroundStyle(AntigravityTheme.inkMuted)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 4)
+                .accessibilityIdentifier("row-subagent-waiting-status-\(subStep.stepIndex)")
             }
         }
     }
@@ -1468,7 +1480,11 @@ public struct CascadeChatViewController: View {
                     .accessibilityIdentifier("chat-fork-warning-banner")
                 }
 
-                if !allDisplayItems.isEmpty, !hasInlineFailedBubble, let errText = store.stepLoadErrorText {
+                let hasInlineDockedApprovalFailure = !isStaticESDDFixtureView
+                    && store.pendingWaitingStep.flatMap { store.approvalFailureMessage(for: $0) } != nil
+                let shouldHideDuplicateApprovalBanner = hasInlineDockedApprovalFailure
+                    && (store.stepLoadErrorText?.hasPrefix("Approval failed:") == true)
+                if !allDisplayItems.isEmpty, !hasInlineFailedBubble, !shouldHideDuplicateApprovalBanner, let errText = store.stepLoadErrorText {
                     HStack(alignment: .center, spacing: 8) {
                         Circle()
                             .fill(AntigravityTheme.statusError)

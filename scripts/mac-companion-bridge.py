@@ -1430,7 +1430,7 @@ class CompanionState:
         self.lock = threading.Lock()
         self.workspace_root = workspace_root
         self.is_live_proxy = is_live_proxy
-        slug = Path(workspace_root).name or "PocketAntigravity"
+        slug = Path(workspace_root).name or "PocketIon"
         uri = f"file://{workspace_root}"
         self.workspaces = [
             {

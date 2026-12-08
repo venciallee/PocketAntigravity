@@ -1,6 +1,6 @@
 ---
 name: platform-native-ui
-description: Guide PocketAntigravity UI, interaction, material, and motion development across iOS (iOS 26+ Liquid Glass, iOS 18–25 Standard Materials) and Android (Android 16+ Material 3 Expressive, Android 12–15 Material 3 / Material You, Android 10–11 Material 2) using version-adaptive design tokens, spring physics, and shared primitives.
+description: Guide PocketIon UI, interaction, material, and motion development across iOS (iOS 26+ Liquid Glass, iOS 18–25 Standard Materials) and Android (Android 16+ Material 3 Expressive, Android 12–15 Material 3 / Material You, Android 10–11 Material 2) using version-adaptive design tokens, spring physics, and shared primitives.
 ---
 
 # Platform-Native UI, Materials & Motion Skill

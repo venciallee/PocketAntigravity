@@ -49,7 +49,9 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
           className="flex items-center gap-2.5 text-left transition-opacity hover:opacity-90"
         >
           <img src={appIconUrl} alt="PocketIon" className="h-7 w-7 rounded-lg" />
-          <span className="text-base font-semibold tracking-tight text-white">PocketIon</span>
+          <span className="font-mono text-[16px] font-medium tracking-[-0.01em] text-white">
+            PocketIon
+          </span>
         </button>
 
         {/* Desktop Nav */}

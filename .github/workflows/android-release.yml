@@ -227,7 +227,7 @@ jobs:
             SUFFIX="signed"
           fi
 
-          BASE_NAME="pocket-agy-android-v${VERSION_NAME}-vc${VERSION_CODE}-${SUFFIX}"
+          BASE_NAME="pocketion-android-v${VERSION_NAME}-vc${VERSION_CODE}-${SUFFIX}"
           cp "${AAB_SRC}" "${OUT_DIR}/${BASE_NAME}.aab"
           cp "${APK_SRC}" "${OUT_DIR}/${BASE_NAME}.apk"
           if [ -f "${MAPPING_SRC}" ]; then
@@ -243,7 +243,7 @@ jobs:
       - name: Upload Play Store AAB, APK & R8 Mapping Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: pocket-agy-android-v${{ steps.release_meta.outputs.version_name }}-vc${{ steps.release_meta.outputs.version_code }}
+          name: pocketion-android-v${{ steps.release_meta.outputs.version_name }}-vc${{ steps.release_meta.outputs.version_code }}
           path: build/android-release-dist/
           retention-days: 30
 
@@ -257,7 +257,7 @@ jobs:
         run: |
           set -euo pipefail
           OUT_DIR="build/android-release-dist"
-          APK_ASSET="${OUT_DIR}/pocket-agy-android-v${VERSION_NAME}-vc${VERSION_CODE}-signed.apk"
+          APK_ASSET="${OUT_DIR}/pocketion-android-v${VERSION_NAME}-vc${VERSION_CODE}-signed.apk"
           SUMS_ASSET="${OUT_DIR}/SHA256SUMS.txt"
 
           NOTES=$(cat <<EOF
@@ -266,7 +266,7 @@ jobs:
           - **Direct Sideload / Obtainium:** Download \`$(basename "${APK_ASSET}")\` below.
           - **Google Play Closed Testing:** The signed \`.aab\` bundle and R8 \`mapping.txt\` are attached to the corresponding GitHub Actions workflow artifact.
           - **Compliance:** Targets Android 16 (API 36), R8 minified, 16 KB ELF page-size verified.
-          - **Privacy Policy:** https://github.com/venciallee/PocketAntigravity/blob/main/PRIVACY.md
+          - **Privacy Policy:** https://github.com/venciallee/PocketIon/blob/main/PRIVACY.md
           EOF
           )
 

@@ -8387,12 +8387,24 @@ class CoreDomainStoreTest {
                 chatStore.state.value.stepLoadErrorText?.startsWith("Approval failed:") == true,
                 "Failed approval must surface Approval failed error banner",
             )
+            assertFalse(
+                chatStore.state.value.isSubmittingApproval(cid, waitingStep),
+                "Submitting approval flag must clear after failure",
+            )
+            assertNotNull(
+                chatStore.state.value.approvalFailureMessage(cid, waitingStep),
+                "Failed approval must record inline failure message for retry",
+            )
 
             // 2. Subsequent syncSteps while waiting step is still WAITING must NOT wipe the Approval failed banner
             chatStore.syncSteps(client = client, cascadeId = cid, forceRefresh = true)
             assertTrue(
                 chatStore.state.value.stepLoadErrorText?.startsWith("Approval failed:") == true,
                 "syncSteps must preserve Approval failed banner while step remains WAITING",
+            )
+            assertNotNull(
+                chatStore.state.value.approvalFailureMessage(cid, waitingStep),
+                "Inline approval failure message must persist across syncSteps for retry",
             )
             client.close()
         }

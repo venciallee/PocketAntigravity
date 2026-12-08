@@ -584,6 +584,7 @@ public struct StepInlineApprovalCardView: View {
     }
 
     private func submitSelectedOption() {
+        guard !store.isSubmittingApproval(for: step) else { return }
         isRejectReasonFocused = false
         switch selectedOption {
         case .allowOnce:
@@ -594,7 +595,6 @@ public struct StepInlineApprovalCardView: View {
             store.resolveWaitingStep(stepIndex: step.stepIndex, decision: .alwaysAllow, stepOverride: step)
         case .reject:
             let feedback = rejectReasonText.trimmingCharacters(in: .whitespacesAndNewlines)
-            rejectReasonText = ""
             store.resolveWaitingStep(
                 stepIndex: step.stepIndex,
                 decision: .reject,
@@ -714,6 +714,8 @@ public struct StepInlineApprovalCardView: View {
             let info = descriptor
             let optionRows = options(for: info)
             let canExpandDetail = info.detail.count > 84 || info.detail.contains("\n")
+            let isSubmitting = store.isSubmittingApproval(for: step)
+            let failureMessage = store.approvalFailureMessage(for: step)?.trimmingCharacters(in: .whitespacesAndNewlines)
             let cardShape = RoundedRectangle(cornerRadius: 22, style: .continuous)
 
             VStack(alignment: .leading, spacing: 10) {
@@ -763,6 +765,25 @@ public struct StepInlineApprovalCardView: View {
                         .accessibilityLabel(lang.t("Expand full command", "展开完整命令"))
                         .accessibilityIdentifier("btn-approval-expand-\(step.stepIndex)")
                     }
+                }
+
+                if !isSubmitting, let failure = failureMessage, !failure.isEmpty {
+                    HStack(alignment: .top, spacing: 6) {
+                        Image(systemName: "exclamationmark.circle.fill")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(AntigravityTheme.statusError)
+                            .padding(.top, 1.5)
+                        Text(
+                            lang.t(
+                                "Submission failed: \(failure). Please try again.",
+                                "刚才提交失败：\(failure)，请重试"
+                            )
+                        )
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(AntigravityTheme.statusError)
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .accessibilityIdentifier("label-approval-failure-\(step.stepIndex)")
                 }
 
                 // Reason / unsandboxed risk note directly below title (natural Browser 2.38.0 reading order)
@@ -873,6 +894,8 @@ public struct StepInlineApprovalCardView: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .disabled(isSubmitting)
+                        .opacity(isSubmitting ? 0.6 : 1.0)
                         .accessibilityAddTraits(isSelected ? .isSelected : [])
                         .accessibilityIdentifier(option.accessibilityId)
                     }
@@ -895,6 +918,7 @@ public struct StepInlineApprovalCardView: View {
                         RoundedRectangle(cornerRadius: 11, style: .continuous)
                             .strokeBorder(AntigravityTheme.borderEffortSelection, lineWidth: 1)
                     )
+                    .disabled(isSubmitting)
                     .submitLabel(.send)
                     .onSubmit {
                         submitSelectedOption()
@@ -926,6 +950,7 @@ public struct StepInlineApprovalCardView: View {
                     Spacer(minLength: 4)
 
                     Button {
+                        guard !isSubmitting else { return }
                         AntigravityHaptics.softImpact()
                         isRejectReasonFocused = false
                         rejectReasonText = ""
@@ -939,25 +964,39 @@ public struct StepInlineApprovalCardView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(AntigravityTactileButtonStyle(pressedScale: 0.95))
+                    .disabled(isSubmitting)
+                    .opacity(isSubmitting ? 0.45 : 1.0)
                     .accessibilityIdentifier("btn-step-deny-\(step.stepIndex)")
 
                     Button {
                         AntigravityHaptics.lightImpact()
                         submitSelectedOption()
                     } label: {
-                        HStack(spacing: 5) {
-                            Text(selectedOption == .reject ? lang.t("Send", "发送") : lang.t("Submit", "提交"))
-                                .font(.system(size: 13.5, weight: .semibold))
-                            Image(systemName: "return")
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .opacity(0.84)
+                        HStack(spacing: 6) {
+                            if isSubmitting {
+                                ProgressView()
+                                    .controlSize(.mini)
+                                    .tint(.white)
+                                Text(lang.t("Submitting...", "提交中…"))
+                                    .font(.system(size: 13.5, weight: .semibold))
+                            } else {
+                                Text(selectedOption == .reject ? lang.t("Send", "发送") : lang.t("Submit", "提交"))
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                Image(systemName: "return")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .opacity(0.84)
+                            }
                         }
                         .foregroundStyle(Color.white)
                         .padding(.horizontal, 16)
                         .frame(minHeight: 38)
-                        .background(AntigravityTheme.accentCobaltCTA, in: Capsule())
+                        .background(
+                            AntigravityTheme.accentCobaltCTA.opacity(isSubmitting ? 0.78 : 1.0),
+                            in: Capsule()
+                        )
                     }
                     .buttonStyle(AntigravityTactileButtonStyle(pressedScale: 0.95))
+                    .disabled(isSubmitting)
                     .accessibilityIdentifier("btn-step-approve-\(step.stepIndex)")
                 }
             }

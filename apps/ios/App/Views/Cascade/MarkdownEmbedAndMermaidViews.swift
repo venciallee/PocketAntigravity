@@ -28,6 +28,7 @@ internal struct MarkdownAgentEmbedCardView: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.appLanguage) private var lang
+    @Environment(\.antigravityDuoLayoutProfile) private var duoLayout
     @State private var resolved: ResolvedEmbedResource?
     @State private var isLoading: Bool
     @State private var webViewHeight: CGFloat = 260
@@ -208,31 +209,51 @@ internal struct MarkdownAgentEmbedCardView: View {
             } else if let res = resolved, res.isHTML || res.isSVG, let htmlText = res.textContent {
                 #if canImport(WebKit) && canImport(UIKit)
                 let documentHTML = res.isSVG
-                    ? AntigravityEmbedHTMLWrapper.wrapSVG(htmlText, isDarkMode: isDarkMode)
-                    : AntigravityEmbedHTMLWrapper.wrapHTML(htmlText, isDarkMode: isDarkMode)
-                SandboxedHTMLWidgetWebView(
-                    htmlContent: documentHTML,
-                    remoteURL: nil,
-                    allowInternalScroll: false,
-                    isDarkMode: isDarkMode,
-                    measuredHeight: $webViewHeight
-                )
-                .frame(height: min(500, max(160, webViewHeight)))
-                .background(AntigravityTheme.canvasObsidian)
+                    ? AntigravityEmbedHTMLWrapper.wrapSVG(htmlText, isDarkMode: isDarkMode, scaleToFitWidth: !expandedSheetMode)
+                    : AntigravityEmbedHTMLWrapper.wrapHTML(htmlText, isDarkMode: isDarkMode, scaleToFitWidth: !expandedSheetMode)
+                if expandedSheetMode {
+                    SandboxedHTMLWidgetWebView(
+                        htmlContent: documentHTML,
+                        remoteURL: nil,
+                        allowInternalScroll: true,
+                        scaleToFitWidth: false,
+                        isDarkMode: isDarkMode,
+                        measuredHeight: $webViewHeight
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(AntigravityTheme.canvasObsidian)
+                } else {
+                    inlineCappedWebPreview(
+                        htmlContent: documentHTML,
+                        remoteURL: nil,
+                        minHeight: 160,
+                        maxHeight: inlineWebPreviewMaxHeight
+                    )
+                }
                 #else
                 unavailableEmbedFooter(reason: lang.t("Interactive HTML preview is available on iOS.", "交互式 HTML 预览仅在 iOS 上可用。"))
                 #endif
             } else if let res = resolved, res.source == .directNetwork, let url = URL(string: res.uri) {
                 #if canImport(WebKit) && canImport(UIKit)
-                SandboxedHTMLWidgetWebView(
-                    htmlContent: nil,
-                    remoteURL: url,
-                    allowInternalScroll: false,
-                    isDarkMode: isDarkMode,
-                    measuredHeight: $webViewHeight
-                )
-                .frame(height: min(460, max(200, webViewHeight)))
-                .background(AntigravityTheme.canvasObsidian)
+                if expandedSheetMode {
+                    SandboxedHTMLWidgetWebView(
+                        htmlContent: nil,
+                        remoteURL: url,
+                        allowInternalScroll: true,
+                        scaleToFitWidth: false,
+                        isDarkMode: isDarkMode,
+                        measuredHeight: $webViewHeight
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(AntigravityTheme.canvasObsidian)
+                } else {
+                    inlineCappedWebPreview(
+                        htmlContent: nil,
+                        remoteURL: url,
+                        minHeight: 200,
+                        maxHeight: inlineWebPreviewMaxHeight
+                    )
+                }
                 #else
                 unavailableEmbedFooter(reason: res.uri)
                 #endif
@@ -364,6 +385,80 @@ internal struct MarkdownAgentEmbedCardView: View {
             }
         }
     }
+
+    /// Adaptive cap for inline web previews across standard iPhone and iPhone Duo poses:
+    /// compact/folded or landscape viewports stay tight (260pt), unfolded 7.6" inner display
+    /// gets slightly more vertical breathing room (440pt), and standard iPhones cap at 380pt.
+    private var inlineWebPreviewMaxHeight: CGFloat {
+        if duoLayout.isPartiallyFolded || !duoLayout.isRegularVertical {
+            return 260
+        }
+        if duoLayout.isExpandedWorkbench {
+            return 440
+        }
+        return 380
+    }
+
+    #if canImport(WebKit) && canImport(UIKit)
+    @ViewBuilder
+    private func inlineCappedWebPreview(
+        htmlContent: String?,
+        remoteURL: URL?,
+        minHeight: CGFloat,
+        maxHeight: CGFloat
+    ) -> some View {
+        let isTruncated = webViewHeight > maxHeight + 4
+        let displayHeight = min(maxHeight, max(minHeight, webViewHeight))
+        VStack(spacing: 0) {
+            ZStack(alignment: .bottom) {
+                SandboxedHTMLWidgetWebView(
+                    htmlContent: htmlContent,
+                    remoteURL: remoteURL,
+                    allowInternalScroll: false,
+                    scaleToFitWidth: true,
+                    isDarkMode: isDarkMode,
+                    measuredHeight: $webViewHeight
+                )
+                .frame(height: displayHeight)
+                .background(AntigravityTheme.canvasObsidian)
+
+                if isTruncated {
+                    LinearGradient(
+                        colors: [
+                            AntigravityTheme.canvasObsidian.opacity(0),
+                            AntigravityTheme.canvasObsidian.opacity(0.92),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .frame(height: 52)
+                    .allowsHitTesting(false)
+                }
+            }
+
+            if isTruncated {
+                Rectangle()
+                    .fill(AntigravityTheme.subtleDivider)
+                    .frame(height: 1)
+                Button {
+                    showFullScreenSheet = true
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.up.left.and.arrow.down.right")
+                            .font(.system(size: 11.5, weight: .semibold))
+                        Text(lang.t("Expand Full Preview", "展开完整预览"))
+                            .font(.system(size: 12.5, weight: .semibold))
+                    }
+                    .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 9)
+                    .background(AntigravityTheme.surfaceSubtleBox)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+    #endif
 
     private var canPresentInteractivePreview: Bool {
         guard let res = resolved else { return false }
@@ -877,8 +972,10 @@ internal struct EmbedFullScreenModalView: View {
                     Button(lang.t("Done", "完成")) { dismiss() }
                         .foregroundStyle(AntigravityTheme.accentPeriwinkle)
                 }
+                .antigravityDuoToolbarVisibilityPriority(.high)
             }
         }
+        .antigravityDuoSheetBehavior(disableVerticalBar: true, placement: .centered)
     }
 }
 
@@ -888,14 +985,19 @@ internal struct RemoteArtifactPreviewSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.appLanguage) private var lang
 
-    private var isFullHeightTextFile: Bool {
-        ResolvedEmbedResource.fileCategory(for: uri) == .text
+    private var isFullHeightPreview: Bool {
+        let category = ResolvedEmbedResource.fileCategory(for: uri)
+        if category == .text || category == .html || category == .svg {
+            return true
+        }
+        let lower = uri.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return lower.hasPrefix("http://") || lower.hasPrefix("https://")
     }
 
     var body: some View {
         NavigationStack {
             Group {
-                if isFullHeightTextFile {
+                if isFullHeightPreview {
                     MarkdownAgentEmbedCardView(
                         src: uri,
                         explicitTitle: nil,
@@ -929,8 +1031,10 @@ internal struct RemoteArtifactPreviewSheet: View {
                     Button(lang.t("Done", "完成")) { dismiss() }
                         .foregroundStyle(AntigravityTheme.accentPeriwinkle)
                 }
+                .antigravityDuoToolbarVisibilityPriority(.high)
             }
         }
+        .antigravityDuoSheetBehavior(disableVerticalBar: true, placement: .centered)
     }
 }
 
@@ -939,7 +1043,74 @@ internal struct RemoteArtifactPreviewSheet: View {
 internal enum AntigravityEmbedHTMLWrapper {
     private static let bridgeMarker = "data-agy-theme-bridge"
 
-    private static func themeBridgeInjection(isDarkMode: Bool) -> String {
+    /// Shared JS measurement + optional proportional fit-to-width scaling bridge.
+    /// When `scaleToFitWidth` is enabled, wide content (`scrollWidth > clientWidth`) is scaled
+    /// proportionally down to fit the card width (floored at 0.35x) and the scaled height is reported.
+    static func layoutBridgeScript(scaleToFitWidth: Bool) -> String {
+        let fitFlag = scaleToFitWidth ? "true" : "false"
+        return """
+        (function() {
+          if (window.__agyLayoutBridgeInstalled) return;
+          window.__agyLayoutBridgeInstalled = true;
+          var fitToWidth = \(fitFlag);
+          var lastPosted = -1;
+          var lastAppliedScale = 1;
+          var measuring = false;
+          function postHeight() {
+            if (measuring) return;
+            measuring = true;
+            try {
+              var root = document.documentElement;
+              var body = document.body;
+              if (!root || !body) return;
+              if (fitToWidth && lastAppliedScale !== 1) {
+                body.style.zoom = '';
+                lastAppliedScale = 1;
+              }
+              var vw = root.clientWidth || window.innerWidth || 0;
+              var cw = Math.max(root.scrollWidth || 0, body.scrollWidth || 0);
+              var ch = Math.max(root.scrollHeight || 0, body.scrollHeight || 0);
+              var scale = 1;
+              if (fitToWidth && vw > 0 && cw > vw + 2) {
+                scale = Math.max(0.35, Math.min(1, vw / cw));
+                if (scale < 0.99) {
+                  body.style.zoom = String(scale);
+                  lastAppliedScale = scale;
+                }
+              }
+              var h = Math.ceil(ch * scale);
+              if (h > 0 && Math.abs(h - lastPosted) > 2 && window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.embedHeight) {
+                lastPosted = h;
+                window.webkit.messageHandlers.embedHeight.postMessage(h);
+              }
+            } catch (e) {} finally {
+              measuring = false;
+            }
+          }
+          window.addEventListener('load', postHeight);
+          window.addEventListener('resize', postHeight);
+          window.addEventListener('orientationchange', postHeight);
+          if (typeof ResizeObserver !== 'undefined') {
+            var ro = new ResizeObserver(postHeight);
+            if (document.body) {
+              ro.observe(document.body);
+              postHeight();
+            } else {
+              document.addEventListener('DOMContentLoaded', function() {
+                if (document.body) ro.observe(document.body);
+                postHeight();
+              });
+            }
+          } else if (document.readyState !== 'loading') {
+            postHeight();
+          }
+          setTimeout(postHeight, 120);
+          setTimeout(postHeight, 450);
+        })();
+        """
+    }
+
+    private static func themeBridgeInjection(isDarkMode: Bool, scaleToFitWidth: Bool) -> String {
         let background = isDarkMode ? "#090A0D" : "#F4F5F8"
         let card = isDarkMode ? "#141519" : "#FFFFFF"
         let popover = isDarkMode ? "#1D1F26" : "#FFFFFF"
@@ -955,6 +1126,8 @@ internal enum AntigravityEmbedHTMLWrapper {
         let input = isDarkMode ? "rgba(255,255,255,0.12)" : "rgba(0,0,0,0.12)"
         let colorSchemeCSS = isDarkMode ? "dark" : "light"
         let mermaidTheme = isDarkMode ? "dark" : "default"
+        let overflowXRule = scaleToFitWidth ? "hidden" : "auto"
+        let layoutBridge = layoutBridgeScript(scaleToFitWidth: scaleToFitWidth)
 
         return """
         <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=3.0">
@@ -987,7 +1160,7 @@ internal enum AntigravityEmbedHTMLWrapper {
             color: var(--foreground);
             font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
             max-width: 100%;
-            overflow-x: auto;
+            overflow-x: \(overflowXRule);
             -webkit-text-size-adjust: 100%;
           }
           svg, img, canvas { max-width: 100%; height: auto; }
@@ -995,39 +1168,16 @@ internal enum AntigravityEmbedHTMLWrapper {
         <script>
           window.__antigravityColorScheme = '\(colorSchemeCSS)';
           window.__antigravityMermaidTheme = '\(mermaidTheme)';
-          (function() {
-            function postHeight() {
-              try {
-                var h = Math.max(
-                  document.documentElement ? document.documentElement.scrollHeight : 0,
-                  document.body ? document.body.scrollHeight : 0
-                );
-                if (h > 0 && window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.embedHeight) {
-                  window.webkit.messageHandlers.embedHeight.postMessage(h);
-                }
-              } catch (e) {}
-            }
-            window.addEventListener('load', postHeight);
-            window.addEventListener('resize', postHeight);
-            if (typeof ResizeObserver !== 'undefined') {
-              var ro = new ResizeObserver(postHeight);
-              document.addEventListener('DOMContentLoaded', function() {
-                if (document.body) ro.observe(document.body);
-                postHeight();
-              });
-            }
-            setTimeout(postHeight, 120);
-            setTimeout(postHeight, 450);
-          })();
+          \(layoutBridge)
         </script>
         """
     }
 
-    static func wrapHTML(_ rawHTML: String, isDarkMode: Bool = true) -> String {
+    static func wrapHTML(_ rawHTML: String, isDarkMode: Bool = true, scaleToFitWidth: Bool = false) -> String {
         if rawHTML.contains(bridgeMarker) {
             return rawHTML
         }
-        let injection = themeBridgeInjection(isDarkMode: isDarkMode)
+        let injection = themeBridgeInjection(isDarkMode: isDarkMode, scaleToFitWidth: scaleToFitWidth)
         if let headRange = rawHTML.range(of: "<head>", options: .caseInsensitive) {
             var out = rawHTML
             out.insert(contentsOf: "\n" + injection + "\n", at: headRange.upperBound)
@@ -1045,8 +1195,8 @@ internal enum AntigravityEmbedHTMLWrapper {
         """
     }
 
-    static func wrapSVG(_ rawSVG: String, isDarkMode: Bool = true) -> String {
-        let injection = themeBridgeInjection(isDarkMode: isDarkMode)
+    static func wrapSVG(_ rawSVG: String, isDarkMode: Bool = true, scaleToFitWidth: Bool = false) -> String {
+        let injection = themeBridgeInjection(isDarkMode: isDarkMode, scaleToFitWidth: scaleToFitWidth)
         return """
         <!doctype html>
         <html>
@@ -1223,6 +1373,7 @@ internal struct SandboxedHTMLWidgetWebView: UIViewRepresentable {
     let htmlContent: String?
     let remoteURL: URL?
     let allowInternalScroll: Bool
+    var scaleToFitWidth: Bool = false
     let isDarkMode: Bool
     @Binding var measuredHeight: CGFloat
     @Environment(\.openURL) private var openURL
@@ -1245,6 +1396,12 @@ internal struct SandboxedHTMLWidgetWebView: UIViewRepresentable {
         config.websiteDataStore = .nonPersistent()
         config.allowsInlineMediaPlayback = true
         config.userContentController.add(context.coordinator, name: "embedHeight")
+        let bridgeScript = WKUserScript(
+            source: AntigravityEmbedHTMLWrapper.layoutBridgeScript(scaleToFitWidth: scaleToFitWidth),
+            injectionTime: .atDocumentEnd,
+            forMainFrameOnly: true
+        )
+        config.userContentController.addUserScript(bridgeScript)
 
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
@@ -1268,6 +1425,7 @@ internal struct SandboxedHTMLWidgetWebView: UIViewRepresentable {
         }
         uiView.backgroundColor = AntigravityTheme.canvasObsidianUIColor
         uiView.scrollView.isScrollEnabled = allowInternalScroll
+        uiView.scrollView.bounces = allowInternalScroll
         loadContent(into: uiView, coordinator: context.coordinator)
     }
 
@@ -1277,7 +1435,7 @@ internal struct SandboxedHTMLWidgetWebView: UIViewRepresentable {
     }
 
     private func loadContent(into webView: WKWebView, coordinator: Coordinator) {
-        let signature = "\(isDarkMode)|\(htmlContent ?? "")|\(remoteURL?.absoluteString ?? "")"
+        let signature = "\(isDarkMode)|\(scaleToFitWidth)|\(htmlContent ?? "")|\(remoteURL?.absoluteString ?? "")"
         guard coordinator.lastLoadedSignature != signature else { return }
         coordinator.lastLoadedSignature = signature
         if let htmlContent {
@@ -1305,8 +1463,8 @@ internal struct SandboxedHTMLWidgetWebView: UIViewRepresentable {
             guard message.name == "embedHeight" else { return }
             if let num = message.body as? NSNumber {
                 let h = CGFloat(num.doubleValue)
-                if h.isFinite && h >= 40 && h <= 2400 {
-                    let targetHeight = ceil(h) + 4
+                if h.isFinite && h >= 40 {
+                    let targetHeight = min(ceil(h) + 4, 4000)
                     Task { @MainActor [weak self] in
                         self?.onHeightChange(targetHeight)
                     }
