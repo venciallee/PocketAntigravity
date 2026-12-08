@@ -34,6 +34,9 @@ import watchVoiceImg from '@repo/docs/images/screenshots/watch/w07-voice-input.p
 import watchApprovalImg from '@repo/docs/images/screenshots/watch/w08-approval-notification.png';
 import { useI18n } from '../i18n';
 
+type PlatformId = 'ios' | 'android' | 'watch';
+type SlotIndex = 0 | 1 | 2;
+
 interface Hotspot {
   id: string;
   label: string;
@@ -53,43 +56,35 @@ interface ScreenNode {
   hotspots: Hotspot[];
 }
 
-interface QuickPill {
-  key: string;
-  en: string;
-  zh: string;
+interface SlotMeta {
+  defaultScreen: string;
+  tabEn: string;
+  tabZh: string;
 }
 
-const IOS_QUICK_PILLS: QuickPill[] = [
-  { key: 'chat', en: 'Chat', zh: '对话审批' },
-  { key: 'home', en: 'Home', zh: '主页' },
-  { key: 'diff', en: 'Changes', zh: '代码改动' },
-  { key: 'plan', en: 'Plan', zh: '计划' },
-  { key: 'drawer', en: 'Sidebar', zh: '侧边栏' },
-  { key: 'settings', en: 'Settings', zh: '设置' },
-];
-
-const ANDROID_QUICK_PILLS: QuickPill[] = [
-  { key: 'home', en: 'Home', zh: '主页' },
-  { key: 'chat', en: 'Chat', zh: '对话审批' },
-  { key: 'diff', en: 'Changes', zh: '代码改动' },
-  { key: 'plan', en: 'Plan', zh: '计划' },
-  { key: 'drawer', en: 'Sidebar', zh: '侧边栏' },
-  { key: 'settings', en: 'Settings', zh: '设置' },
-];
-
-const WATCH_QUICK_PILLS: QuickPill[] = [
-  { key: 'approval', en: 'Approval', zh: '审批' },
-  { key: 'sessions', en: 'Sessions', zh: '会话' },
-  { key: 'changes', en: 'Changes', zh: '改动' },
-  { key: 'voice', en: 'Voice', zh: '语音' },
-  { key: 'devices', en: 'Devices', zh: '设备' },
-];
+const PLATFORM_SLOTS: Record<PlatformId, [SlotMeta, SlotMeta, SlotMeta]> = {
+  ios: [
+    { defaultScreen: 'drawer', tabEn: 'Sidebar', tabZh: '抽屉' },
+    { defaultScreen: 'home', tabEn: 'Home', tabZh: '首页' },
+    { defaultScreen: 'chat', tabEn: 'Chat', tabZh: '会话页' },
+  ],
+  android: [
+    { defaultScreen: 'drawer', tabEn: 'Sidebar', tabZh: '抽屉' },
+    { defaultScreen: 'home', tabEn: 'Home', tabZh: '首页' },
+    { defaultScreen: 'chat', tabEn: 'Chat', tabZh: '会话页' },
+  ],
+  watch: [
+    { defaultScreen: 'sessions', tabEn: 'Sessions', tabZh: '会话列表' },
+    { defaultScreen: 'approval', tabEn: 'Approval', tabZh: '手表审批' },
+    { defaultScreen: 'chat', tabEn: 'Progress', tabZh: '运行进度' },
+  ],
+};
 
 const IOS_SCREENS: Record<string, ScreenNode> = {
   chat: {
     src: iosChatImg,
     labelEn: 'iOS · Chat & Approval',
-    labelZh: 'iOS · 对话与审批',
+    labelZh: 'iOS · 会话与审批',
     hotspots: [
       { id: 'back', label: 'Back to Home', left: '2%', top: '6.5%', width: '15%', height: '7%', target: 'home' },
       { id: 'diff', label: 'Code Changes (+128 -14)', left: '61%', top: '6.5%', width: '25%', height: '7%', target: 'diff' },
@@ -105,7 +100,7 @@ const IOS_SCREENS: Record<string, ScreenNode> = {
   home: {
     src: iosHomeImg,
     labelEn: 'iOS · Home',
-    labelZh: 'iOS · 主页',
+    labelZh: 'iOS · 首页',
     hotspots: [
       { id: 'drawer', label: 'Sidebar', left: '2%', top: '7%', width: '15%', height: '7%', target: 'drawer' },
       { id: 'search', label: 'Search', left: '83%', top: '7%', width: '15%', height: '7%', target: 'search' },
@@ -118,7 +113,7 @@ const IOS_SCREENS: Record<string, ScreenNode> = {
   drawer: {
     src: iosDrawerImg,
     labelEn: 'iOS · Sidebar',
-    labelZh: 'iOS · 侧边栏',
+    labelZh: 'iOS · 抽屉',
     hotspots: [
       { id: 'close-icon', label: 'Close Sidebar', left: '2%', top: '7%', width: '15%', height: '6.5%', target: 'home' },
       { id: 'search', label: 'Search', left: '67%', top: '7%', width: '15%', height: '6.5%', target: 'search' },
@@ -160,7 +155,7 @@ const IOS_SCREENS: Record<string, ScreenNode> = {
     labelEn: 'iOS · Automations',
     labelZh: 'iOS · 定时任务',
     hotspots: [
-      { id: 'back', label: 'Back to Home', left: '2%', top: '6.5%', width: '18%', height: '7%', target: 'home' },
+      { id: 'back', label: 'Back to Sidebar', left: '2%', top: '6.5%', width: '18%', height: '7%', target: 'drawer' },
     ],
   },
   settings: {
@@ -168,7 +163,7 @@ const IOS_SCREENS: Record<string, ScreenNode> = {
     labelEn: 'iOS · Settings',
     labelZh: 'iOS · 设置',
     hotspots: [
-      { id: 'back', label: 'Back to Home', left: '2%', top: '6.5%', width: '18%', height: '7%', target: 'home' },
+      { id: 'back', label: 'Back to Sidebar', left: '2%', top: '6.5%', width: '18%', height: '7%', target: 'drawer' },
     ],
   },
   search: {
@@ -213,7 +208,7 @@ const ANDROID_SCREENS: Record<string, ScreenNode> = {
   home: {
     src: androidHomeImg,
     labelEn: 'Android · Home',
-    labelZh: 'Android · 主页',
+    labelZh: 'Android · 首页',
     hotspots: [
       { id: 'drawer', label: 'Sidebar', left: '2%', top: '5.5%', width: '16%', height: '7%', target: 'drawer' },
       { id: 'search', label: 'Search', left: '82%', top: '5.5%', width: '16%', height: '7%', target: 'search' },
@@ -226,7 +221,7 @@ const ANDROID_SCREENS: Record<string, ScreenNode> = {
   chat: {
     src: androidChatImg,
     labelEn: 'Android · Chat & Approval',
-    labelZh: 'Android · 对话与审批',
+    labelZh: 'Android · 会话与审批',
     hotspots: [
       { id: 'back', label: 'Back to Home', left: '2%', top: '5.5%', width: '16%', height: '7%', target: 'home' },
       { id: 'diff', label: 'Code Changes', left: '60%', top: '5.5%', width: '26%', height: '7%', target: 'diff' },
@@ -240,7 +235,7 @@ const ANDROID_SCREENS: Record<string, ScreenNode> = {
   drawer: {
     src: androidDrawerImg,
     labelEn: 'Android · Sidebar',
-    labelZh: 'Android · 侧边栏',
+    labelZh: 'Android · 抽屉',
     hotspots: [
       { id: 'automations', label: 'Automations', left: '3%', top: '19.5%', width: '76%', height: '6%', target: 'automations' },
       { id: 'session', label: 'Open Conversation', left: '3%', top: '52.5%', width: '76%', height: '6.5%', target: 'chat' },
@@ -270,7 +265,7 @@ const ANDROID_SCREENS: Record<string, ScreenNode> = {
     labelEn: 'Android · Automations',
     labelZh: 'Android · 定时任务',
     hotspots: [
-      { id: 'back', label: 'Back to Home', left: '2%', top: '5.5%', width: '18%', height: '7%', target: 'home' },
+      { id: 'back', label: 'Back to Sidebar', left: '2%', top: '5.5%', width: '18%', height: '7%', target: 'drawer' },
     ],
   },
   settings: {
@@ -278,7 +273,7 @@ const ANDROID_SCREENS: Record<string, ScreenNode> = {
     labelEn: 'Android · Settings',
     labelZh: 'Android · 设置',
     hotspots: [
-      { id: 'back', label: 'Back to Home', left: '2%', top: '5.5%', width: '18%', height: '7%', target: 'home' },
+      { id: 'back', label: 'Back to Sidebar', left: '2%', top: '5.5%', width: '18%', height: '7%', target: 'drawer' },
     ],
   },
   search: {
@@ -375,6 +370,12 @@ const WATCH_SCREENS: Record<string, ScreenNode> = {
   },
 };
 
+const PLATFORM_SCREENS: Record<PlatformId, Record<string, ScreenNode>> = {
+  ios: IOS_SCREENS,
+  android: ANDROID_SCREENS,
+  watch: WATCH_SCREENS,
+};
+
 function InteractiveScreen({
   screen,
   onNavigate,
@@ -436,7 +437,7 @@ function InteractiveScreen({
           />
         ))}
 
-        {/* In-page approval feedback overlay (stays inside Chat — never exits to desktop) */}
+        {/* In-page approval feedback overlay */}
         {decision && (
           <button
             type="button"
@@ -479,71 +480,32 @@ function AppleWatchHardwareFrame({
 }) {
   return (
     <div className="relative flex flex-col items-center py-1">
-      {/* Top Watch Strap */}
       <div
         aria-hidden="true"
-        className="-mb-2 h-14 w-[108px] rounded-t-[1.35rem] border-x border-t border-white/[0.08] bg-gradient-to-b from-[#0E121B] via-[#151B27] to-[#1B2231] shadow-inner md:h-16 md:w-[104px]"
+        className="-mb-2 h-12 w-[106px] rounded-t-[1.35rem] border-x border-t border-white/[0.08] bg-gradient-to-b from-[#0E121B] via-[#151B27] to-[#1B2231] shadow-inner md:h-14 md:w-[104px]"
       />
-
-      {/* Watch Case + Digital Crown + Side Button */}
       <div className="relative z-10">
-        {/* Digital Crown */}
         <div
           aria-hidden="true"
           className="pointer-events-none absolute -right-[5px] top-[23%] h-8 w-[5px] rounded-r-[3px] border-y border-r border-white/20 bg-gradient-to-b from-slate-500 via-slate-700 to-slate-600 shadow"
         />
-        {/* Side Button */}
         <div
           aria-hidden="true"
           className="pointer-events-none absolute -right-[3.5px] top-[52%] h-11 w-[3px] rounded-r-[2px] border-y border-r border-white/15 bg-slate-700/90"
         />
-
         <InteractiveScreen
           screen={screen}
           onNavigate={onNavigate}
           showHotspots={showHotspots}
           isZh={isZh}
           frameClass="overflow-hidden rounded-[2.45rem] border border-white/[0.16] bg-[#06080D] p-2.5 shadow-[0_24px_60px_-12px_rgba(0,0,0,0.85)] ring-1 ring-inset ring-white/[0.05]"
-          imgClass="w-[204px] rounded-[1.85rem] md:w-[178px] md:rounded-[1.7rem]"
+          imgClass="w-[206px] rounded-[1.85rem] md:w-[184px] md:rounded-[1.7rem]"
         />
       </div>
-
-      {/* Bottom Watch Strap */}
       <div
         aria-hidden="true"
-        className="-mt-2 h-14 w-[108px] rounded-b-[1.35rem] border-x border-b border-white/[0.08] bg-gradient-to-t from-[#0E121B] via-[#151B27] to-[#1B2231] shadow-inner md:h-16 md:w-[104px]"
+        className="-mt-2 h-12 w-[106px] rounded-b-[1.35rem] border-x border-b border-white/[0.08] bg-gradient-to-t from-[#0E121B] via-[#151B27] to-[#1B2231] shadow-inner md:h-14 md:w-[104px]"
       />
-    </div>
-  );
-}
-
-function QuickPillBar({
-  pills,
-  activeKey,
-  onSelect,
-  isZh,
-}: {
-  pills: QuickPill[];
-  activeKey: string;
-  onSelect: (key: string) => void;
-  isZh: boolean;
-}) {
-  return (
-    <div className="mt-3 flex flex-wrap items-center justify-center gap-1.5 md:hidden">
-      {pills.map((pill) => (
-        <button
-          key={pill.key}
-          type="button"
-          onClick={() => onSelect(pill.key)}
-          className={`touch-manipulation rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
-            activeKey === pill.key
-              ? 'border-blue-500/60 bg-blue-500/15 text-blue-300'
-              : 'border-obsidian-700 bg-obsidian-850 text-slate-400 active:bg-obsidian-800'
-          }`}
-        >
-          {isZh ? pill.zh : pill.en}
-        </button>
-      ))}
     </div>
   );
 }
@@ -552,44 +514,94 @@ export function InteractiveDeviceShowcase() {
   const { locale } = useI18n();
   const isZh = locale === 'zh-CN';
 
-  const [mobileDevice, setMobileDevice] = useState<'ios' | 'android' | 'watch'>('ios');
+  // Unified platform tabs across Desktop & Mobile (defaults to iOS)
+  const [platform, setPlatform] = useState<PlatformId>('ios');
+  const [mobileSlot, setMobileSlot] = useState<SlotIndex>(1);
   const [showHotspots, setShowHotspots] = useState(false);
 
-  const [iosKey, setIosKey] = useState('chat');
-  const [androidKey, setAndroidKey] = useState('home');
-  const [watchKey, setWatchKey] = useState('approval');
-  const [iosDecision, setIosDecision] = useState<'approve' | 'deny' | null>(null);
-  const [androidDecision, setAndroidDecision] = useState<'approve' | 'deny' | null>(null);
+  // Independent interactive screen state for each of the 3 slots on each platform
+  const [slotScreens, setSlotScreens] = useState<Record<PlatformId, [string, string, string]>>({
+    ios: ['drawer', 'home', 'chat'],
+    android: ['drawer', 'home', 'chat'],
+    watch: ['sessions', 'approval', 'chat'],
+  });
 
-  const isModified =
-    iosKey !== 'chat' ||
-    androidKey !== 'home' ||
-    watchKey !== 'approval' ||
-    iosDecision !== null ||
-    androidDecision !== null;
+  const [slotDecisions, setSlotDecisions] = useState<
+    Record<PlatformId, ['approve' | 'deny' | null, 'approve' | 'deny' | null, 'approve' | 'deny' | null]>
+  >({
+    ios: [null, null, null],
+    android: [null, null, null],
+    watch: [null, null, null],
+  });
 
-  const resetAll = () => {
-    setIosKey('chat');
-    setAndroidKey('home');
-    setWatchKey('approval');
-    setIosDecision(null);
-    setAndroidDecision(null);
+  const activeSlots = PLATFORM_SLOTS[platform];
+  const activeScreenKeys = slotScreens[platform];
+  const activeDecisions = slotDecisions[platform];
+  const screenMap = PLATFORM_SCREENS[platform];
+
+  const isModified = activeSlots.some(
+    (slot, idx) =>
+      activeScreenKeys[idx] !== slot.defaultScreen || activeDecisions[idx] !== null,
+  );
+
+  const handleSlotNavigate = (slotIdx: SlotIndex, target: string) => {
+    setSlotScreens((prev) => {
+      const nextTuple = [...prev[platform]] as [string, string, string];
+      nextTuple[slotIdx] = target;
+      return { ...prev, [platform]: nextTuple };
+    });
+    setSlotDecisions((prev) => {
+      const nextTuple = [...prev[platform]] as [
+        'approve' | 'deny' | null,
+        'approve' | 'deny' | null,
+        'approve' | 'deny' | null,
+      ];
+      nextTuple[slotIdx] = null;
+      return { ...prev, [platform]: nextTuple };
+    });
   };
 
-  const iosScreen = IOS_SCREENS[iosKey] ?? IOS_SCREENS.chat;
-  const androidScreen = ANDROID_SCREENS[androidKey] ?? ANDROID_SCREENS.home;
-  const watchScreen = WATCH_SCREENS[watchKey] ?? WATCH_SCREENS.approval;
+  const handleSlotDecision = (slotIdx: SlotIndex, decision: 'approve' | 'deny' | null) => {
+    setSlotDecisions((prev) => {
+      const nextTuple = [...prev[platform]] as [
+        'approve' | 'deny' | null,
+        'approve' | 'deny' | null,
+        'approve' | 'deny' | null,
+      ];
+      nextTuple[slotIdx] = decision;
+      return { ...prev, [platform]: nextTuple };
+    });
+  };
+
+  const resetCurrentPlatform = () => {
+    setSlotScreens((prev) => ({
+      ...prev,
+      [platform]: [
+        activeSlots[0].defaultScreen,
+        activeSlots[1].defaultScreen,
+        activeSlots[2].defaultScreen,
+      ],
+    }));
+    setSlotDecisions((prev) => ({
+      ...prev,
+      [platform]: [null, null, null],
+    }));
+  };
 
   const phoneFrameClass =
     'overflow-hidden rounded-[2.2rem] border border-white/[0.15] bg-[#06080D] p-1.5 shadow-[0_24px_60px_-15px_rgba(0,0,0,0.85)] ring-1 ring-inset ring-white/[0.04]';
   const phoneImgClass =
-    'w-[276px] rounded-[1.75rem] md:h-[496px] md:w-auto md:rounded-[1.7rem]';
+    'w-[276px] rounded-[1.75rem] md:h-[492px] md:w-auto md:rounded-[1.7rem]';
 
   return (
     <section className="mx-auto max-w-5xl px-4 pb-16 sm:px-6">
-      {/* Mobile-Only Device Switcher */}
-      <div className="mb-4 flex justify-center md:hidden">
-        <div className="inline-flex rounded-xl border border-obsidian-700 bg-obsidian-850 p-1">
+      {/* Platform Switcher Tabs (Unified for Desktop & Mobile, default iOS) */}
+      <div className="mb-4 flex justify-center">
+        <div
+          role="tablist"
+          aria-label="Platform"
+          className="inline-flex rounded-xl border border-obsidian-700 bg-obsidian-850 p-1"
+        >
           {(
             [
               { id: 'ios', label: 'iOS' },
@@ -600,16 +612,41 @@ export function InteractiveDeviceShowcase() {
             <button
               key={tab.id}
               type="button"
-              onClick={() => setMobileDevice(tab.id)}
-              className={`touch-manipulation rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors ${
-                mobileDevice === tab.id
+              role="tab"
+              aria-selected={platform === tab.id}
+              onClick={() => setPlatform(tab.id)}
+              className={`touch-manipulation rounded-lg px-4 py-1.5 text-xs font-semibold transition-colors sm:text-sm ${
+                platform === tab.id
                   ? 'bg-obsidian-800 text-white shadow-sm'
-                  : 'text-slate-400'
+                  : 'text-slate-400 hover:text-slate-200'
               }`}
             >
               {tab.label}
             </button>
           ))}
+        </div>
+      </div>
+
+      {/* Mobile-Only 3-Screen Slot Switcher (Sidebar / Home / Chat) */}
+      <div className="mb-4 flex justify-center md:hidden">
+        <div className="inline-flex gap-1.5">
+          {activeSlots.map((slot, idx) => {
+            const slotIdx = idx as SlotIndex;
+            return (
+              <button
+                key={slot.defaultScreen}
+                type="button"
+                onClick={() => setMobileSlot(slotIdx)}
+                className={`touch-manipulation rounded-lg border px-3 py-1 text-xs font-medium transition-colors ${
+                  mobileSlot === slotIdx
+                    ? 'border-blue-500/60 bg-blue-500/15 text-blue-300'
+                    : 'border-obsidian-700 bg-obsidian-850 text-slate-400'
+                }`}
+              >
+                {isZh ? slot.tabZh : slot.tabEn}
+              </button>
+            );
+          })}
         </div>
       </div>
 
@@ -619,11 +656,11 @@ export function InteractiveDeviceShowcase() {
           <Pointer className="h-3.5 w-3.5 text-blue-400" />
           <span className="hidden md:inline">
             {isZh
-              ? '移入设备查看可点区域，体验真实 App 交互'
-              : 'Hover a device to reveal interactive areas and try real app flows'}
+              ? '三个界面均可直接点击，体验抽屉、首页与会话交互'
+              : 'Click inside any of the 3 screens to try real app flows'}
           </span>
           <span className="md:hidden">
-            {isZh ? '点击屏幕按钮或下方标签体验真实交互' : 'Tap buttons inside the screen or pills below'}
+            {isZh ? '点击屏幕内按钮体验真实交互' : 'Tap buttons inside the screen to try real flows'}
           </span>
         </span>
 
@@ -637,13 +674,21 @@ export function InteractiveDeviceShowcase() {
           }`}
         >
           <Eye className="h-3 w-3" />
-          <span>{isZh ? (showHotspots ? '隐藏热区' : '显示可点区') : showHotspots ? 'Hide hints' : 'Show tap areas'}</span>
+          <span>
+            {isZh
+              ? showHotspots
+                ? '隐藏热区'
+                : '显示可点区'
+              : showHotspots
+                ? 'Hide hints'
+                : 'Show tap areas'}
+          </span>
         </button>
 
         {isModified && (
           <button
             type="button"
-            onClick={resetAll}
+            onClick={resetCurrentPlatform}
             className="inline-flex touch-manipulation items-center gap-1.5 rounded-full border border-obsidian-700 bg-obsidian-850 px-3 py-1.5 text-xs font-medium text-slate-300 transition-colors hover:border-slate-500 hover:text-white"
           >
             <RotateCcw className="h-3 w-3" />
@@ -652,104 +697,54 @@ export function InteractiveDeviceShowcase() {
         )}
       </div>
 
-      {/* Balanced 3-Device Composition: uniform phone heights + centered watch silhouette + aligned bottom captions */}
-      <div className="flex flex-col items-center justify-center gap-6 md:flex-row md:items-stretch lg:gap-9">
-        {/* iOS */}
-        <figure
-          className={`flex-col items-center justify-between ${
-            mobileDevice === 'ios' ? 'flex' : 'hidden md:flex'
-          }`}
-        >
-          <div className="flex flex-1 items-center justify-center">
-            <InteractiveScreen
-              screen={iosScreen}
-              onNavigate={(target) => {
-                setIosDecision(null);
-                setIosKey(target);
-              }}
-              onDecision={setIosDecision}
-              decision={iosKey === 'chat' ? iosDecision : null}
-              onClearDecision={() => setIosDecision(null)}
-              showHotspots={showHotspots}
-              isZh={isZh}
-              frameClass={phoneFrameClass}
-              imgClass={phoneImgClass}
-            />
-          </div>
-          <figcaption className="mt-3.5 text-xs font-medium text-slate-400">
-            {isZh ? iosScreen.labelZh : iosScreen.labelEn}
-          </figcaption>
-          <QuickPillBar
-            pills={IOS_QUICK_PILLS}
-            activeKey={iosKey}
-            onSelect={(k) => {
-              setIosDecision(null);
-              setIosKey(k);
-            }}
-            isZh={isZh}
-          />
-        </figure>
+      {/* 3 Same-Platform Interactive Devices Side-by-Side on Desktop (1 Active Slot on Mobile) */}
+      <div className="flex flex-col items-center justify-center gap-6 md:flex-row md:items-stretch lg:gap-8">
+        {([0, 1, 2] as const).map((slotIdx) => {
+          const screenKey = activeScreenKeys[slotIdx];
+          const screen =
+            screenMap[screenKey] ?? screenMap[activeSlots[slotIdx].defaultScreen];
+          const decision = screenKey === 'chat' ? activeDecisions[slotIdx] : null;
+          const isCenter = slotIdx === 1;
 
-        {/* Android */}
-        <figure
-          className={`flex-col items-center justify-between ${
-            mobileDevice === 'android' ? 'flex' : 'hidden md:flex'
-          }`}
-        >
-          <div className="flex flex-1 items-center justify-center">
-            <InteractiveScreen
-              screen={androidScreen}
-              onNavigate={(target) => {
-                setAndroidDecision(null);
-                setAndroidKey(target);
-              }}
-              onDecision={setAndroidDecision}
-              decision={androidKey === 'chat' ? androidDecision : null}
-              onClearDecision={() => setAndroidDecision(null)}
-              showHotspots={showHotspots}
-              isZh={isZh}
-              frameClass={phoneFrameClass}
-              imgClass={phoneImgClass}
-            />
-          </div>
-          <figcaption className="mt-3.5 text-xs font-medium text-slate-400">
-            {isZh ? androidScreen.labelZh : androidScreen.labelEn}
-          </figcaption>
-          <QuickPillBar
-            pills={ANDROID_QUICK_PILLS}
-            activeKey={androidKey}
-            onSelect={(k) => {
-              setAndroidDecision(null);
-              setAndroidKey(k);
-            }}
-            isZh={isZh}
-          />
-        </figure>
-
-        {/* Apple Watch (Vertically balanced beside the phones with strap + crown silhouette) */}
-        <figure
-          className={`flex-col items-center justify-between ${
-            mobileDevice === 'watch' ? 'flex' : 'hidden md:flex'
-          }`}
-        >
-          <div className="flex flex-1 items-center justify-center md:px-2">
-            <AppleWatchHardwareFrame
-              screen={watchScreen}
-              onNavigate={setWatchKey}
-              showHotspots={showHotspots}
-              isZh={isZh}
-            />
-          </div>
-          <figcaption className="mt-3.5 text-xs font-medium text-slate-400">
-            {isZh ? watchScreen.labelZh : watchScreen.labelEn}
-          </figcaption>
-          <QuickPillBar
-            pills={WATCH_QUICK_PILLS}
-            activeKey={watchKey}
-            onSelect={setWatchKey}
-            isZh={isZh}
-          />
-        </figure>
+          return (
+            <figure
+              key={`${platform}-${slotIdx}`}
+              className={`flex-col items-center justify-between ${
+                mobileSlot === slotIdx ? 'flex' : 'hidden md:flex'
+              }`}
+            >
+              <div className="flex flex-1 items-center justify-center">
+                {platform === 'watch' ? (
+                  <AppleWatchHardwareFrame
+                    screen={screen}
+                    onNavigate={(target) => handleSlotNavigate(slotIdx, target)}
+                    showHotspots={showHotspots}
+                    isZh={isZh}
+                  />
+                ) : (
+                  <InteractiveScreen
+                    screen={screen}
+                    onNavigate={(target) => handleSlotNavigate(slotIdx, target)}
+                    onDecision={(d) => handleSlotDecision(slotIdx, d)}
+                    decision={decision}
+                    onClearDecision={() => handleSlotDecision(slotIdx, null)}
+                    showHotspots={showHotspots}
+                    isZh={isZh}
+                    frameClass={
+                      isCenter
+                        ? `${phoneFrameClass} md:border-blue-500/35`
+                        : phoneFrameClass
+                    }
+                    imgClass={phoneImgClass}
+                  />
+                )}
+              </div>
+              <figcaption className="mt-3.5 text-xs font-medium text-slate-400">
+                {isZh ? screen.labelZh : screen.labelEn}
+              </figcaption>
+            </figure>
+          );
+        })}
       </div>
     </section>
   );
