@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { ChevronDown, Globe, Menu, X } from 'lucide-react';
-import appIconUrl from '@repo/assets/brand/app-icon.svg';
+import { ChevronDown, Globe, Menu, Moon, Sun, X } from 'lucide-react';
 import { SITE_LINKS } from '../config/links';
 import { SUPPORTED_LOCALES, useI18n } from '../i18n';
+import { useTheme } from '../theme';
+import { PocketIonBrandBadge, PocketIonWordmark } from './BrandMark';
 
 interface NavbarProps {
   currentPath: string;
@@ -11,6 +12,8 @@ interface NavbarProps {
 
 export function Navbar({ currentPath, onNavigate }: NavbarProps) {
   const { locale, setLocale, t } = useI18n();
+  const { theme, toggleTheme } = useTheme();
+  const isZh = locale === 'zh-CN';
   const [langOpen, setLangOpen] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
@@ -40,22 +43,32 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
     setMobileOpen(false);
   };
 
+  const themeToggleLabel =
+    theme === 'dark'
+      ? isZh
+        ? '冰川白'
+        : 'Porcelain'
+      : isZh
+        ? '曜石黑'
+        : 'Obsidian';
+
   return (
-    <header className="sticky top-0 z-40 border-b border-obsidian-700/80 bg-obsidian-900/85 backdrop-blur-md">
+    <header
+      className="sticky top-0 z-40 border-b border-brand-border backdrop-blur-md transition-colors"
+      style={{ backgroundColor: 'var(--bg-nav)' }}
+    >
       <div className="mx-auto flex h-16 max-w-6xl items-center justify-between px-4 sm:px-6">
         <button
           type="button"
           onClick={() => handleNav('/')}
           className="flex items-center gap-2.5 text-left transition-opacity hover:opacity-90"
         >
-          <img src={appIconUrl} alt="PocketIon" className="h-7 w-7 rounded-lg" />
-          <span className="font-mono text-[16px] font-medium tracking-[-0.01em] text-white">
-            PocketIon
-          </span>
+          <PocketIonBrandBadge className="h-7 w-7" />
+          <PocketIonWordmark className="text-[17px]" />
         </button>
 
         {/* Desktop Nav */}
-        <div className="hidden items-center gap-6 md:flex">
+        <div className="hidden items-center gap-5 md:flex">
           <nav className="flex items-center gap-1">
             {navItems.map((item) => {
               const active =
@@ -70,8 +83,8 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
                   onClick={() => handleNav(item.path)}
                   className={`rounded-lg px-3 py-1.5 text-sm font-medium transition-colors ${
                     active
-                      ? 'bg-obsidian-800 text-white'
-                      : 'text-slate-400 hover:bg-obsidian-850 hover:text-slate-100'
+                      ? 'bg-brand-pillBg text-brand-pillFg shadow-sm'
+                      : 'text-brand-inkSec hover:bg-brand-elevated hover:text-brand-ink'
                   }`}
                 >
                   {item.label}
@@ -80,23 +93,47 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
             })}
           </nav>
 
-          <div className="h-4 w-px bg-obsidian-700" />
+          <div className="h-4 w-px bg-brand-border" />
 
-          {/* Extensible Language Selector */}
+          {/* Obsidian Dark / Ion Porcelain Light Theme Switcher */}
+          <button
+            type="button"
+            onClick={toggleTheme}
+            aria-label={isZh ? '切换曜石黑与冷瓷冰川白主题' : 'Toggle Obsidian Dark & Ion Porcelain Light'}
+            title={
+              theme === 'dark'
+                ? isZh
+                  ? '切换至冷瓷冰川白（亮色）'
+                  : 'Switch to Ion Porcelain (Light)'
+                : isZh
+                  ? '切换至曜石黑（主调）'
+                  : 'Switch to Obsidian Dark'
+            }
+            className="flex items-center gap-1.5 rounded-lg border border-brand-border bg-brand-card px-2.5 py-1.5 text-xs font-medium text-brand-inkSec transition-colors hover:border-brand-borderStrong hover:text-brand-ink"
+          >
+            {theme === 'dark' ? (
+              <Sun className="h-3.5 w-3.5 text-brand-accentText" />
+            ) : (
+              <Moon className="h-3.5 w-3.5 text-brand-accentText" />
+            )}
+            <span>{themeToggleLabel}</span>
+          </button>
+
+          {/* Language Selector */}
           <div className="relative" ref={dropdownRef}>
             <button
               type="button"
               onClick={() => setLangOpen((v) => !v)}
               aria-label={t.nav.languageLabel}
-              className="flex items-center gap-1.5 rounded-lg border border-obsidian-700 bg-obsidian-850 px-2.5 py-1.5 text-xs font-medium text-slate-300 transition-colors hover:border-slate-600 hover:text-white"
+              className="flex items-center gap-1.5 rounded-lg border border-brand-border bg-brand-card px-2.5 py-1.5 text-xs font-medium text-brand-inkSec transition-colors hover:border-brand-borderStrong hover:text-brand-ink"
             >
-              <Globe className="h-3.5 w-3.5 text-slate-400" />
+              <Globe className="h-3.5 w-3.5 text-brand-inkMuted" />
               <span>{currentLocaleMeta.label}</span>
-              <ChevronDown className="h-3 w-3 text-slate-400" />
+              <ChevronDown className="h-3 w-3 text-brand-inkMuted" />
             </button>
 
             {langOpen && (
-              <div className="absolute right-0 mt-2 w-36 overflow-hidden rounded-xl border border-obsidian-700 bg-obsidian-850 py-1 shadow-xl">
+              <div className="brand-card-shadow absolute right-0 mt-2 w-36 overflow-hidden rounded-xl border border-brand-border bg-brand-card py-1">
                 {SUPPORTED_LOCALES.map((item) => (
                   <button
                     key={item.code}
@@ -107,12 +144,12 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
                     }}
                     className={`flex w-full items-center justify-between px-3 py-2 text-left text-xs transition-colors ${
                       item.code === locale
-                        ? 'bg-blue-500/15 font-semibold text-blue-300'
-                        : 'text-slate-300 hover:bg-obsidian-800 hover:text-white'
+                        ? 'bg-brand-accentSoft font-semibold text-brand-accentText'
+                        : 'text-brand-inkSec hover:bg-brand-elevated hover:text-brand-ink'
                     }`}
                   >
                     <span>{item.label}</span>
-                    <span className="font-mono text-[11px] text-slate-500">
+                    <span className="font-mono text-[11px] text-brand-inkMuted">
                       {item.shortLabel}
                     </span>
                   </button>
@@ -125,26 +162,41 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
             href={SITE_LINKS.githubRepo}
             target="_blank"
             rel="noreferrer"
-            className="rounded-lg border border-obsidian-700 bg-obsidian-850 px-3 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:border-slate-500 hover:text-white"
+            className="rounded-lg border border-brand-border bg-brand-card px-3 py-1.5 text-xs font-medium text-brand-ink transition-colors hover:border-brand-borderStrong"
           >
             {t.nav.github}
           </a>
         </div>
 
-        {/* Mobile Menu Toggle */}
-        <button
-          type="button"
-          onClick={() => setMobileOpen((v) => !v)}
-          className="inline-flex items-center justify-center rounded-lg border border-obsidian-700 p-2 text-slate-300 md:hidden"
-          aria-label="Menu"
-        >
-          {mobileOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
-        </button>
+        {/* Mobile Actions */}
+        <div className="flex items-center gap-2 md:hidden">
+          <button
+            type="button"
+            onClick={toggleTheme}
+            aria-label={isZh ? '切换深浅色' : 'Toggle theme'}
+            className="inline-flex items-center justify-center rounded-lg border border-brand-border bg-brand-card p-2 text-brand-inkSec"
+          >
+            {theme === 'dark' ? (
+              <Sun className="h-4 w-4 text-brand-accentText" />
+            ) : (
+              <Moon className="h-4 w-4 text-brand-accentText" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setMobileOpen((v) => !v)}
+            className="inline-flex items-center justify-center rounded-lg border border-brand-border bg-brand-card p-2 text-brand-ink"
+            aria-label="Menu"
+          >
+            {mobileOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
+          </button>
+        </div>
       </div>
 
       {/* Mobile Dropdown */}
       {mobileOpen && (
-        <div className="border-t border-obsidian-700 bg-obsidian-900 px-4 py-4 md:hidden">
+        <div className="border-t border-brand-border bg-brand-canvas px-4 py-4 md:hidden">
           <div className="flex flex-col gap-1">
             {navItems.map((item) => (
               <button
@@ -153,8 +205,8 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
                 onClick={() => handleNav(item.path)}
                 className={`rounded-lg px-3 py-2 text-left text-sm font-medium ${
                   currentPath === item.path
-                    ? 'bg-obsidian-800 text-white'
-                    : 'text-slate-300 hover:bg-obsidian-850'
+                    ? 'bg-brand-pillBg text-brand-pillFg'
+                    : 'text-brand-inkSec hover:bg-brand-elevated'
                 }`}
               >
                 {item.label}
@@ -164,12 +216,12 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
               href={SITE_LINKS.githubRepo}
               target="_blank"
               rel="noreferrer"
-              className="rounded-lg px-3 py-2 text-sm font-medium text-slate-300 hover:bg-obsidian-850"
+              className="rounded-lg px-3 py-2 text-sm font-medium text-brand-inkSec hover:bg-brand-elevated"
             >
               {t.nav.github}
             </a>
           </div>
-          <div className="mt-3 flex flex-wrap gap-2 border-t border-obsidian-700 pt-3">
+          <div className="mt-3 flex flex-wrap gap-2 border-t border-brand-border pt-3">
             {SUPPORTED_LOCALES.map((item) => (
               <button
                 key={item.code}
@@ -180,8 +232,8 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
                 }}
                 className={`rounded-lg border px-3 py-1.5 text-xs font-medium ${
                   item.code === locale
-                    ? 'border-blue-500/60 bg-blue-500/15 text-blue-300'
-                    : 'border-obsidian-700 bg-obsidian-850 text-slate-400'
+                    ? 'border-brand-accentBorder bg-brand-accentSoft text-brand-accentText'
+                    : 'border-brand-border bg-brand-card text-brand-inkSec'
                 }`}
               >
                 {item.label}

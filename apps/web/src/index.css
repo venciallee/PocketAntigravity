@@ -2,26 +2,90 @@
 @tailwind components;
 @tailwind utilities;
 
+:root,
+[data-theme='dark'] {
+  color-scheme: dark;
+  --bg-canvas: #090a0d;
+  --bg-nav: rgba(9, 10, 13, 0.86);
+  --bg-footer: rgba(6, 8, 12, 0.78);
+  --bg-card: #121621;
+  --bg-elevated: #171c2b;
+  --bg-subtle: #0d1018;
+  --border-card: rgba(198, 220, 255, 0.11);
+  --border-strong: rgba(142, 180, 255, 0.36);
+  --ink-primary: #f4f6fb;
+  --ink-secondary: #949eb2;
+  --ink-muted: #687287;
+  --accent: #8eb4ff;
+  --accent-hover: #a5c4ff;
+  --accent-ink: #090d16;
+  --accent-text: #8eb4ff;
+  --accent-soft: rgba(142, 180, 255, 0.12);
+  --accent-border: rgba(142, 180, 255, 0.28);
+  --pill-active-bg: #1c2539;
+  --pill-active-fg: #f4f6fb;
+  --hero-aura: rgba(91, 146, 255, 0.15);
+  --grid-line: rgba(148, 163, 184, 0.042);
+  --card-shadow: 0 16px 36px -12px rgba(0, 0, 0, 0.55);
+}
+
+[data-theme='light'] {
+  color-scheme: light;
+  --bg-canvas: #f3f5fa;
+  --bg-nav: rgba(243, 245, 250, 0.88);
+  --bg-footer: rgba(232, 237, 247, 0.75);
+  --bg-card: #ffffff;
+  --bg-elevated: #edf1f9;
+  --bg-subtle: #e6ecf7;
+  --border-card: rgba(11, 14, 23, 0.085);
+  --border-strong: rgba(37, 92, 230, 0.32);
+  --ink-primary: #0b0e17;
+  --ink-secondary: #525b6e;
+  --ink-muted: #717a8f;
+  --accent: #255ce6;
+  --accent-hover: #1d4ed8;
+  --accent-ink: #ffffff;
+  --accent-text: #255ce6;
+  --accent-soft: rgba(37, 92, 230, 0.09);
+  --accent-border: rgba(37, 92, 230, 0.24);
+  --pill-active-bg: #0b0e17;
+  --pill-active-fg: #ffffff;
+  --hero-aura: rgba(37, 92, 230, 0.085);
+  --grid-line: rgba(11, 14, 23, 0.038);
+  --card-shadow: 0 10px 28px -10px rgba(11, 14, 23, 0.08);
+}
+
 @layer base {
   html {
-    background-color: #0b0d12;
-    color: #f1f5f9;
+    background-color: var(--bg-canvas);
+    color: var(--ink-primary);
     scroll-behavior: smooth;
+    transition: background-color 180ms ease, color 180ms ease;
   }
 
   body {
-    background-color: #0b0d12;
+    background-color: var(--bg-canvas);
+    color: var(--ink-primary);
     background-image: radial-gradient(
       circle at 50% 0%,
-      rgba(59, 130, 246, 0.12) 0%,
-      rgba(11, 13, 18, 0) 55%
+      var(--hero-aura) 0%,
+      transparent 56%
     );
     min-height: 100vh;
+  }
+
+  ::selection {
+    background-color: var(--accent-soft);
+    color: var(--ink-primary);
   }
 }
 
 .bg-grid-subtle {
   background-size: 32px 32px;
-  background-image: linear-gradient(to right, rgba(148, 163, 184, 0.04) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(148, 163, 184, 0.04) 1px, transparent 1px);
+  background-image: linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
+}
+
+.brand-card-shadow {
+  box-shadow: var(--card-shadow);
 }

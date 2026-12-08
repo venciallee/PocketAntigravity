@@ -1,32 +1,40 @@
 import { useState } from 'react';
-import { Check, Eye, Pointer, RotateCcw, XCircle } from 'lucide-react';
+import { Check, Eye, Moon, Pointer, RotateCcw, Sun, XCircle } from 'lucide-react';
 
 import iosHomeImg from '@repo/docs/images/screenshots/ios/ue01-agents-home.png';
+import iosHomeLightImg from '@repo/docs/images/screenshots/ios/ue01-agents-home-light.png';
 import iosDrawerImg from '@repo/docs/images/screenshots/ios/ue01b-sidebar-drawer.png';
 import iosSearchImg from '@repo/docs/images/screenshots/ios/ue01c-global-search.png';
 import iosAutomationsImg from '@repo/docs/images/screenshots/ios/ue06-automations.png';
 import iosChatImg from '@repo/docs/images/screenshots/ios/ue07-chat-and-composer.png';
+import iosChatLightImg from '@repo/docs/images/screenshots/ios/ue07-chat-and-composer-light.png';
 import iosPermissionsImg from '@repo/docs/images/screenshots/ios/ue07b-permissions-preset.png';
 import iosOverviewImg from '@repo/docs/images/screenshots/ios/ue07c-conversation-overview.png';
 import iosAddContextImg from '@repo/docs/images/screenshots/ios/ue08-add-context.png';
 import iosModelImg from '@repo/docs/images/screenshots/ios/ue09-model-and-mode.png';
 import iosPlanImg from '@repo/docs/images/screenshots/ios/ue11-plan-review.png';
 import iosDiffImg from '@repo/docs/images/screenshots/ios/ue12-turn-diff-review.png';
+import iosDiffLightImg from '@repo/docs/images/screenshots/ios/ue12-turn-diff-review-light.png';
 import iosPluginsImg from '@repo/docs/images/screenshots/ios/ue14-rules-and-skills.png';
 import iosSettingsImg from '@repo/docs/images/screenshots/ios/ue15-settings.png';
+import iosSettingsLightImg from '@repo/docs/images/screenshots/ios/ue15-settings-light.png';
 
 import androidHomeImg from '@repo/docs/images/screenshots/android/ue01-agents-home.png';
+import androidHomeLightImg from '@repo/docs/images/screenshots/android/ue01-agents-home-light.png';
 import androidDrawerImg from '@repo/docs/images/screenshots/android/ue01b-sidebar-drawer.png';
 import androidSearchImg from '@repo/docs/images/screenshots/android/ue01c-global-search.png';
 import androidAutomationsImg from '@repo/docs/images/screenshots/android/ue06-automations.png';
 import androidChatImg from '@repo/docs/images/screenshots/android/ue07-chat-and-composer.png';
+import androidChatLightImg from '@repo/docs/images/screenshots/android/ue07-chat-and-composer-light.png';
 import androidPermissionsImg from '@repo/docs/images/screenshots/android/ue07b-permissions-preset.png';
 import androidAddContextImg from '@repo/docs/images/screenshots/android/ue08-add-context.png';
 import androidModelImg from '@repo/docs/images/screenshots/android/ue09-model-and-mode.png';
 import androidPlanImg from '@repo/docs/images/screenshots/android/ue11-plan-review.png';
 import androidDiffImg from '@repo/docs/images/screenshots/android/ue12-turn-diff-review.png';
+import androidDiffLightImg from '@repo/docs/images/screenshots/android/ue12-turn-diff-review-light.png';
 import androidPluginsImg from '@repo/docs/images/screenshots/android/ue14-rules-and-skills.png';
 import androidSettingsImg from '@repo/docs/images/screenshots/android/ue15-settings.png';
+import androidSettingsLightImg from '@repo/docs/images/screenshots/android/ue15-settings-light.png';
 
 import watchSessionsImg from '@repo/docs/images/screenshots/watch/w01-sessions.png';
 import watchDevicesImg from '@repo/docs/images/screenshots/watch/w02-devices.png';
@@ -35,6 +43,7 @@ import watchChangesImg from '@repo/docs/images/screenshots/watch/w05-changed-fil
 import watchVoiceImg from '@repo/docs/images/screenshots/watch/w07-voice-input.png';
 import watchApprovalImg from '@repo/docs/images/screenshots/watch/w08-approval-notification.png';
 import { useI18n } from '../i18n';
+import { useTheme } from '../theme';
 
 interface Hotspot {
   id: string;
@@ -50,6 +59,7 @@ interface Hotspot {
 
 interface ScreenNode {
   src: string;
+  lightSrc?: string;
   labelEn: string;
   labelZh: string;
   hotspots: Hotspot[];
@@ -90,6 +100,7 @@ const WATCH_QUICK_PILLS: QuickPill[] = [
 const IOS_SCREENS: Record<string, ScreenNode> = {
   chat: {
     src: iosChatImg,
+    lightSrc: iosChatLightImg,
     labelEn: 'iOS · Cascade Chat & Approval',
     labelZh: 'iOS · 对话流与审批门控',
     hotspots: [
@@ -106,6 +117,7 @@ const IOS_SCREENS: Record<string, ScreenNode> = {
   },
   home: {
     src: iosHomeImg,
+    lightSrc: iosHomeLightImg,
     labelEn: 'iOS · Agents Home',
     labelZh: 'iOS · 主页',
     hotspots: [
@@ -143,6 +155,7 @@ const IOS_SCREENS: Record<string, ScreenNode> = {
   },
   diff: {
     src: iosDiffImg,
+    lightSrc: iosDiffLightImg,
     labelEn: 'iOS · Changed Files & Diff',
     labelZh: 'iOS · 变更文件与 Diff',
     hotspots: [
@@ -176,6 +189,7 @@ const IOS_SCREENS: Record<string, ScreenNode> = {
   },
   settings: {
     src: iosSettingsImg,
+    lightSrc: iosSettingsLightImg,
     labelEn: 'iOS · Settings',
     labelZh: 'iOS · 设置',
     hotspots: [
@@ -223,6 +237,7 @@ const IOS_SCREENS: Record<string, ScreenNode> = {
 const ANDROID_SCREENS: Record<string, ScreenNode> = {
   home: {
     src: androidHomeImg,
+    lightSrc: androidHomeLightImg,
     labelEn: 'Android · Material 3 Home',
     labelZh: 'Android · Material 3 主页',
     hotspots: [
@@ -236,6 +251,7 @@ const ANDROID_SCREENS: Record<string, ScreenNode> = {
   },
   chat: {
     src: androidChatImg,
+    lightSrc: androidChatLightImg,
     labelEn: 'Android · Cascade Chat & Approval',
     labelZh: 'Android · 对话流与审批',
     hotspots: [
@@ -262,6 +278,7 @@ const ANDROID_SCREENS: Record<string, ScreenNode> = {
   },
   diff: {
     src: androidDiffImg,
+    lightSrc: androidDiffLightImg,
     labelEn: 'Android · Changed Files & Diff',
     labelZh: 'Android · 变更文件与 Diff',
     hotspots: [
@@ -295,6 +312,7 @@ const ANDROID_SCREENS: Record<string, ScreenNode> = {
   },
   settings: {
     src: androidSettingsImg,
+    lightSrc: androidSettingsLightImg,
     labelEn: 'Android · Settings',
     labelZh: 'Android · 设置',
     hotspots: [
@@ -397,6 +415,7 @@ const WATCH_SCREENS: Record<string, ScreenNode> = {
 
 function InteractiveScreen({
   screen,
+  preferLightScreen,
   onNavigate,
   onDecision,
   decision,
@@ -407,6 +426,7 @@ function InteractiveScreen({
   imgClass,
 }: {
   screen: ScreenNode;
+  preferLightScreen: boolean;
   onNavigate: (target: string) => void;
   onDecision?: (decision: 'approve' | 'deny') => void;
   decision?: 'approve' | 'deny' | null;
@@ -416,11 +436,13 @@ function InteractiveScreen({
   frameClass: string;
   imgClass: string;
 }) {
+  const activeSrc = preferLightScreen && screen.lightSrc ? screen.lightSrc : screen.src;
+
   return (
     <div className={`group/device ${frameClass}`}>
       <div className="relative overflow-hidden rounded-[inherit]">
         <img
-          src={screen.src}
+          src={activeSrc}
           alt={screen.labelEn}
           className={`block select-none ${imgClass}`}
           draggable={false}
@@ -446,17 +468,17 @@ function InteractiveScreen({
               height: spot.height,
               WebkitTapHighlightColor: 'transparent',
             }}
-            className={`absolute cursor-pointer touch-manipulation rounded-lg transition-all active:bg-blue-400/30 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 ${
+            className={`absolute cursor-pointer touch-manipulation rounded-lg transition-all active:bg-[#8EB4FF]/30 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#8EB4FF] ${
               spot.subtle
                 ? 'hover:bg-white/5'
                 : showHotspots
-                  ? 'bg-blue-400/10 ring-1 ring-blue-400/60 hover:bg-blue-400/20'
-                  : 'group-hover/device:ring-1 group-hover/device:ring-blue-400/30 hover:bg-blue-400/15 hover:!ring-blue-400/80'
+                  ? 'bg-[#8EB4FF]/15 ring-1 ring-[#8EB4FF]/70 hover:bg-[#8EB4FF]/25'
+                  : 'group-hover/device:ring-1 group-hover/device:ring-[#8EB4FF]/35 hover:bg-[#8EB4FF]/15 hover:!ring-[#8EB4FF]/85'
             }`}
           />
         ))}
 
-        {/* In-page approval feedback overlay (stays inside Chat — never exits to desktop) */}
+        {/* In-page approval feedback overlay */}
         {decision && (
           <button
             type="button"
@@ -506,8 +528,8 @@ function QuickPillBar({
           onClick={() => onSelect(pill.key)}
           className={`touch-manipulation rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
             activeKey === pill.key
-              ? 'border-blue-500/60 bg-blue-500/15 text-blue-300'
-              : 'border-obsidian-700 bg-obsidian-850 text-slate-400 active:bg-obsidian-800'
+              ? 'border-brand-accentBorder bg-brand-pillBg text-brand-pillFg'
+              : 'border-brand-border bg-brand-card text-brand-inkSec active:bg-brand-elevated'
           }`}
         >
           {isZh ? pill.zh : pill.en}
@@ -519,7 +541,9 @@ function QuickPillBar({
 
 export function InteractiveDeviceShowcase() {
   const { locale } = useI18n();
+  const { theme, toggleTheme } = useTheme();
   const isZh = locale === 'zh-CN';
+  const preferLightScreen = theme === 'light';
 
   const [mobileDevice, setMobileDevice] = useState<'ios' | 'android' | 'watch'>('ios');
   const [showHotspots, setShowHotspots] = useState(false);
@@ -549,11 +573,21 @@ export function InteractiveDeviceShowcase() {
   const androidScreen = ANDROID_SCREENS[androidKey] ?? ANDROID_SCREENS.home;
   const watchScreen = WATCH_SCREENS[watchKey] ?? WATCH_SCREENS.approval;
 
+  const bezelShadowClass =
+    theme === 'dark'
+      ? 'border-[#242E45] bg-[#06070A] shadow-[0_24px_54px_-14px_rgba(0,0,0,0.78)]'
+      : 'border-[#0B0E17]/20 bg-[#0B0E17] shadow-[0_22px_48px_-14px_rgba(11,14,23,0.28)]';
+
+  const centerBezelClass =
+    theme === 'dark'
+      ? 'border-[#8EB4FF]/35 bg-[#06070A] shadow-[0_24px_56px_-12px_rgba(37,92,230,0.22)]'
+      : 'border-[#255CE6]/35 bg-[#0B0E17] shadow-[0_22px_50px_-12px_rgba(37,92,230,0.22)]';
+
   return (
     <section className="mx-auto max-w-5xl px-4 pb-16 sm:px-6">
-      {/* Mobile-Only Device Switcher (prevents endless vertical scrolling on phones) */}
+      {/* Mobile-Only Device Switcher */}
       <div className="mb-4 flex justify-center md:hidden">
-        <div className="inline-flex rounded-xl border border-obsidian-700 bg-obsidian-850 p-1">
+        <div className="inline-flex rounded-xl border border-brand-border bg-brand-card p-1">
           {(
             [
               { id: 'ios', label: 'iOS' },
@@ -567,8 +601,8 @@ export function InteractiveDeviceShowcase() {
               onClick={() => setMobileDevice(tab.id)}
               className={`touch-manipulation rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors ${
                 mobileDevice === tab.id
-                  ? 'bg-obsidian-800 text-white shadow-sm'
-                  : 'text-slate-400'
+                  ? 'bg-brand-pillBg text-brand-pillFg shadow-sm'
+                  : 'text-brand-inkSec'
               }`}
             >
               {tab.label}
@@ -577,10 +611,10 @@ export function InteractiveDeviceShowcase() {
         </div>
       </div>
 
-      {/* Interactive Hint & Controls */}
+      {/* Interactive Hint & Controls (incl. Live Obsidian Dark / Ion Porcelain Light Demo Switcher) */}
       <div className="mb-6 flex flex-wrap items-center justify-center gap-2">
-        <span className="inline-flex items-center gap-2 rounded-full border border-obsidian-700 bg-obsidian-850 px-3.5 py-1.5 text-xs text-slate-300">
-          <Pointer className="h-3.5 w-3.5 text-blue-400" />
+        <span className="inline-flex items-center gap-2 rounded-full border border-brand-border bg-brand-card px-3.5 py-1.5 text-xs text-brand-inkSec">
+          <Pointer className="h-3.5 w-3.5 text-brand-accentText" />
           <span className="hidden md:inline">
             {isZh
               ? '移入设备查看可点区域，体验真实 App 交互'
@@ -593,11 +627,32 @@ export function InteractiveDeviceShowcase() {
 
         <button
           type="button"
+          onClick={toggleTheme}
+          className="inline-flex touch-manipulation items-center gap-1.5 rounded-full border border-brand-border bg-brand-card px-3 py-1.5 text-xs font-medium text-brand-inkSec transition-colors hover:border-brand-borderStrong hover:text-brand-ink"
+        >
+          {theme === 'dark' ? (
+            <Sun className="h-3 w-3 text-brand-accentText" />
+          ) : (
+            <Moon className="h-3 w-3 text-brand-accentText" />
+          )}
+          <span>
+            {theme === 'dark'
+              ? isZh
+                ? '预览冰川白亮色'
+                : 'Preview Porcelain Light'
+              : isZh
+                ? '切回曜石黑主调'
+                : 'Back to Obsidian Dark'}
+          </span>
+        </button>
+
+        <button
+          type="button"
           onClick={() => setShowHotspots((v) => !v)}
           className={`inline-flex touch-manipulation items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors ${
             showHotspots
-              ? 'border-blue-500/60 bg-blue-500/15 text-blue-300'
-              : 'border-obsidian-700 bg-obsidian-850 text-slate-300 hover:border-slate-500 hover:text-white'
+              ? 'border-brand-accentBorder bg-brand-accentSoft text-brand-accentText'
+              : 'border-brand-border bg-brand-card text-brand-inkSec hover:border-brand-borderStrong hover:text-brand-ink'
           }`}
         >
           <Eye className="h-3 w-3" />
@@ -608,7 +663,7 @@ export function InteractiveDeviceShowcase() {
           <button
             type="button"
             onClick={resetAll}
-            className="inline-flex touch-manipulation items-center gap-1.5 rounded-full border border-obsidian-700 bg-obsidian-850 px-3 py-1.5 text-xs font-medium text-slate-300 transition-colors hover:border-slate-500 hover:text-white"
+            className="inline-flex touch-manipulation items-center gap-1.5 rounded-full border border-brand-border bg-brand-card px-3 py-1.5 text-xs font-medium text-brand-inkSec transition-colors hover:border-brand-borderStrong hover:text-brand-ink"
           >
             <RotateCcw className="h-3 w-3" />
             <span>{isZh ? '重置' : 'Reset'}</span>
@@ -616,12 +671,13 @@ export function InteractiveDeviceShowcase() {
         )}
       </div>
 
-      {/* Responsive Showcase: 1 large active device on mobile, 3 tight devices side-by-side on desktop */}
+      {/* Responsive Showcase */}
       <div className="flex flex-col items-center justify-center gap-5 md:flex-row md:items-end lg:gap-7">
         {/* iOS */}
         <figure className={`flex-col items-center ${mobileDevice === 'ios' ? 'flex' : 'hidden md:flex'}`}>
           <InteractiveScreen
             screen={iosScreen}
+            preferLightScreen={preferLightScreen}
             onNavigate={(target) => {
               setIosDecision(null);
               setIosKey(target);
@@ -631,10 +687,10 @@ export function InteractiveDeviceShowcase() {
             onClearDecision={() => setIosDecision(null)}
             showHotspots={showHotspots}
             isZh={isZh}
-            frameClass="overflow-hidden rounded-[2.1rem] border-2 border-obsidian-700 bg-black p-1.5 shadow-2xl shadow-black/60"
+            frameClass={`overflow-hidden rounded-[2.1rem] border-2 p-1.5 ${bezelShadowClass}`}
             imgClass="w-[280px] rounded-[1.7rem] md:w-[238px] md:rounded-[1.6rem]"
           />
-          <figcaption className="mt-3 text-xs font-medium text-slate-400">
+          <figcaption className="mt-3 text-xs font-medium text-brand-inkSec">
             {isZh ? iosScreen.labelZh : iosScreen.labelEn}
           </figcaption>
           <QuickPillBar
@@ -652,6 +708,7 @@ export function InteractiveDeviceShowcase() {
         <figure className={`flex-col items-center ${mobileDevice === 'android' ? 'flex' : 'hidden md:flex'}`}>
           <InteractiveScreen
             screen={androidScreen}
+            preferLightScreen={preferLightScreen}
             onNavigate={(target) => {
               setAndroidDecision(null);
               setAndroidKey(target);
@@ -661,10 +718,10 @@ export function InteractiveDeviceShowcase() {
             onClearDecision={() => setAndroidDecision(null)}
             showHotspots={showHotspots}
             isZh={isZh}
-            frameClass="overflow-hidden rounded-[2.1rem] border-2 border-blue-500/30 bg-black p-1.5 shadow-2xl shadow-blue-950/30"
+            frameClass={`overflow-hidden rounded-[2.1rem] border-2 p-1.5 ${centerBezelClass}`}
             imgClass="w-[280px] rounded-[1.7rem] md:w-[238px] md:rounded-[1.6rem]"
           />
-          <figcaption className="mt-3 text-xs font-medium text-slate-400">
+          <figcaption className="mt-3 text-xs font-medium text-brand-inkSec">
             {isZh ? androidScreen.labelZh : androidScreen.labelEn}
           </figcaption>
           <QuickPillBar
@@ -682,13 +739,14 @@ export function InteractiveDeviceShowcase() {
         <figure className={`flex-col items-center ${mobileDevice === 'watch' ? 'flex' : 'hidden md:flex'}`}>
           <InteractiveScreen
             screen={watchScreen}
+            preferLightScreen={false}
             onNavigate={setWatchKey}
             showHotspots={showHotspots}
             isZh={isZh}
-            frameClass="overflow-hidden rounded-[2.35rem] border-2 border-obsidian-700 bg-black p-2 shadow-2xl shadow-black/60"
+            frameClass={`overflow-hidden rounded-[2.35rem] border-2 p-2 ${bezelShadowClass}`}
             imgClass="w-[220px] rounded-[1.85rem] md:w-[190px] md:rounded-[1.75rem]"
           />
-          <figcaption className="mt-3 text-xs font-medium text-slate-400">
+          <figcaption className="mt-3 text-xs font-medium text-brand-inkSec">
             {isZh ? watchScreen.labelZh : watchScreen.labelEn}
           </figcaption>
           <QuickPillBar
