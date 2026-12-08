@@ -8022,8 +8022,8 @@ class AndroidInteractiveE2eTest {
 
         try {
             composeRule.setContent {
-                AntigravityTheme(darkTheme = true) {
-                    CascadeChatScreen(
+                dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                    dev.antigravity.android.ui.chat.CascadeChatScreen(
                         coordinator = coordinator,
                         onBack = {},
                         onOpenDiffReview = {},
@@ -8034,6 +8034,7 @@ class AndroidInteractiveE2eTest {
                         onOpenSideQuestion = {},
                         onOpenSwarmBoard = {},
                         onOpenVoiceMode = {},
+                        onBiometricPrompt = { _, onSuccess -> onSuccess() },
                     )
                 }
             }
@@ -8073,7 +8074,7 @@ class AndroidInteractiveE2eTest {
             composeRule.onNodeWithTag("answer-question-modal-sheet").assertDoesNotExist()
             val dispatched = coordinator.chatState.value.lastDispatchedInteraction?.askQuestion
             assertEquals(listOf("opt_dry_run"), dispatched?.selectedOptions)
-            assertEquals("Also send macOS alert", dispatched?.customWriteIn)
+            assertEquals("Also send macOS alert", dispatched?.customResponse)
             assertEquals(
                 CortexStepStatus.DONE,
                 coordinator.chatState.value.stepsByCascadeId[cid]?.first { it.stepIndex == 12 }?.status,
