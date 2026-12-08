@@ -1,0 +1,97 @@
+import { useEffect, useState } from 'react';
+import { Footer } from './components/Footer';
+import { Navbar } from './components/Navbar';
+import { I18nProvider, useI18n } from './i18n';
+import { ChangelogPage } from './pages/ChangelogPage';
+import { HomePage } from './pages/HomePage';
+import { PrivacyPage } from './pages/PrivacyPage';
+import { SupportPage } from './pages/SupportPage';
+
+function normalizePath(pathname: string): string {
+  const clean = pathname.replace(/\/+$/, '') || '/';
+  if (
+    clean === '/changelog' ||
+    clean === '/privacy' ||
+    clean === '/support' ||
+    clean === '/terms'
+  ) {
+    return clean;
+  }
+  return '/';
+}
+
+function AppShell() {
+  const { t } = useI18n();
+  const [path, setPath] = useState<string>(() =>
+    typeof window !== 'undefined' ? normalizePath(window.location.pathname) : '/',
+  );
+
+  const navigate = (nextPath: string) => {
+    const normalized = normalizePath(nextPath);
+    if (normalized !== path) {
+      window.history.pushState({}, '', normalized);
+      setPath(normalized);
+    }
+    if (normalized === '/terms') {
+      requestAnimationFrame(() => {
+        document.getElementById('terms')?.scrollIntoView({ behavior: 'smooth' });
+      });
+    } else {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
+
+  useEffect(() => {
+    const onPopState = () => setPath(normalizePath(window.location.pathname));
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  useEffect(() => {
+    if (path === '/changelog') {
+      document.title = t.meta.changelogTitle;
+    } else if (path === '/privacy') {
+      document.title = t.meta.privacyTitle;
+    } else if (path === '/support' || path === '/terms') {
+      document.title = t.meta.supportTitle;
+    } else {
+      document.title = t.meta.siteTitle;
+    }
+  }, [path, t]);
+
+  useEffect(() => {
+    if (path === '/terms') {
+      const timer = window.setTimeout(() => {
+        document.getElementById('terms')?.scrollIntoView({ behavior: 'smooth' });
+      }, 60);
+      return () => window.clearTimeout(timer);
+    }
+    return undefined;
+  }, [path]);
+
+  return (
+    <div className="flex min-h-screen flex-col">
+      <Navbar currentPath={path} onNavigate={navigate} />
+      <main className="flex-1">
+        {path === '/changelog' ? (
+          <ChangelogPage />
+        ) : path === '/privacy' ? (
+          <PrivacyPage />
+        ) : path === '/support' || path === '/terms' ? (
+          <SupportPage onNavigate={navigate} />
+        ) : (
+          <HomePage />
+        )}
+      </main>
+      <Footer onNavigate={navigate} />
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <I18nProvider>
+      <AppShell />
+    </I18nProvider>
+  );
+}

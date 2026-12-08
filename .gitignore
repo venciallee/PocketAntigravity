@@ -35,4 +35,8 @@ gha-creds-*.json
 .tmp-builtin-skills/
 verification/output/perf/
 
+# Web frontend (apps/web)
+apps/web/node_modules/
+apps/web/dist/
+
 
