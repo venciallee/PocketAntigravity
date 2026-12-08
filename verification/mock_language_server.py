@@ -1644,7 +1644,7 @@ class LiveMockServer:
                         {
                             "workspaceInfos": [
                                 {
-                                    "workspaceUri": "file:///Users/wl/code/ledger-svc",
+                                    "workspaceUri": "file:///Users/dev/code/ledger-svc",
                                     "displayName": "ledger-svc",
                                     "activeBranch": "main",
                                 },

@@ -812,22 +812,13 @@ public struct StepInlineApprovalCardView: View {
                     }
                 }
 
-                // Scrollable, selectable monospaced target/command box (never hard-truncated)
-                ScrollView(.vertical, showsIndicators: true) {
-                    Text(info.detail)
-                        .font(.system(size: 12.5, design: .monospaced))
-                        .foregroundStyle(AntigravityTheme.inkReading)
-                        .lineSpacing(2.5)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 9)
-                }
-                .frame(maxHeight: 104)
-                .background(AntigravityTheme.surfaceCodeBlock, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
+                // Scrollable, selectable monospaced target/command box (never collapses in safeAreaInset)
+                ApprovalScrollableCodeBox(
+                    text: info.detail,
+                    lineSpacing: 2.5,
+                    horizontalPadding: 11,
+                    verticalPadding: 9,
+                    maxHeight: 104
                 )
 
                 VStack(spacing: 4) {
@@ -1028,6 +1019,67 @@ public struct StepInlineApprovalCardView: View {
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("card-step-approval-\(step.stepIndex)")
         }
+    }
+}
+
+/// Single-pass self-sizing scrollable code box for approval cards.
+/// Uses a hidden `.fixedSize(horizontal: false, vertical: true)` text anchor capped at `maxHeight`
+/// so short commands grow naturally to their content height and long commands cap cleanly with
+/// vertical scrolling — never collapsing to near-zero height inside `safeAreaInset` or `UIHostingController`.
+internal struct ApprovalScrollableCodeBox: View {
+    let text: String
+    let lineSpacing: CGFloat
+    let horizontalPadding: CGFloat
+    let verticalPadding: CGFloat
+    let maxHeight: CGFloat
+
+    init(
+        text: String,
+        lineSpacing: CGFloat = 2.5,
+        horizontalPadding: CGFloat = 11,
+        verticalPadding: CGFloat = 9,
+        maxHeight: CGFloat = 104
+    ) {
+        self.text = text
+        self.lineSpacing = lineSpacing
+        self.horizontalPadding = horizontalPadding
+        self.verticalPadding = verticalPadding
+        self.maxHeight = maxHeight
+    }
+
+    private var formattedText: some View {
+        Text(text)
+            .font(.system(size: 12.5, design: .monospaced))
+            .foregroundStyle(AntigravityTheme.inkReading)
+            .lineSpacing(lineSpacing)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, horizontalPadding)
+            .padding(.vertical, verticalPadding)
+    }
+
+    var body: some View {
+        formattedText
+            .hidden()
+            .accessibilityHidden(true)
+            .frame(minHeight: 36, maxHeight: maxHeight, alignment: .topLeading)
+            .clipped()
+            .overlay {
+                ScrollView(.vertical, showsIndicators: true) {
+                    formattedText
+                        .textSelection(.enabled)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+            }
+            .background(
+                AntigravityTheme.surfaceCodeBlock,
+                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 }
 
