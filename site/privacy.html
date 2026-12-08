@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Privacy Policy — Pocket AGY (PocketAntigravity)</title>
+  <meta name="description" content="Privacy Policy for Pocket AGY (com.thousandtimes.pocketagy) on iOS, watchOS, and Android. Zero developer data collection." />
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #ffffff;
+      --surface: #f6f8fa;
+      --border: #d0d7de;
+      --text: #1f2328;
+      --muted: #59636e;
+      --accent: #0969da;
+      --accent-soft: #ddf4ff;
+      --radius: 12px;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0d1117;
+        --surface: #161b22;
+        --border: #30363d;
+        --text: #e6edf3;
+        --muted: #8b949e;
+        --accent: #58a6ff;
+        --accent-soft: #13233a;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.7;
+      -webkit-font-smoothing: antialiased;
+    }
+    .container {
+      max-width: 820px;
+      margin: 0 auto;
+      padding: 36px 20px 72px;
+    }
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding-bottom: 20px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 28px;
+    }
+    .topbar a {
+      text-decoration: none;
+      color: var(--accent);
+      background: var(--accent-soft);
+      padding: 7px 14px;
+      border-radius: 999px;
+      font-size: 0.9rem;
+      font-weight: 500;
+    }
+    h1 { font-size: 1.7rem; margin: 0 0 12px; letter-spacing: -0.02em; }
+    h2 { font-size: 1.25rem; margin: 32px 0 12px; padding-top: 8px; }
+    h3 { font-size: 1.05rem; margin: 24px 0 10px; }
+    .meta {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px 18px;
+      font-size: 0.92rem;
+      color: var(--muted);
+      margin-bottom: 24px;
+    }
+    .meta strong { color: var(--text); }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 16px 0 24px;
+      font-size: 0.92rem;
+    }
+    th, td {
+      border: 1px solid var(--border);
+      padding: 10px 12px;
+      text-align: left;
+      vertical-align: top;
+    }
+    th { background: var(--surface); }
+    ul, ol { padding-left: 20px; }
+    li { margin-bottom: 8px; }
+    a { color: var(--accent); }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.88em;
+      background: var(--surface);
+      padding: 2px 6px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+    }
+    .divider {
+      margin: 44px 0 36px;
+      border-top: 2px solid var(--border);
+      padding-top: 28px;
+    }
+    footer {
+      margin-top: 48px;
+      padding-top: 20px;
+      border-top: 1px solid var(--border);
+      color: var(--muted);
+      font-size: 0.86rem;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="topbar">
+      <a href="./">← Support / 技术支持主页</a>
+      <a href="#zh-cn">跳至中文版 ↓</a>
+    </div>
+
+    <h1>Privacy Policy — Pocket AGY (PocketAntigravity)</h1>
+    <div class="meta">
+      <div><strong>Effective Date:</strong> December 4, 2026</div>
+      <div><strong>Applies to:</strong> Pocket AGY for iOS / watchOS (<code>com.thousandtimes.pocketagy</code>) and Pocket AGY for Android (<code>com.thousandtimes.pocketagy</code>)</div>
+      <div><strong>Project Repository:</strong> <a href="https://github.com/venciallee/PocketAntigravity" rel="noopener noreferrer">https://github.com/venciallee/PocketAntigravity</a></div>
+    </div>
+
+    <h2>1. Summary (Zero Developer Data Collection)</h2>
+    <p><strong>Pocket AGY</strong> is an independent, open-source third-party companion client for user-managed Antigravity Desktop and Cloud sessions.</p>
+    <ul>
+      <li><strong>No developer-operated servers:</strong> The Pocket AGY maintainers do <strong>not</strong> operate any backend servers, proxy servers, telemetry pipelines, analytics services, crash-reporting SDKs, or advertising networks.</li>
+      <li><strong>No personal data sold or shared:</strong> We never collect, sell, rent, or transfer your personal data, prompts, code diffs, or credentials to third parties.</li>
+      <li><strong>Direct user-controlled connections only:</strong> All network requests go <strong>directly</strong> from your device to the endpoint you explicitly pair (your own Desktop host over LAN/Tailscale/Companion Bridge, or your authenticated Antigravity Cloud Relay session).</li>
+    </ul>
+
+    <h2>2. Data Stored Locally on Your Device</h2>
+    <p>To maintain your session and preferences, Pocket AGY stores the following information <strong>strictly on your device</strong>:</p>
+    <table>
+      <thead>
+        <tr>
+          <th>Data Type</th>
+          <th>Storage Mechanism</th>
+          <th>Purpose</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>Host pairing endpoints, CSRF tokens, TLS certificate fingerprints, and session cookies</td>
+          <td><strong>iOS / watchOS:</strong> Apple Keychain (<code>kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly</code>)<br /><strong>Android:</strong> Android Keystore + Google Tink AEAD encryption (<code>android:allowBackup="false"</code>)</td>
+          <td>Authenticate directly to your paired Antigravity host or Cloud Relay without re-pairing on every launch.</td>
+        </tr>
+        <tr>
+          <td>Cached conversation summaries, workspace metadata, and UI preferences (theme, language, display options)</td>
+          <td>Local app sandbox preferences &amp; projection cache</td>
+          <td>Fast cold-start rendering, offline read access, and remembering your display settings.</td>
+        </tr>
+        <tr>
+          <td>Pending offline outbox messages</td>
+          <td>Local app sandbox storage</td>
+          <td>Retry unsent user prompts when your network reconnects.</td>
+        </tr>
+      </tbody>
+    </table>
+    <p>None of this locally stored data is ever transmitted to the Pocket AGY maintainers.</p>
+
+    <h2>3. Permissions We Request &amp; Why</h2>
+    <p>Every sensitive device permission is requested <strong>just in time</strong> and is optional (declining still allows manual pairing, typing, or Offline Demo Mode):</p>
+    <ul>
+      <li><strong>Camera (<code>CAMERA</code> / <code>NSCameraUsageDescription</code>):</strong> Used solely to scan Remote Control pairing QR codes on-device. Camera frames are processed locally and are never saved, uploaded, or shared.</li>
+      <li><strong>Microphone &amp; Speech Recognition (<code>RECORD_AUDIO</code> / <code>NSMicrophoneUsageDescription</code> / <code>NSSpeechRecognitionUsageDescription</code>):</strong> Used solely when you actively tap the voice dictation control to transcribe spoken prompts into the composer. Pocket AGY never records audio in the background.</li>
+      <li><strong>Notifications &amp; Foreground Service (<code>POST_NOTIFICATIONS</code>, <code>POST_PROMOTED_NOTIFICATIONS</code>, <code>FOREGROUND_SERVICE_DATA_SYNC</code>):</strong> Used solely while a user-initiated agent run is active to display live progress updates and interactive approval prompts on the lock screen or notification shade (Android 16 Live Updates / iOS Live Activities).</li>
+      <li><strong>Local Network (<code>NSLocalNetworkUsageDescription</code>):</strong> Used on iOS when connecting directly to your self-hosted Antigravity Desktop or Companion Bridge on your LAN or Tailscale network.</li>
+    </ul>
+
+    <h2>4. Third-Party Services You Choose to Connect</h2>
+    <p>
+      When you explicitly pair with <strong>Google Cloud Relay (<code>antigravity.google.com</code>)</strong> or sign in through the embedded sign-in flow, your device communicates directly with Google's infrastructure under <a href="https://policies.google.com/privacy" rel="noopener noreferrer">Google's Privacy Policy</a>. Pocket AGY strips non-authentication analytics/advertising cookies and retains only the minimal session authentication headers locally inside your device's encrypted Keystore/Keychain. When you choose to authorize offline Cloud Automations ("Connect an account"), Pocket AGY strictly validates and opens Google's official consent URL (<code>https://accounts.google.com/...</code>) directly in your device's system browser; the OAuth callback is handled exclusively by Google's backend and Pocket AGY never intercepts, receives, or stores that OAuth token.
+    </p>
+    <p>When you use <strong>Offline Demo Mode</strong>, Pocket AGY loads deterministic local sample fixtures with <strong>zero network activity</strong>.</p>
+
+    <h2>5. Data Retention &amp; Deletion</h2>
+    <ol>
+      <li><strong>In-App Sign Out &amp; Wipe:</strong> Open <strong>Settings → More → Sign Out &amp; Disconnect Host</strong> to immediately delete all saved host credentials, session cookies, CSRF tokens, TLS pins, and cached projections from your device.</li>
+      <li><strong>Full Removal:</strong> Uninstalling Pocket AGY removes all remaining local app sandbox files and preferences. Because Pocket AGY operates no developer servers, no remote data remains to be deleted.</li>
+    </ol>
+
+    <h2>6. Children's Privacy</h2>
+    <p>Pocket AGY is a software developer utility not directed to children under the age of 13 (or the applicable minimum digital consent age in your jurisdiction). We do not knowingly collect personal information from children.</p>
+
+    <h2>7. Independent Client &amp; Trademark Notice</h2>
+    <p>Pocket AGY is an independent, unofficial open-source companion application and is <strong>not affiliated with, endorsed by, or sponsored by Google LLC</strong>. "Google" and "Antigravity" are trademarks of Google LLC, referenced strictly to describe protocol interoperability.</p>
+
+    <h2>8. Contact &amp; Policy Updates</h2>
+    <p>If you have privacy questions, data-handling inquiries, or security reports, please reach out via <a href="https://github.com/venciallee/PocketAntigravity/issues" rel="noopener noreferrer">GitHub Issues</a>.</p>
+
+    <section id="zh-cn" class="divider" lang="zh-CN">
+      <h1>隐私政策 — Pocket AGY（中文版）</h1>
+      <div class="meta">
+        <div><strong>生效日期：</strong>2026 年 12 月 4 日</div>
+        <div><strong>适用范围：</strong>Pocket AGY iOS / watchOS 客户端与 Android 客户端（<code>com.thousandtimes.pocketagy</code>）</div>
+      </div>
+
+      <h3>1. 核心承诺（开发者零收集）</h3>
+      <ul>
+        <li><strong>无开发者后端服务器：</strong>Pocket AGY 为独立开源第三方伴侣客户端，项目维护者不运营任何后端服务器，不接入任何第三方统计分析、广告或崩溃追踪 SDK。</li>
+        <li><strong>不收集、不出售、不共享个人数据：</strong>你的提示词、代码差异、会话记录和认证凭据均只在你的设备与你自己选择配对的主机（局域网 / Tailscale / Companion Bridge 或 Google Cloud Relay）之间直接传输。</li>
+      </ul>
+
+      <h3>2. 本地存储与加密</h3>
+      <ul>
+        <li>主机端点、CSRF 令牌、TLS 证书指纹及中继会话凭据均仅保存在本机硬件级加密存储中（iOS 使用系统 Keychain；Android 使用 Android Keystore + Tink AEAD 加密且关闭自动云备份 <code>allowBackup="false"</code>）。</li>
+        <li>授权云端离线自动化任务时，应用仅对官方授权地址（<code>https://accounts.google.com/...</code>）执行严格白名单校验并在系统浏览器中打开，OAuth 回调由 Google 服务端直接完成，本应用不拦截、接收或保存该 OAuth 令牌。</li>
+        <li>会话列表缓存、界面主题与语言偏好仅存于应用本地沙盒，不会上传至任何第三方服务器。</li>
+      </ul>
+
+      <h3>3. 权限用途说明</h3>
+      <ul>
+        <li><strong>相机：</strong>仅在用户主动扫码配对时于本机识别远程控制二维码，不保存或上传任何图像。</li>
+        <li><strong>麦克风与语音识别：</strong>仅在用户主动点击语音输入时用于将口述内容转写为提示词，绝不后台录音。</li>
+        <li><strong>通知与前台服务：</strong>仅在用户主动触发代理任务运行时，用于实时展示运行进度与审批门控提醒。</li>
+        <li><strong>本地网络（iOS）：</strong>仅用于直连局域网或 Tailscale 中的自有主机或 Companion Bridge。</li>
+      </ul>
+
+      <h3>4. 离线演示模式</h3>
+      <p>在未配对任何电脑的情况下选择 <strong>「离线体验演示模式（Try Offline Demo）」</strong> 时，应用完全加载本地内置示例数据，不产生任何网络请求。</p>
+
+      <h3>5. 数据删除</h3>
+      <p>你随时可在应用内 <strong>设置 → 更多 → 退出登录并断开主机</strong> 一键清空本机全部凭据、Cookie 与缓存；卸载应用即可彻底清除全部本地数据。</p>
+
+      <h3>6. 独立第三方声明与联系方式</h3>
+      <p>Pocket AGY 为独立开源第三方伴侣应用，与 Google LLC 无隶属、合作或官方背书关系。“Google” 与 “Antigravity” 为 Google LLC 的商标。隐私与安全问题请通过 <a href="https://github.com/venciallee/PocketAntigravity/issues" rel="noopener noreferrer">GitHub Issues</a> 联系。</p>
+    </section>
+
+    <footer>
+      <p><a href="./">← Back to Support / 返回技术支持主页</a> · <a href="https://github.com/venciallee/PocketAntigravity" rel="noopener noreferrer">PocketAntigravity on GitHub</a></p>
+    </footer>
+  </div>
+</body>
+</html>
