@@ -124,7 +124,7 @@ extension AntigravitySessionStore {
             customizationsPresentationScope = .project(
                 projectId: "ledger-svc",
                 projectName: "ledger-svc",
-                workspaceUri: "file:///Users/wl/code/ledger-svc",
+                workspaceUri: "file:///Users/dev/code/ledger-svc",
                 originInstanceUuid: "macbook-pro-local",
                 isCloud: false
             )
@@ -171,7 +171,7 @@ extension AntigravitySessionStore {
                 id: "ledger-svc",
                 name: "ledger-svc",
                 pathDisplay: "~/code/ledger-svc",
-                workspaceUri: "file:///Users/wl/code/ledger-svc",
+                workspaceUri: "file:///Users/dev/code/ledger-svc",
                 runtime: .macBookPro,
                 hostName: "MacBook Pro",
                 activeBranch: "main",
@@ -195,7 +195,7 @@ extension AntigravitySessionStore {
 
         let workspaces: [WorkspaceInfo] = [
             WorkspaceInfo(
-                workspaceUri: "file:///Users/wl/code/ledger-svc",
+                workspaceUri: "file:///Users/dev/code/ledger-svc",
                 displayName: "ledger-svc",
                 activeBranch: "main",
                 worktrees: ["main", "feat/ratelimit", "fix/settlement-clock"],
@@ -227,7 +227,7 @@ extension AntigravitySessionStore {
                 cascadeId: "cas-rate-limiter",
                 title: "Add rate limiter to /transfers",
                 projectSlug: "ledger-svc",
-                workspaceUri: "file:///Users/wl/code/ledger-svc",
+                workspaceUri: "file:///Users/dev/code/ledger-svc",
                 branchName: "main",
                 status: .inProgress,
                 stepCount: 28,
@@ -249,7 +249,7 @@ extension AntigravitySessionStore {
                 cascadeId: "cas-flaky-settlement",
                 title: "Fix flaky TestSettlementBatch",
                 projectSlug: "ledger-svc",
-                workspaceUri: "file:///Users/wl/code/ledger-svc",
+                workspaceUri: "file:///Users/dev/code/ledger-svc",
                 branchName: "main",
                 status: .waiting,
                 stepCount: 12,
@@ -292,7 +292,7 @@ extension AntigravitySessionStore {
                 cascadeId: "cas-upgrade-go",
                 title: "Upgrade to Go 1.25",
                 projectSlug: "ledger-svc",
-                workspaceUri: "file:///Users/wl/code/ledger-svc",
+                workspaceUri: "file:///Users/dev/code/ledger-svc",
                 branchName: "main",
                 status: .done,
                 stepCount: 31,
@@ -334,7 +334,7 @@ extension AntigravitySessionStore {
                 cascadeId: "cas-idempotency-payouts",
                 title: "Idempotency keys for payouts",
                 projectSlug: "ledger-svc",
-                workspaceUri: "file:///Users/wl/code/ledger-svc",
+                workspaceUri: "file:///Users/dev/code/ledger-svc",
                 branchName: "main",
                 status: .done,
                 stepCount: 45,
@@ -376,7 +376,7 @@ extension AntigravitySessionStore {
                 cascadeId: "cas-audit-log-admin",
                 title: "Audit log for admin actions",
                 projectSlug: "ledger-svc",
-                workspaceUri: "file:///Users/wl/code/ledger-svc",
+                workspaceUri: "file:///Users/dev/code/ledger-svc",
                 branchName: "main",
                 status: .waiting,
                 stepCount: 3,
@@ -395,7 +395,7 @@ extension AntigravitySessionStore {
                 cascadeId: "cas-pgx-v5-migration",
                 title: "Migrate settlement store to pgx v5",
                 projectSlug: "ledger-svc",
-                workspaceUri: "file:///Users/wl/code/ledger-svc",
+                workspaceUri: "file:///Users/dev/code/ledger-svc",
                 branchName: "main",
                 status: .done,
                 stepCount: 37,
@@ -665,7 +665,7 @@ extension AntigravitySessionStore {
                 status: .done,
                 createdAt: baseNow.addingTimeInterval(-140),
                 viewFile: ViewFilePayload(
-                    fileUri: "file:///Users/wl/code/ledger-svc/internal/router/transfers.go",
+                    fileUri: "file:///Users/dev/code/ledger-svc/internal/router/transfers.go",
                     startLine: 1,
                     endLine: 96,
                     totalLines: 148
@@ -678,7 +678,7 @@ extension AntigravitySessionStore {
                 status: .done,
                 createdAt: baseNow.addingTimeInterval(-95),
                 codeAction: CodeActionPayload(
-                    targetFileUri: "file:///Users/wl/code/ledger-svc/internal/middleware/ratelimit.go",
+                    targetFileUri: "file:///Users/dev/code/ledger-svc/internal/middleware/ratelimit.go",
                     description: "Add per-tenant sync.Mutex and configurable BucketTTL to Limiter.Allow",
                     additions: 96,
                     deletions: 4,
@@ -996,11 +996,11 @@ extension AntigravitySessionStore {
         store.customizations = CustomizationsCatalog.defaultCatalog
         store.customizationsLoadPhase = .loaded
         store.customizationsHostName = macHost.hostname
-        store.customizationsScopeKey = "project:file:///Users/wl/code/ledger-svc"
+        store.customizationsScopeKey = "project:file:///Users/dev/code/ledger-svc"
         store.customizationsPresentationScope = .project(
             projectId: "ledger-svc",
             projectName: "ledger-svc",
-            workspaceUri: "file:///Users/wl/code/ledger-svc",
+            workspaceUri: "file:///Users/dev/code/ledger-svc",
             originInstanceUuid: "macbook-pro-local",
             isCloud: false
         )
@@ -1023,7 +1023,7 @@ extension AntigravitySessionStore {
                 id: "chip-ratelimit",
                 kind: .fileMention,
                 label: "@ratelimit.go",
-                targetUri: "file:///Users/wl/code/ledger-svc/internal/middleware/ratelimit.go"
+                targetUri: "file:///Users/dev/code/ledger-svc/internal/middleware/ratelimit.go"
             )
         ]
         store.composerDraftText = "Use 1000/s instead — staging is smaller than prod."

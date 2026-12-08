@@ -777,7 +777,7 @@ public enum AntigravityCloudDetector {
                 .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             return isNoProjectSlug(tail)
         }
-        if lower == "file:///users/wl/code/workspace" {
+        if lower == "file:///users/dev/code/workspace" {
             return true
         }
         let fsPath: String?
