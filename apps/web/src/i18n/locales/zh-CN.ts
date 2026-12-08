@@ -4,16 +4,16 @@ export const zhCN: TranslationSchema = {
   meta: {
     siteTitle: 'PocketIon — Antigravity 原生移动客户端',
     siteDescription:
-      '你的个人研发 Agent，原生支持 Google Antigravity。MIT 开源 iOS、Apple Watch 与 Android 客户端，支持灵动岛、Diff 评审与生物识别审批。',
+      '你的个人研发 Agent，支持连接 Google Antigravity。MIT 开源 iOS、Apple Watch 与 Android 原生客户端。',
     changelogTitle: '更新日志 — PocketIon',
     changelogDescription:
       'PocketIon iOS、Apple Watch 与 Android 三端的版本发布记录、更新说明与实机截图。',
     privacyTitle: '隐私政策 — PocketIon',
     privacyDescription:
-      'PocketIon 零开发者数据收集隐私政策：无后端服务器、无广告追踪，凭据仅存于系统 Keychain 与 Android Keystore。',
+      'Make Things Simple and Safe：PocketIon 隐私政策，永无广告，凭据仅加密存于系统 Keychain 与 Android Keystore。',
     supportTitle: '帮助与免责声明 — PocketIon',
     supportDescription:
-      'PocketIon 扫码配对指南、Official Cloud Relay 常见问题解答与独立开源客户端免责声明。',
+      'PocketIon 扫码连接指南、常见问题解答与独立开源客户端免责声明。',
   },
   nav: {
     home: '首页',
@@ -27,7 +27,7 @@ export const zhCN: TranslationSchema = {
     eyebrow: 'Your personal dev agent · works with Antigravity',
     headline: 'Native mobile app for Antigravity.',
     subtitle:
-      '扫码直连桌面端或云端 Antigravity。在 iPhone、Android 与 Apple Watch 上实时追踪灵动岛进度、评审代码 Diff 并一键安全审批命令。',
+      '扫一下二维码就能连上电脑里的 Antigravity。在手机或手表上随时看进度、查代码改动，一键允许或拒绝命令。',
     downloadIos: '下载 iOS 版',
     downloadAndroid: '下载 Android 版',
     comingSoonBadge: 'Coming soon',
@@ -36,49 +36,49 @@ export const zhCN: TranslationSchema = {
       '非官方独立开源客户端 · MIT 协议 · 与 Google LLC 无隶属关系',
     sceneTabs: {
       overview: '主页与审批',
-      details: 'Diff 与灵动岛',
+      details: '代码改动与锁屏进度',
     },
     deviceCaptions: {
-      iosApproval: 'iOS · 对话流与审批门控',
-      androidHome: 'Android · Material 3 主页',
-      watchApproval: 'Apple Watch · 抬手审批',
-      iosDiff: 'iOS · 变更文件与 Diff',
-      iosIsland: 'iOS · 灵动岛实时活动',
-      watchSessions: 'Apple Watch · 活跃会话',
+      iosApproval: 'iOS · 对话与审批',
+      androidHome: 'Android · 主页',
+      watchApproval: 'Apple Watch · 手表审批',
+      iosDiff: 'iOS · 代码改动',
+      iosIsland: 'iOS · 锁屏实时进度',
+      watchSessions: 'Apple Watch · 会话列表',
     },
     stepsTitle: '3 步快速上手',
     steps: [
       {
         number: '1',
-        title: '扫描桌面端二维码',
-        description: '在电脑端 Antigravity 中打开远程控制，展示配对二维码。',
+        title: '扫一下二维码',
+        description: '在电脑端 Antigravity 打开远程控制，用手机扫一下即可。',
       },
       {
         number: '2',
-        title: 'Official Cloud Relay',
-        description: '跨 Wi-Fi 与 5G 直连你的会话，无需配置端口或运行额外脚本。',
+        title: '随时随地连接',
+        description: 'Wi-Fi 和 5G 都能直接用，不用折腾网络，也不用装额外脚本。',
       },
       {
         number: '3',
         title: '一键安全审批',
-        description: '锁屏随时查看任务进度，通过面容、指纹或手表一键允许或拒绝命令。',
+        description: '锁屏就能看到任务进度，关键命令点一下即可允许或拒绝。',
       },
     ],
     features: [
       {
-        title: '100% 原生打造',
+        title: '纯原生体验',
         description:
-          'Swift 6 与 Jetpack Compose 原生界面，底层 KMP 共享协议层，拒绝套壳 WebView。',
+          '专为 iOS、Android 和 Apple Watch 原生打造，流畅省电不套壳。',
       },
       {
         title: 'Make Things Simple & Safe',
         description:
-          '永无广告、尽可能零统计分析，凭据仅存于系统 Keychain 与 Android Keystore。',
+          '永无广告、尽可能零统计，登录凭据只加密保存在你自己的设备上。',
       },
       {
-        title: 'MIT 协议完全开源',
+        title: 'MIT 完全开源',
         description:
-          '全部代码公开透明可审计，欢迎随时查验隐私实现或自行编译安装。',
+          '全部源码在 GitHub 公开，随时可以检查实现或自己编译安装。',
       },
     ],
     downloadModal: {
@@ -126,12 +126,12 @@ export const zhCN: TranslationSchema = {
   support: {
     pill: '帮助与故障排查',
     title: '帮助支持与免责声明',
-    subtitle: '面向 iOS 与 Android 用户的扫码配对指南、常见问题与官方反馈渠道。',
+    subtitle: '面向 iOS 与 Android 用户的扫码连接指南、常见问题与官方反馈渠道。',
     quickCards: [
       {
-        title: '扫码配对指南',
-        subtitle: 'QR 与 Official Cloud Relay',
-        description: '3 步通过 Official Cloud Relay 跨 Wi-Fi / 5G 连接你的桌面端。',
+        title: '扫码连接指南',
+        subtitle: '3 步快速连接',
+        description: '3 步跨 Wi-Fi / 5G 连接你的电脑端 Antigravity。',
         cta: '查看指南',
         href: '#guide',
       },
@@ -154,19 +154,19 @@ export const zhCN: TranslationSchema = {
     faqHeading: '常见问题',
     faqs: [
       {
-        question: '扫码后无法连接桌面端怎么办？',
+        question: '扫码后无法连接电脑端怎么办？',
         answer:
           '请确认电脑端 Antigravity 正在运行且已开启远程控制，同时手机 Wi-Fi 或 5G 网络正常，随后在设置中重新扫描新二维码即可。',
       },
       {
-        question: 'Official Cloud Relay 是怎么工作的？',
+        question: '远程连接是怎么工作的？',
         answer:
-          'PocketIon 直接使用原生 Connect-RPC 协议连接 Antigravity Official Cloud Relay，跨 Wi-Fi 与 5G 均可使用，无需桌面脚本或端口转发。',
+          'PocketIon 通过 Antigravity 官方云端中继服务直连你的会话，跨 Wi-Fi 与 5G 均可使用，无需在电脑上跑脚本或配置路由器。',
       },
       {
         question: 'Apple Watch 审批通知如何工作？',
         answer:
-          '在 iPhone 的 Watch 应用中安装 PocketIon 手表端后，进行中的任务和待审批命令会自动同步至手表，抬手即可一键允许或拒绝。',
+          '在 iPhone 的 Watch 应用中安装 PocketIon 手表端后，进行中的任务和待审批命令会自动同步到 Apple Watch，在手表上即可一键允许或拒绝。',
       },
       {
         question: '如何删除本机保存的所有凭据和缓存？',
