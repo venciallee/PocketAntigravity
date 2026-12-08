@@ -212,7 +212,6 @@ class CloudRelayReauthBannerUiTest {
             composeRule.onNodeWithTag("home-google-reauth-banner").assertIsDisplayed()
 
             rejectListWith401 = false
-            coordinator.connectionStore.handshakeHardTimeoutMs = 300L
             runBlocking {
                 runCatching { coordinator.restoreSavedSession(startSummaryStream = false) }
             }

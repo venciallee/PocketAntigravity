@@ -14340,7 +14340,7 @@ public class AntigravityKmpRpcClient(
                 .take(6)
                 .map { it.uuid }
             reachable
-        } else if (activeRelayInstance != null) {
+        } else if (activeRelayInstance != null && activeRelayInstance.status.isReachable) {
             listOf(activeRelayInstance.uuid)
         } else if (activeOrigin != null && !hasKnownRelayRoster) {
             listOf(activeOrigin)
@@ -14433,19 +14433,25 @@ public class AntigravityKmpRpcClient(
             cloudDeferred.await() to localDeferreds.map { it.await() }
         }
 
-        val (cloudItems, cloudSucceeded) = cloudResult
+        val (cloudItems, _) = cloudResult
         val localItems = mutableListOf<AutomationItem>()
-        var anyLocalSucceeded = false
         var firstLocalErr: Throwable? = null
         for (outcome in localOutcomes) {
             if (outcome.isSuccess) {
-                anyLocalSucceeded = true
                 localItems.addAll(outcome.getOrNull().orEmpty())
             } else if (firstLocalErr == null) {
                 firstLocalErr = outcome.exceptionOrNull()
             }
         }
-        if (localItems.isEmpty() && !anyLocalSucceeded && !cloudSucceeded && firstLocalErr != null) {
+        // Never swallow a real local Desktop `GetSidecars` failure into an empty list just because
+        // Direct Cloud `ListTriggers` returned 0 cloud triggers (`cloudSucceeded == true`) or
+        // a peer host returned 0 sidecars — doing so silently wipes cached local automations.
+        // Only client-side known-offline fast-skip (`503 Selected Antigravity Desktop host is offline`)
+        // may legitimately resolve to `cloudItems` (which can be empty).
+        val isLocalOfflineShortCircuit = firstLocalErr is AntigravityRpcError.HttpError &&
+            firstLocalErr.statusCode == 503 &&
+            firstLocalErr.body.contains("Selected Antigravity Desktop host is offline", ignoreCase = true)
+        if (localItems.isEmpty() && cloudItems.isEmpty() && firstLocalErr != null && !isLocalOfflineShortCircuit) {
             throw firstLocalErr
         }
 

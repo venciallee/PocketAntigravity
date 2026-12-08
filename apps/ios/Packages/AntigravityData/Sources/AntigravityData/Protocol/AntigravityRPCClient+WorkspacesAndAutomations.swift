@@ -1185,7 +1185,7 @@ extension AntigravityRPCClient {
                     .map { Optional($0.uuid) }
                 return Array(reachable)
             }
-            if let activeRelayInstance {
+            if let activeRelayInstance, activeRelayInstance.status.isReachable {
                 return [activeRelayInstance.uuid]
             }
             if let activeOrigin, !hasKnownRelayRoster {
@@ -1264,13 +1264,11 @@ extension AntigravityRPCClient {
         }
 
         var localItems: [AutomationItem] = []
-        var anyLocalSucceeded = false
         var localError: Error? = nil
 
         if localTargetUuids.count == 1 {
             do {
                 localItems = try await fetchLocalSidecars(for: localTargetUuids[0])
-                anyLocalSucceeded = true
             } catch {
                 // Only fall back to legacy `ListAutomations` on direct LAN mock/sandbox servers that don't expose `GetSidecars`.
                 if channel == .directHost && Self.isMethodUnimplementedError(error) {
@@ -1298,7 +1296,6 @@ extension AntigravityRPCClient {
             for outcome in results {
                 switch outcome {
                 case .success(let items):
-                    anyLocalSucceeded = true
                     localItems.append(contentsOf: items)
                 case .failure(let err):
                     if localError == nil {
@@ -1309,7 +1306,18 @@ extension AntigravityRPCClient {
         }
 
         let cloudTriggers = await cloudTriggersTask
-        if localItems.isEmpty && !anyLocalSucceeded && !cloudTriggers.succeeded, let localError {
+        // Never swallow a real local Desktop `GetSidecars` failure into an empty `[]` list just because
+        // Direct Cloud `ListTriggers` returned 0 cloud triggers (`succeeded == true`) or a peer host
+        // returned 0 sidecars — doing so silently wipes cached local automations to empty state.
+        // Only client-side known-offline fast-skip (`503 Selected Antigravity Desktop host is offline`)
+        // may legitimately resolve to `cloudTriggers.items` (which can be empty).
+        let isLocalOfflineShortCircuit: Bool = {
+            if case .httpError(let code, let body)? = localError as? AntigravityRPCError {
+                return code == 503 && body.localizedCaseInsensitiveContains("Selected Antigravity Desktop host is offline")
+            }
+            return false
+        }()
+        if localItems.isEmpty && cloudTriggers.items.isEmpty, let localError, !isLocalOfflineShortCircuit {
             throw localError
         }
 
