@@ -621,12 +621,12 @@ export function InteractiveDeviceShowcase() {
   };
 
   const phoneFrameBase =
-    'overflow-hidden rounded-[2.2rem] border p-1.5 ring-1 ring-inset ring-white/[0.04]';
+    'overflow-hidden rounded-[2.25rem] border p-1.5 ring-1 ring-inset ring-white/[0.10]';
   const phoneFrameClass = isDarkTheme
-    ? `${phoneFrameBase} border-white/[0.11] bg-[#07080B] shadow-[0_24px_60px_-15px_rgba(0,0,0,0.88)]`
+    ? `${phoneFrameBase} border-white/[0.16] bg-gradient-to-b from-[#1C2029] via-[#101218] to-[#08090C] shadow-[inset_0_1px_0_rgba(255,255,255,0.16),0_26px_64px_-16px_rgba(0,0,0,0.92)]`
     : `${phoneFrameBase} border-[#0B0E17]/18 bg-[#0B0E17] shadow-[0_22px_48px_-14px_rgba(11,14,23,0.26)]`;
   const centerPhoneFrameClass = isDarkTheme
-    ? `${phoneFrameBase} border-white/[0.12] md:border-white/[0.24] bg-[#07080B] shadow-[0_24px_64px_-15px_rgba(0,0,0,0.92)]`
+    ? `${phoneFrameBase} border-white/[0.24] md:border-white/[0.28] bg-gradient-to-b from-[#252A36] via-[#12151C] to-[#08090C] shadow-[inset_0_1px_0_rgba(255,255,255,0.24),0_30px_76px_-14px_rgba(0,0,0,0.95)]`
     : `${phoneFrameBase} border-[#0B0E17]/20 md:border-[#0B0E17]/32 bg-[#0B0E17] shadow-[0_24px_54px_-14px_rgba(11,14,23,0.32)]`;
   const phoneImgClass =
     'w-[276px] rounded-[1.75rem] md:h-[492px] md:w-auto md:rounded-[1.7rem]';
@@ -757,7 +757,18 @@ export function InteractiveDeviceShowcase() {
       </div>
 
       {/* 3 Same-Platform Interactive Devices Side-by-Side on Desktop (1 Active Slot on Mobile) */}
-      <div className="flex flex-col items-center justify-center gap-6 md:flex-row md:items-stretch lg:gap-8">
+      <div className="relative">
+        {isDarkTheme && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute -inset-x-6 -top-8 bottom-4 -z-10 rounded-[3rem] opacity-90"
+            style={{
+              background:
+                'radial-gradient(ellipse 68% 58% at 50% 42%, rgba(255, 255, 255, 0.065) 0%, rgba(142, 180, 255, 0.04) 42%, transparent 74%)',
+            }}
+          />
+        )}
+        <div className="flex flex-col items-center justify-center gap-6 md:flex-row md:items-stretch lg:gap-8">
         {([0, 1, 2] as const).map((slotIdx) => {
           const screenKey = activeScreenKeys[slotIdx];
           const screen =
@@ -802,6 +813,7 @@ export function InteractiveDeviceShowcase() {
             </figure>
           );
         })}
+        </div>
       </div>
     </section>
   );
