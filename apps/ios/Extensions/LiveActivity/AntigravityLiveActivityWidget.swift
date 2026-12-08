@@ -367,22 +367,42 @@ public struct AntigravityLiveActivityWidget: Widget {
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.8)
                                 .fixedSize(horizontal: true, vertical: false)
-                        } else if context.state.shouldShowLiveTimer(isStale: false), let startedAt = context.state.startedAt {
-                            Text(startedAt, style: .timer)
-                                .font(.system(size: 12, weight: .medium, design: .monospaced))
+                        } else if context.state.phase == .running {
+                            Text(
+                                context.state.compactTrailingText(isChinese: isZh)
+                                    ?? LiveActivityLocale.t("Running", "运行中", isChinese: isZh)
+                            )
+                                .font(
+                                    context.state.hasDeterminateTotal && !context.state.hasCompletedAndActiveBatch
+                                        ? .system(size: 12, weight: .semibold, design: .monospaced)
+                                        : .system(size: 11.5, weight: .semibold, design: .rounded)
+                                )
                                 .monospacedDigit()
-                                .foregroundStyle(Color.white.opacity(0.65))
-                                .multilineTextAlignment(.trailing)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.8)
-                                .frame(maxWidth: 52, alignment: .trailing)
-                        } else if context.state.phase != .waitingApproval {
-                            Text(context.state.formattedElapsed)
-                                .font(.system(size: 12, weight: .medium, design: .monospaced))
-                                .foregroundStyle(Color.white.opacity(0.65))
+                                .foregroundStyle(runningTint)
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.8)
                                 .fixedSize(horizontal: true, vertical: false)
+                        } else if context.state.phase == .completed {
+                            if let label = context.state.compactTrailingText(isChinese: isZh) {
+                                Text(label)
+                                    .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                                    .monospacedDigit()
+                                    .foregroundStyle(LiveActivityPalette.emeraldDone)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.8)
+                                    .fixedSize(horizontal: true, vertical: false)
+                            } else {
+                                HStack(spacing: 3) {
+                                    Text("+\(context.state.additions)")
+                                        .foregroundStyle(LiveActivityPalette.emeraldDone)
+                                    Text("-\(context.state.deletions)")
+                                        .foregroundStyle(LiveActivityPalette.coralDel)
+                                }
+                                .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                                .fixedSize(horizontal: true, vertical: false)
+                            }
                         }
                     }
                     .padding(.trailing, 6)
@@ -663,36 +683,20 @@ public struct AntigravityLiveActivityWidget: Widget {
                             .minimumScaleFactor(0.75)
                             .padding(.trailing, 2)
                     case .running:
-                        if let label = context.state.compactTrailingText(isChinese: isZh) {
-                            Text(label)
-                                .font(
-                                    context.state.hasDeterminateTotal && !context.state.hasCompletedAndActiveBatch
-                                        ? .system(size: 12, weight: .semibold, design: .monospaced)
-                                        : .system(size: 11.5, weight: .semibold, design: .rounded)
-                                )
-                                .monospacedDigit()
-                                .foregroundStyle(runningTint)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.75)
-                                .padding(.trailing, 2)
-                        } else if context.state.shouldShowLiveTimer(isStale: false), let startedAt = context.state.startedAt {
-                            Text(startedAt, style: .timer)
-                                .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                                .monospacedDigit()
-                                .foregroundStyle(LiveActivityPalette.periwinkle)
-                                .multilineTextAlignment(.trailing)
-                                .frame(maxWidth: 44, alignment: .trailing)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.75)
-                                .padding(.trailing, 2)
-                        } else {
-                            Text(LiveActivityLocale.t("Running", "运行中", isChinese: isZh))
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundStyle(LiveActivityPalette.periwinkle)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.75)
-                                .padding(.trailing, 2)
-                        }
+                        Text(
+                            context.state.compactTrailingText(isChinese: isZh)
+                                ?? LiveActivityLocale.t("Running", "运行中", isChinese: isZh)
+                        )
+                            .font(
+                                context.state.hasDeterminateTotal && !context.state.hasCompletedAndActiveBatch
+                                    ? .system(size: 12, weight: .semibold, design: .monospaced)
+                                    : .system(size: 11.5, weight: .semibold, design: .rounded)
+                            )
+                            .monospacedDigit()
+                            .foregroundStyle(runningTint)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                            .padding(.trailing, 2)
                     case .completed:
                         if let label = context.state.compactTrailingText(isChinese: isZh) {
                             Text(label)
@@ -870,17 +874,19 @@ public struct AntigravityLiveActivityView: View {
                         .font(.system(size: 11.5, weight: .medium))
                         .monospacedDigit()
                         .foregroundStyle(LiveActivityPalette.staleMuted)
-                } else if state.shouldShowLiveTimer(isStale: false), let startedAt = state.startedAt {
-                    Text(startedAt, style: .timer)
-                        .font(.system(size: 12, design: .monospaced))
+                } else if let label = state.compactTrailingText(isChinese: isZh) {
+                    Text(label)
+                        .font(.system(size: 11.5, weight: .semibold))
                         .monospacedDigit()
-                        .foregroundStyle(AntigravityTheme.inkSecondary)
-                        .multilineTextAlignment(.trailing)
-                        .frame(maxWidth: 52, alignment: .trailing)
-                } else {
-                    Text(state.formattedElapsed)
-                        .font(.system(size: 12, design: .monospaced))
-                        .foregroundStyle(AntigravityTheme.inkSecondary)
+                        .foregroundStyle(statusDotColor)
+                } else if state.phase == .completed {
+                    HStack(spacing: 3) {
+                        Text("+\(state.additions)")
+                            .foregroundStyle(LiveActivityPalette.emeraldDone)
+                        Text("-\(state.deletions)")
+                            .foregroundStyle(LiveActivityPalette.coralDel)
+                    }
+                    .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
                 }
             }
 
@@ -949,14 +955,6 @@ public struct AntigravityLiveActivityView: View {
                     .foregroundStyle(statusDotColor)
                     .lineLimit(1)
                 Spacer(minLength: 2)
-                if state.shouldShowLiveTimer(isStale: effectiveStale), let startedAt = state.startedAt {
-                    Text(startedAt, style: .timer)
-                        .font(.system(size: 10.5, design: .monospaced))
-                        .monospacedDigit()
-                        .foregroundStyle(AntigravityTheme.inkSecondary)
-                        .multilineTextAlignment(.trailing)
-                        .frame(maxWidth: 42, alignment: .trailing)
-                }
             }
 
             Text(focusTitle)

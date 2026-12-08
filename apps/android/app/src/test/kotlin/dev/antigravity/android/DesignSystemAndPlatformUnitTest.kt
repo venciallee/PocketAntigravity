@@ -197,7 +197,12 @@ class DesignSystemAndPlatformUnitTest {
             dev.antigravity.android.core.platform.R.drawable.ic_stat_brand,
             notification.smallIcon?.resId,
         )
-        assertNotNull(AndroidLiveUpdateBuilder.buildNotification(context, openEnded))
+        val openEndedNotification = AndroidLiveUpdateBuilder.buildNotification(context, openEnded)
+        assertNotNull(openEndedNotification)
+        assertFalse(
+            "Running Live Update notification must not display a confusing local chronometer timer",
+            openEndedNotification.extras.getBoolean(android.app.Notification.EXTRA_SHOW_CHRONOMETER, false),
+        )
         assertNotNull(AndroidLiveUpdateBuilder.buildNotification(context, mixedBatch))
 
         // Stale snapshot stops timer/actions and shows calm task count + non-live hint (EN + ZH)
