@@ -1,11 +1,6 @@
 name: Deploy Public Support & Privacy Site (GitHub Pages)
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "site/**"
-      - ".github/workflows/pages.yml"
   workflow_dispatch:
 
 permissions: {}
