@@ -1,6 +1,6 @@
 ---
 name: upstream-rpc-verification
-description: Verify Antigravity Desktop (LanguageServerService) and Cloud Direct (JetskiRemoteAgentProxyService) RPC method names, request/response schemas, and Protobuf field numbers against live Antigravity Browser/Desktop descriptors before adding, modifying, or debugging RPC calls in PocketAntigravity, maintaining specs/upstream-rpc-catalog.json and HostCapabilityRegistry parity.
+description: Verify Antigravity Desktop (LanguageServerService) and Cloud Direct (JetskiRemoteAgentProxyService) RPC method names, request/response schemas, and Protobuf field numbers against live Antigravity Browser/Desktop descriptors before adding, modifying, or debugging RPC calls in PocketIon, maintaining specs/upstream-rpc-catalog.json and HostCapabilityRegistry parity.
 ---
 
 # Upstream RPC Verification & Catalog Skill

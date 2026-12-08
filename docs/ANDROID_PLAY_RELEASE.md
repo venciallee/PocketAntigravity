@@ -63,7 +63,7 @@ One release pipeline produces **both** your **GitHub Releases sideload APK** (Ob
      ```bash
      git tag v0.0.1 && git push origin v0.0.1
      ```
-     Automatically publishes `pocket-agy-android-v0.0.1-vc<N>-signed.apk` + `SHA256SUMS.txt` to **GitHub Releases**, and uploads the matching `.aab` + `mapping.txt` to the workflow artifacts for Play Console upload.
+     Automatically publishes `pocketion-android-v0.0.1-vc<N>-signed.apk` + `SHA256SUMS.txt` to **GitHub Releases**, and uploads the matching `.aab` + `mapping.txt` to the workflow artifacts for Play Console upload.
    - **Manual Run (`Actions → Android Release Packaging → Run workflow`):** Optionally toggle `publish_github_release = true` (or leave `false` for a Play-only / dry-run `.aab` build).
 
 > **Seamless GitHub Releases ↔ Google Play Upgrade Tip (Play App Signing):**
@@ -73,9 +73,9 @@ One release pipeline produces **both** your **GitHub Releases sideload APK** (Ob
 
 ## 3. Publish Privacy Policy URL via GitHub Pages (Free HTTPS)
 
-1. In GitHub repo **Settings → Pages**, set Source to **Deploy from a branch** → `main` / `/ (root)`.
+1. In GitHub repo **Settings → Pages**, set Source to **GitHub Actions** (deployed by `.github/workflows/pages.yml` from `site/`).
 2. Your HTTPS Privacy Policy URL becomes:
-   - `https://venciallee.github.io/PocketAntigravity/PRIVACY` (or `https://github.com/venciallee/PocketAntigravity/blob/main/PRIVACY.md`).
+   - `https://venciallee.github.io/PocketIon/privacy.html` (or `https://github.com/venciallee/PocketIon/blob/main/PRIVACY.md`).
 
 ---
 

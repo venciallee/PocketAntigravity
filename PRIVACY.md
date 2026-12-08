@@ -2,7 +2,7 @@
 
 **Effective Date:** December 4, 2026  
 **Applies to:** PocketIon for Android (`com.thousandtimes.pocketion`) and PocketIon for iOS / watchOS (`com.thousandtimes.pocketion`)  
-**Project Repository:** https://github.com/venciallee/PocketAntigravity
+**Project Repository:** https://github.com/venciallee/PocketIon
 
 ---
 
@@ -74,7 +74,7 @@ PocketIon is an independent, unofficial open-source companion application and is
 
 If you have privacy questions, data-handling inquiries, or security reports, please reach out via:
 
-- **GitHub Issues / Security Advisories:** https://github.com/venciallee/PocketAntigravity/issues
+- **GitHub Issues / Security Advisories:** https://github.com/venciallee/PocketIon/issues
 
 Material updates to this Privacy Policy will be committed directly to this document with an updated effective date.
 
@@ -107,4 +107,4 @@ Material updates to this Privacy Policy will be committed directly to this docum
 
 ### 6. 独立第三方声明与联系方式
 - PocketIon 为独立开源第三方伴侣应用，与 Google LLC 无隶属、合作或官方背书关系。“Google” 与 “Antigravity” 为 Google LLC 的商标。
-- 隐私与安全问题请通过 GitHub Issues 联系：https://github.com/venciallee/PocketAntigravity/issues
+- 隐私与安全问题请通过 GitHub Issues 联系：https://github.com/venciallee/PocketIon/issues

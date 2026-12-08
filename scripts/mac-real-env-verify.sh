@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# PocketAntigravity — Real macOS + Xcode + Antigravity Desktop E2E Verifier
+# PocketIon — Real macOS + Xcode + Antigravity Desktop E2E Verifier
 # Run on your Mac:
 #   bash scripts/mac-real-env-verify.sh            # Interactive live Mac preview
 #   bash scripts/mac-real-env-verify.sh --auto     # Impact-scoped E2E (skips unaffected tests)
@@ -328,7 +328,7 @@ for root, filter_project_prefix in search_roots:
         if filter_project_prefix and os.path.abspath(dirpath) == os.path.abspath(root):
             dirnames[:] = [
                 d for d in dirnames
-                if d.lower().startswith("pocketantigravity") or d in ("Build", "Products", "Debug-iphonesimulator")
+                if d.lower().startswith(("pocketion", "pocketantigravity")) or d in ("Build", "Products", "Debug-iphonesimulator")
             ]
         else:
             dirnames[:] = [

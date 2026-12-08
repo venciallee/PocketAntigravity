@@ -1,6 +1,6 @@
 {
   "specVersion": "1.1.0",
-  "project": "PocketAntigravity-AppleWatch",
+  "project": "PocketIon-AppleWatch",
   "targetPlatform": {
     "os": "watchOS 11.0+",
     "swiftVersion": "6.0",
