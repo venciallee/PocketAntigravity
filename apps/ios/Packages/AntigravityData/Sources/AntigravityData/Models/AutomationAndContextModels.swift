@@ -272,7 +272,7 @@ public struct CloudTriggerOption: Codable, Sendable, Equatable, Identifiable {
 ///
 /// Security contract: `oauthAuthorizeUri` is a one-time Google OAuth consent link opened strictly in
 /// the system browser (`https://accounts.google.com/...`) and scrubbed from memory immediately on use.
-/// Pocket AGY never intercepts, receives, or persists OAuth tokens from this flow.
+/// PocketIon never intercepts, receives, or persists OAuth tokens from this flow.
 public struct CloudTriggerAuthState: Codable, Sendable, Equatable {
     public static let credentialExpiringSoonWindowMs: Int64 = 604_800_000
 

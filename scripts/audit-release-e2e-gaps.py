@@ -139,7 +139,7 @@ def inventory_existing_e2e_tests(repo_root: Path) -> dict[str, list[str]]:
         ios_tests = re.findall(r"func\s+(test\w+)\s*\(\)", ios_file.read_text(encoding="utf-8", errors="ignore"))
 
     watch_tests: list[str] = []
-    watch_file = repo_root / "tests" / "watchos-ui" / "PocketAGYWatchUITests.swift"
+    watch_file = repo_root / "tests" / "watchos-ui" / "PocketIonWatchUITests.swift"
     if watch_file.is_file():
         watch_tests = re.findall(r"func\s+(test\w+)\s*\(\)", watch_file.read_text(encoding="utf-8", errors="ignore"))
 

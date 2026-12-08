@@ -7,7 +7,7 @@ import os
 extension AntigravitySessionStore {
     #if canImport(os)
     private static let cloudRelayLogger = Logger(
-        subsystem: "com.thousandtimes.pocketagy",
+        subsystem: "com.thousandtimes.pocketion",
         category: "CloudRelay"
     )
     #endif

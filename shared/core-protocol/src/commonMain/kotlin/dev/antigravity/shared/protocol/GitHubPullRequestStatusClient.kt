@@ -186,7 +186,7 @@ public class GitHubPullRequestStatusClient(
         val response = withTimeoutOrNull(requestTimeoutMs) {
             lazyClient.get(endpoint) {
                 header("Accept", "application/vnd.github+json")
-                header("User-Agent", "PocketAntigravity")
+                header("User-Agent", "PocketIon")
                 header("X-GitHub-Api-Version", "2022-11-28")
             }
         } ?: return@withContext null

@@ -578,7 +578,7 @@ private final class WeakRelayScriptMessageHandler: NSObject, WKScriptMessageHand
 private final class CloudRelayWebAuthViewController: UIViewController, WKNavigationDelegate, WKHTTPCookieStoreObserver {
     #if canImport(os)
     private static let logger = Logger(
-        subsystem: "com.thousandtimes.pocketagy",
+        subsystem: "com.thousandtimes.pocketion",
         category: "CloudRelaySignIn"
     )
     #endif
@@ -1269,7 +1269,7 @@ public final class CloudRelayHeadlessSessionRenewer {
 
     #if canImport(os)
     private static let logger = Logger(
-        subsystem: "com.thousandtimes.pocketagy",
+        subsystem: "com.thousandtimes.pocketion",
         category: "CloudRelayHeadlessRenew"
     )
     #endif

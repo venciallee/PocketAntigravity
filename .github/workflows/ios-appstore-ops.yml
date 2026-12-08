@@ -43,7 +43,7 @@ on:
       bundle_id:
         description: "iOS primary Bundle ID"
         required: false
-        default: "com.thousandtimes.pocketagy"
+        default: "com.thousandtimes.pocketion"
       dry_run:
         description: "Preview action without mutating App Store Connect"
         required: false

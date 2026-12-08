@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "name": "Pocket AGY",
-  "description": "Single source of truth for Pocket AGY brand icons across iOS, Live Activity, Share Extension, Apple Watch, Android Adaptive/Monochrome/Notification/Widget, and Store listings. Replace app-icon.svg (or drop app-icon.png) and app-icon-monochrome.svg, then run: python3 scripts/render-brand-icons.py",
+  "name": "PocketIon",
+  "description": "Single source of truth for PocketIon brand icons across iOS, Live Activity, Share Extension, Apple Watch, Android Adaptive/Monochrome/Notification/Widget, and Store listings. Replace app-icon.svg (or drop app-icon.png) and app-icon-monochrome.svg, then run: python3 scripts/render-brand-icons.py",
   "sources": {
     "colorSvg": "app-icon.svg",
     "colorPngOverride": "app-icon.png",

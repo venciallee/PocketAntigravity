@@ -30,7 +30,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 BUDGETS_PATH = REPO_ROOT / "specs" / "perf-budgets.json"
 DEFAULT_REPORT_PATH = REPO_ROOT / "verification" / "output" / "perf" / "perf-report.json"
 
-ANDROID_PACKAGE = "com.thousandtimes.pocketagy"
+ANDROID_PACKAGE = "com.thousandtimes.pocketion"
 ANDROID_MAIN_ACTIVITY = "dev.antigravity.android.MainActivity"
 
 PERF_METRIC_PREFIX = "PERF_METRIC "
@@ -556,8 +556,8 @@ def run_kmp_benchmarks(budgets: dict[str, Any], *, strict: bool) -> SectionRepor
         "--tests",
         "dev.antigravity.shared.domain.KmpCorePerformanceBenchmarkTest",
         "--rerun-tasks",
-        "-Dpocketagy.perf.run=true",
-        *(["-Dpocketagy.perf.strict=true"] if strict else []),
+        "-Dpocketion.perf.run=true",
+        *(["-Dpocketion.perf.strict=true"] if strict else []),
         "--info",
         "--no-daemon",
     ]
@@ -606,8 +606,8 @@ def run_android_jvm_perf(budgets: dict[str, Any], *, strict: bool) -> SectionRep
         "--tests",
         "dev.antigravity.android.AndroidPerfRegressionTest",
         "--rerun-tasks",
-        "-Dpocketagy.perf.run=true",
-        *(["-Dpocketagy.perf.strict=true"] if strict else []),
+        "-Dpocketion.perf.run=true",
+        *(["-Dpocketion.perf.strict=true"] if strict else []),
         "--info",
         "--no-daemon",
     ]
@@ -741,12 +741,12 @@ def run_ios_device_or_sim_perf(*, physical: bool, iterations: int) -> SectionRep
         "xcodebuild",
         "test",
         "-project",
-        "PocketAntigravity.xcodeproj",
+        "PocketIon.xcodeproj",
         "-scheme",
-        "PocketAGY",
+        "PocketIon",
         "-destination",
         destination,
-        "-only-testing:PocketAGYUITests/AntigravityPerformanceUITests",
+        "-only-testing:PocketIonUITests/AntigravityPerformanceUITests",
         "-resultBundlePath",
         str(xcresult),
     ]
@@ -820,7 +820,7 @@ def run_android_device_perf(budgets: dict[str, Any], *, strict: bool, iterations
                 "-a",
                 "android.intent.action.VIEW",
                 "-d",
-                "pocketagy://verify/agents-home",
+                "pocketion://verify/agents-home",
                 f"{ANDROID_PACKAGE}/{ANDROID_MAIN_ACTIVITY}",
             ],
             timeout=30,

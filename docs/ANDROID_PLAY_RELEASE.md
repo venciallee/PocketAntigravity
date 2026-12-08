@@ -1,6 +1,6 @@
 # Android Google Play Release & 14-Day Closed Testing Runbook
 
-This guide covers end-to-end packaging, signing, and Google Play Console submission for **Pocket AGY** (`com.thousandtimes.pocketagy`).
+This guide covers end-to-end packaging, signing, and Google Play Console submission for **PocketIon** (`com.thousandtimes.pocketion`).
 
 ---
 
@@ -16,8 +16,8 @@ Keep your Upload Keystore safely backed up offline (never commit `.jks` or `keys
 
 ```bash
 keytool -genkeypair -v \
-  -keystore apps/android/pocketagy-upload.jks \
-  -alias pocketagy-upload \
+  -keystore apps/android/pocketion-upload.jks \
+  -alias pocketion-upload \
   -keyalg RSA \
   -keysize 4096 \
   -validity 10000
@@ -33,8 +33,8 @@ keytool -genkeypair -v \
 3. Build the signed Play Store `.aab` and verify 16 KB alignment:
    ```bash
    ./gradlew :apps:android:app:bundleRelease :apps:android:app:assembleRelease \
-     -PPOCKETAGY_VERSION_CODE=1 \
-     -PPOCKETAGY_VERSION_NAME=0.0.1 \
+     -PPOCKETION_VERSION_CODE=1 \
+     -PPOCKETION_VERSION_NAME=0.0.1 \
      --no-daemon
    python3 scripts/verify-android-16kb.py \
      apps/android/app/build/outputs/bundle/release/app-release.aab \
@@ -51,12 +51,12 @@ One release pipeline produces **both** your **GitHub Releases sideload APK** (Ob
 
 1. Encode your `.jks` to Base64:
    ```bash
-   base64 -i apps/android/pocketagy-upload.jks | pbcopy
+   base64 -i apps/android/pocketion-upload.jks | pbcopy
    ```
 2. Add four **Repository Secrets** in GitHub (`Settings → Secrets and variables → Actions`):
-   - `ANDROID_KEYSTORE_BASE64` — Base64 string of `pocketagy-upload.jks`
+   - `ANDROID_KEYSTORE_BASE64` — Base64 string of `pocketion-upload.jks`
    - `ANDROID_KEYSTORE_PASSWORD` — Keystore password
-   - `ANDROID_KEY_ALIAS` — `pocketagy-upload`
+   - `ANDROID_KEY_ALIAS` — `pocketion-upload`
    - `ANDROID_KEY_PASSWORD` — Key password
 3. Trigger a release in either way:
    - **Tag Push (Recommended for GitHub Releases + Play):**
@@ -67,7 +67,7 @@ One release pipeline produces **both** your **GitHub Releases sideload APK** (Ob
    - **Manual Run (`Actions → Android Release Packaging → Run workflow`):** Optionally toggle `publish_github_release = true` (or leave `false` for a Play-only / dry-run `.aab` build).
 
 > **Seamless GitHub Releases ↔ Google Play Upgrade Tip (Play App Signing):**
-> When enrolling in **Google Play App Signing** for the first time, if you want users who sideloaded from GitHub Releases to upgrade in-place from Google Play without uninstalling first, choose **"Export and upload a key from Java keystore"** (using Google's `pepk.jar`) to upload your existing keystore as the App Signing Key, or note in GitHub Releases that switching to Play Store requires a one-time reinstall. Also remember: once your Google Play Console personal account is verified, registering `com.thousandtimes.pocketagy` there covers Google's 2027 global Android Developer Verification requirement for sideloaded APKs too.
+> When enrolling in **Google Play App Signing** for the first time, if you want users who sideloaded from GitHub Releases to upgrade in-place from Google Play without uninstalling first, choose **"Export and upload a key from Java keystore"** (using Google's `pepk.jar`) to upload your existing keystore as the App Signing Key, or note in GitHub Releases that switching to Play Store requires a one-time reinstall. Also remember: once your Google Play Console personal account is verified, registering `com.thousandtimes.pocketion` there covers Google's 2027 global Android Developer Verification requirement for sideloaded APKs too.
 
 ---
 
@@ -82,9 +82,9 @@ One release pipeline produces **both** your **GitHub Releases sideload APK** (Ob
 ## 4. Google Play Console Submission Checklist
 
 ### A. Store Listing (Trademark-Safe Naming)
-- **App Name (≤30 chars):** `Pocket AGY` (or `Pocket AGY: Companion`)
+- **App Name (≤30 chars):** `PocketIon` (or `PocketIon: Companion`)
 - **Short Description (≤80 chars):** `Independent companion to monitor and approve Antigravity AI agents on mobile.`
-- **Full Description Opening Disclaimer:** Clearly state that Pocket AGY is an independent, unofficial open-source companion app not affiliated with or endorsed by Google LLC.
+- **Full Description Opening Disclaimer:** Clearly state that PocketIon is an independent, unofficial open-source companion app not affiliated with or endorsed by Google LLC.
 - **Hi-Res Icon:** Upload `docs/store/google-play/ic_play_store_512.png`.
 - **Feature Graphic:** Create a `1024×500 PNG` dark obsidian banner (`#090A0D` + `#8EB4FF` accent).
 - **Phone Screenshots:** Capture 4–8 portrait screenshots from a physical Android device or from `apps/android/app/build/outputs/android_ue/` (UE01 Home, UE07 Chat, UE10 Structured Question, UE11 Plan Review, UE12 Diff Review, UE15 Settings).
@@ -102,7 +102,7 @@ One release pipeline produces **both** your **GitHub Releases sideload APK** (Ob
 5. **Foreground Service Permissions (`FOREGROUND_SERVICE_DATA_SYNC`):**
    - **Declared Service:** `AgentProgressForegroundService`
    - **Core Justification:** Keeps the user-initiated real-time agent stream synchronized and surfaces Android 16 Live Update / ongoing progress notifications with interactive Approve / Deny gates while the app is backgrounded. Deferring with `WorkManager` causes users to miss time-sensitive terminal execution approval prompts.
-   - **Demo Video (Unlisted YouTube, ~30s):** Record screen showing: (1) Launch Pocket AGY → enter Demo Mode or paired session, (2) send a prompt / start agent run, (3) press Home to background the app, (4) pull down notification shade showing the active progress notification & quick actions, (5) tap notification to return to the active chat.
+   - **Demo Video (Unlisted YouTube, ~30s):** Record screen showing: (1) Launch PocketIon → enter Demo Mode or paired session, (2) send a prompt / start agent run, (3) press Home to background the app, (4) pull down notification shade showing the active progress notification & quick actions, (5) tap notification to return to the active chat.
 
 ### C. Personal Account 14-Day Closed Testing Gate
 1. Create a **Closed testing** track (e.g. `Closed Beta`), upload the signed `.aab` + `mapping.txt`, and select **Google Play App Signing**.

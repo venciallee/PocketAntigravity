@@ -4,7 +4,7 @@
 # Usage on your Mac (with iPhone connected via USB or same Wi-Fi):
 #   bash scripts/install-on-iphone.sh
 # Optional overrides:
-#   TEAM_ID=ABCDE12345 BUNDLE_PREFIX=com.thousandtimes.pocketagy bash scripts/install-on-iphone.sh
+#   TEAM_ID=ABCDE12345 BUNDLE_PREFIX=com.thousandtimes.pocketion bash scripts/install-on-iphone.sh
 # ==============================================================================
 set -euo pipefail
 
@@ -170,7 +170,7 @@ if not hw_seed:
     hw_seed = f"{socket.gethostname()}:{os.path.expanduser('~')}"
 
 mac_hash = hashlib.sha256(hw_seed.encode("utf-8")).hexdigest()[:8]
-default_prefix = env_prefix or saved_prefix or f"com.thousandtimes.pocketagy.dev{mac_hash}"
+default_prefix = env_prefix or saved_prefix or f"com.thousandtimes.pocketion.dev{mac_hash}"
 
 if env_team and env_prefix:
     print(f"{env_team}|{env_prefix}|explicit TEAM_ID & BUNDLE_PREFIX")
@@ -375,7 +375,7 @@ for tid, pl in parsed_profiles:
     elif pattern.endswith(".*"):
         ns = pattern[:-2]
         if not env_prefix:
-            cand_prefix = f"{ns}.pocketagy{mac_hash[:6]}"
+            cand_prefix = f"{ns}.pocketion{mac_hash[:6]}"
             wildcard_plans_by_team.setdefault(tid, []).append((1, cand_prefix, f"cached '{ns}.*' wildcard profile"))
         elif env_prefix.startswith(ns + "."):
             wildcard_plans_by_team.setdefault(tid, []).append((1, env_prefix, f"cached '{ns}.*' wildcard profile"))
@@ -420,10 +420,10 @@ def enqueue_team_plans(tid: str, tier_label: str):
 
 # Priority 0: Saved machine-local signing in local.signing.xcconfig (if not overridden by conflicting env TEAM_ID)
 if saved_team and (not env_team or env_team == saved_team):
-    saved_first_prefix = env_prefix or saved_prefix or "com.thousandtimes.pocketagy"
+    saved_first_prefix = env_prefix or saved_prefix or "com.thousandtimes.pocketion"
     add_plan(saved_team, saved_first_prefix, describe_team(saved_team, "Saved local.signing.xcconfig"))
-    if not env_prefix and saved_first_prefix == "com.thousandtimes.pocketagy":
-        add_plan(saved_team, f"com.thousandtimes.pocketagy.dev{mac_hash}", describe_team(saved_team, "Saved Team · per-Mac Bundle ID"))
+    if not env_prefix and saved_first_prefix == "com.thousandtimes.pocketion":
+        add_plan(saved_team, f"com.thousandtimes.pocketion.dev{mac_hash}", describe_team(saved_team, "Saved Team · per-Mac Bundle ID"))
 
 # Priority 1: Signed-in Xcode Personal Teams (auto-read from Xcode Accounts — avoids corporate Keychain collisions!)
 for tid in xcode_personal_teams:
@@ -462,7 +462,7 @@ import re
 import sys
 from pathlib import Path
 
-DEFAULT_PREFIX = "com.thousandtimes.pocketagy"
+DEFAULT_PREFIX = "com.thousandtimes.pocketion"
 xcconfig_path = Path(sys.argv[1])
 team_id = sys.argv[2].strip().upper()
 bundle_prefix = sys.argv[3].strip()
@@ -516,9 +516,9 @@ PY
 FIRST_PLAN="$(head -n 1 "$SIGN_PLAN_FILE" || true)"
 if [[ -z "$FIRST_PLAN" ]]; then
   echo "[!] 未检测到 Xcode 已登录的 Personal Team 或本地签名证书。"
-  echo "    正在打开 PocketAntigravity.xcodeproj —— 请按 Cmd + , 打开 Xcode Settings -> Accounts 登录你的 Apple ID，"
+  echo "    正在打开 PocketIon.xcodeproj —— 请按 Cmd + , 打开 Xcode Settings -> Accounts 登录你的 Apple ID，"
   echo "    然后重新运行 'bash scripts/install-on-iphone.sh'（脚本将自动读取你的 Personal Team），或在 Xcode 顶部选你的 iPhone 按 Cmd + R。"
-  open PocketAntigravity.xcodeproj
+  open PocketIon.xcodeproj
   if [[ "$WITH_BRIDGE" -eq 1 ]]; then
     exec python3 -u scripts/mac-companion-bridge.py
   fi
@@ -535,12 +535,12 @@ if [[ -z "$DEVICE_LINE" ]]; then
   if [[ "$DEVICE_REPORT" == UNAVAILABLE\|* ]]; then
     echo "    Seen offline/unpaired iOS hardware: ${DEVICE_REPORT#UNAVAILABLE|}"
   fi
-  xcodebuild -project PocketAntigravity.xcodeproj -scheme PocketAGY -showdestinations >"$DEST_INFO_FILE" 2>&1 || true
+  xcodebuild -project PocketIon.xcodeproj -scheme PocketIon -showdestinations >"$DEST_INFO_FILE" 2>&1 || true
   grep -E "platform:iOS[, }]" "$DEST_INFO_FILE" | grep -v "DVTiPhonePlaceholder" | sed 's/^/    Xcode destination: /' || true
   echo ""
   echo "    Please plug in & unlock your physical iPhone (trust this Mac + enable Settings > Privacy & Security > Developer Mode),"
   echo "    then re-run 'bash scripts/install-on-iphone.sh', or select your iPhone in Xcode (opening project now)..."
-  open PocketAntigravity.xcodeproj
+  open PocketIon.xcodeproj
   if [[ "$WITH_BRIDGE" -eq 1 ]]; then
     exec python3 -u scripts/mac-companion-bridge.py
   fi
@@ -565,8 +565,8 @@ while IFS='|' read -r -u 3 CAND_TEAM CAND_PREFIX CAND_REASON; do
 
   : >"$ATTEMPT_LOG"
   if xcodebuild \
-    -project PocketAntigravity.xcodeproj \
-    -scheme PocketAGY \
+    -project PocketIon.xcodeproj \
+    -scheme PocketIon \
     -configuration Debug \
     -destination "platform=iOS,id=${DEVICE_UDID}" \
     -derivedDataPath "$DERIVED_DATA" \
@@ -603,14 +603,14 @@ if [[ "$BUILD_SUCCEEDED" -ne 1 ]]; then
     echo "      1. 在即将弹出的 Xcode 中按 Cmd + , 打开 Settings -> Accounts"
     echo "      2. 选中 '${EXPIRED_ACCOUNT}'，点击 'Sign In Again' 重新输入 Apple ID 密码完成登录"
     echo "      3. 重新执行: bash scripts/install-on-iphone.sh （或直接在 Xcode 顶部选中 ${DEVICE_NAME} 按 Cmd + R）"
-    open PocketAntigravity.xcodeproj
+    open PocketIon.xcodeproj
     exit 1
   fi
 
   if grep -qE "maximum number of App IDs|App ID limit|cannot be registered to your development team" "$BUILD_LOG"; then
     echo "[!] 免费 Personal Team 的 7 天 App ID 配额受限或 Bundle ID 冲突。"
     echo "    请换一个未占用的自定义前缀重试，例如："
-    echo "      BUNDLE_PREFIX=com.thousandtimes.pocketagy.personal1 bash scripts/install-on-iphone.sh"
+    echo "      BUNDLE_PREFIX=com.thousandtimes.pocketion.personal1 bash scripts/install-on-iphone.sh"
     exit 1
   fi
 
@@ -621,7 +621,7 @@ if [[ "$BUILD_SUCCEEDED" -ne 1 ]]; then
     echo "      1. 在即将弹出的 Xcode 中按 Cmd + , 打开 Settings -> Accounts -> 左下角 '+' -> Apple Account"
     echo "      2. 登录你的个人 Apple ID 后等待 Personal Team 出现"
     echo "      3. 回到终端重新执行: bash scripts/install-on-iphone.sh（脚本会自动读取并优先使用你的 Personal Team）"
-    open PocketAntigravity.xcodeproj
+    open PocketIon.xcodeproj
     exit 1
   fi
 
@@ -632,11 +632,11 @@ if [[ "$BUILD_SUCCEEDED" -ne 1 ]]; then
   exit 1
 fi
 
-# Resolve actual PocketAGY.app output location (handles Xcode Custom/Legacy Build Locations & Xcode 27 layouts)
+# Resolve actual PocketIon.app output location (handles Xcode Custom/Legacy Build Locations & Xcode 27 layouts)
 SETTINGS_JSON_FILE="$(mktemp "${TMPDIR:-/tmp}/agy-buildsettings.XXXXXX")"
 if ! xcodebuild \
-  -project PocketAntigravity.xcodeproj \
-  -scheme PocketAGY \
+  -project PocketIon.xcodeproj \
+  -scheme PocketIon \
   -configuration Debug \
   -destination "platform=iOS,id=${DEVICE_UDID}" \
   -derivedDataPath "$DERIVED_DATA" \
@@ -645,8 +645,8 @@ if ! xcodebuild \
   -showBuildSettings \
   -json >"$SETTINGS_JSON_FILE" 2>/dev/null; then
   xcodebuild \
-    -project PocketAntigravity.xcodeproj \
-    -scheme PocketAGY \
+    -project PocketIon.xcodeproj \
+    -scheme PocketIon \
     -configuration Debug \
     -destination "generic/platform=iOS" \
     -derivedDataPath "$DERIVED_DATA" \
@@ -690,9 +690,9 @@ try:
         for entry in entries:
             bs = entry.get("buildSettings") or {}
             target = entry.get("target", "")
-            wrapper = bs.get("WRAPPER_NAME") or bs.get("FULL_PRODUCT_NAME") or "PocketAGY.app"
+            wrapper = bs.get("WRAPPER_NAME") or bs.get("FULL_PRODUCT_NAME") or "PocketIon.app"
             product_type = bs.get("PRODUCT_TYPE", "")
-            if target == "PocketAGY" or (product_type == "com.apple.product-type.application" and wrapper == "PocketAGY.app"):
+            if target == "PocketIon" or (product_type == "com.apple.product-type.application" and wrapper == "PocketIon.app"):
                 for cand in (
                     bs.get("CODESIGNING_FOLDER_PATH"),
                     os.path.join(bs.get("TARGET_BUILD_DIR", ""), wrapper) if bs.get("TARGET_BUILD_DIR") else None,
@@ -732,7 +732,7 @@ seen = set()
 for root, filter_project_prefix in search_roots:
     if not os.path.isdir(root):
         continue
-    direct = os.path.join(root, "Debug-iphoneos", "PocketAGY.app")
+    direct = os.path.join(root, "Debug-iphoneos", "PocketIon.app")
     if direct not in seen and is_iphoneos_app(direct):
         seen.add(direct)
         found.append((os.path.getmtime(direct), direct))
@@ -749,9 +749,9 @@ for root, filter_project_prefix in search_roots:
                 and not d.endswith(".xctest")
                 and not d.endswith(".appex")
             ]
-        if "PocketAGY.app" in dirnames:
-            cand = os.path.join(dirpath, "PocketAGY.app")
-            dirnames.remove("PocketAGY.app")
+        if "PocketIon.app" in dirnames:
+            cand = os.path.join(dirpath, "PocketIon.app")
+            dirnames.remove("PocketIon.app")
             if cand not in seen and is_iphoneos_app(cand):
                 seen.add(cand)
                 found.append((os.path.getmtime(cand), cand))
@@ -762,7 +762,7 @@ if found:
 PY
 )"
 if [[ -z "$APP_PATH" || ! -d "$APP_PATH" ]]; then
-  echo "[!] Could not locate built iphoneos PocketAGY.app bundle after xcodebuild succeeded."
+  echo "[!] Could not locate built iphoneos PocketIon.app bundle after xcodebuild succeeded."
   grep -E '"(CODESIGNING_FOLDER_PATH|TARGET_BUILD_DIR|EFFECTIVE_PLATFORM_NAME)"' "$SETTINGS_JSON_FILE" | head -n 12 || true
   if [[ -d "$DERIVED_DATA" ]]; then
     echo "    App bundles currently inside $DERIVED_DATA:"
@@ -776,15 +776,15 @@ rm -f "$SETTINGS_JSON_FILE"
 
 ACTUAL_BUNDLE_ID="$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP_PATH/Info.plist" 2>/dev/null || echo "${BUNDLE_PREFIX}")"
 echo "[+] Built app bundle  : ${APP_PATH} (${ACTUAL_BUNDLE_ID})"
-echo "[*] Installing PocketAGY.app onto ${DEVICE_NAME}..."
+echo "[*] Installing PocketIon.app onto ${DEVICE_NAME}..."
 xcrun devicectl device install app --device "$CORE_DEVICE_ID" "$APP_PATH"
 if ! xcrun devicectl device process launch --device "$CORE_DEVICE_ID" "$ACTUAL_BUNDLE_ID" >/dev/null 2>&1; then
   echo "[!] Installed on ${DEVICE_NAME}! If launch was blocked by iOS first-time signing trust:"
-  echo "    On iPhone, open Settings > General > VPN & Device Management -> trust your Apple ID certificate, then tap Pocket AGY."
+  echo "    On iPhone, open Settings > General > VPN & Device Management -> trust your Apple ID certificate, then tap PocketIon."
 fi
 
 echo ""
-echo "[PASS] PocketAGY.app installed on ${DEVICE_NAME}!"
+echo "[PASS] PocketIon.app installed on ${DEVICE_NAME}!"
 echo "       1. In Antigravity Desktop on your Mac/PC, click 'Remote Control' to open the QR code."
 echo "       2. On your iPhone -> Settings tab -> tap 'Scan Remote Control QR Code' and sign in with Google."
 echo "       (No bridge script or Tailscale needed — works over Wi-Fi and 5G cellular!)"

@@ -14,7 +14,7 @@ public actor AntigravityRPCClient {
 
     #if canImport(os)
     private static let stepSyncLogger = Logger(
-        subsystem: "com.thousandtimes.pocketagy",
+        subsystem: "com.thousandtimes.pocketion",
         category: "CloudRelay"
     )
     #endif

@@ -1,6 +1,6 @@
 <div align="center">
 
-# Pocket AGY (`PocketAntigravity`)
+# PocketIon
 
 **Native iOS, Apple Watch & Android Client for Google Antigravity Remote Control**
 
@@ -16,7 +16,7 @@
 
 ## 1. What Is This Project?
 
-**Pocket AGY (`PocketAntigravity`)** is an open-source **native iOS, Apple Watch, and Android client** for **Google Antigravity**, enabling **one-tap pairing and real-time remote control** of your Antigravity Desktop and Cloud agent sessions straight from your phone or wrist. Built with native UI (Swift 6 SwiftUI/UIKit on iOS & watchOS and Kotlin Jetpack Compose Material 3 on Android) backed by a shared Kotlin Multiplatform (KMP) protocol & domain core, it speaks directly to Antigravity's `LanguageServerService` with zero web-bundle overhead.
+**PocketIon** is an open-source **native iOS, Apple Watch, and Android client** for **Google Antigravity**, enabling **one-tap pairing and real-time remote control** of your Antigravity Desktop and Cloud agent sessions straight from your phone or wrist. Built with native UI (Swift 6 SwiftUI/UIKit on iOS & watchOS and Kotlin Jetpack Compose Material 3 on Android) backed by a shared Kotlin Multiplatform (KMP) protocol & domain core, it speaks directly to Antigravity's `LanguageServerService` with zero web-bundle overhead.
 
 ---
 
@@ -159,7 +159,7 @@ The codebase follows a **three-layer architecture** that keeps platform UI 100% 
 
 ### iOS & Apple Watch (macOS)
 
-`PocketAntigravity.xcodeproj` and `AntigravityShared.xcframework` are generated locally and excluded from Git. Machine-local signing is stored in gitignored `local.signing.xcconfig` so your Team ID persists across pulls and regenerations.
+`PocketIon.xcodeproj` and `AntigravityShared.xcframework` are generated locally and excluded from Git. Machine-local signing is stored in gitignored `local.signing.xcconfig` so your Team ID persists across pulls and regenerations.
 
 ```bash
 # Build/refresh KMP XCFramework, regenerate Xcode project, and open Xcode
@@ -209,5 +209,5 @@ bash scripts/install-on-iphone.sh
 ## 8. License & Declarations
 
 - **Open-Source License**: Released under the **[MIT License](LICENSE)**.
-- **Original Work**: Copyright © 2026 PocketAntigravity Contributors. All client source code, architecture, protocol implementations, diagrams, and the [original Pocket AGY app icon](assets/brand/app-icon.svg) are original works containing zero proprietary Google graphic assets.
-- **Unofficial Companion Disclaimer**: **Pocket AGY (`PocketAntigravity`)** is an independent, unofficial third-party client not affiliated with, endorsed by, or sponsored by **Google LLC**. *"Google"*, *"Gemini"*, *"Google Antigravity"*, and *"Antigravity"* are trademarks of **Google LLC**, referenced solely under nominative fair use (see [`NOTICE`](NOTICE)).
+- **Original Work**: Copyright © 2026 PocketIon Contributors. All client source code, architecture, protocol implementations, diagrams, and the [original PocketIon app icon](assets/brand/app-icon.svg) are original works containing zero proprietary Google graphic assets.
+- **Unofficial Companion Disclaimer**: **PocketIon** is an independent, unofficial third-party client not affiliated with, endorsed by, or sponsored by **Google LLC**. *"Google"*, *"Gemini"*, *"Google Antigravity"*, and *"Antigravity"* are trademarks of **Google LLC**, referenced solely under nominative fair use (see [`NOTICE`](NOTICE)).

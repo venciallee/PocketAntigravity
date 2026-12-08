@@ -535,15 +535,15 @@ private final class QRCameraSessionController: NSObject, @unchecked Sendable,
     let captureSession = AVCaptureSession()
 
     private let sessionQueue = DispatchQueue(
-        label: "com.thousandtimes.pocketagy.qr.session",
+        label: "com.thousandtimes.pocketion.qr.session",
         qos: .userInitiated
     )
     private let metadataQueue = DispatchQueue(
-        label: "com.thousandtimes.pocketagy.qr.metadata",
+        label: "com.thousandtimes.pocketion.qr.metadata",
         qos: .userInitiated
     )
     private let visionQueue = DispatchQueue(
-        label: "com.thousandtimes.pocketagy.qr.vision",
+        label: "com.thousandtimes.pocketion.qr.vision",
         qos: .userInitiated
     )
     private let detectionLock = NSLock()

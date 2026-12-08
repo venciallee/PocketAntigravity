@@ -135,7 +135,7 @@ public actor GitHubPullRequestStatusResolver {
         req.cachePolicy = .reloadIgnoringLocalCacheData
         req.timeoutInterval = 8
         req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        req.setValue("PocketAntigravity", forHTTPHeaderField: "User-Agent")
+        req.setValue("PocketIon", forHTTPHeaderField: "User-Agent")
         req.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
 
         guard let (data, response) = try? await session.data(for: req),

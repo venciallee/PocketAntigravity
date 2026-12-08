@@ -169,7 +169,7 @@ jobs:
           echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
 
           if [ -n "${ANDROID_KEYSTORE_BASE64}" ]; then
-            KEYSTORE_FILE="${RUNNER_TEMP}/pocketagy-upload.jks"
+            KEYSTORE_FILE="${RUNNER_TEMP}/pocketion-upload.jks"
             printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 --decode > "${KEYSTORE_FILE}"
             echo "keystore_path=${KEYSTORE_FILE}" >> "$GITHUB_OUTPUT"
             echo "signed=true" >> "$GITHUB_OUTPUT"
@@ -186,8 +186,8 @@ jobs:
 
       - name: Run Lint, Unit Tests, R8 Release APK & Google Play AAB
         env:
-          POCKETAGY_VERSION_NAME: ${{ steps.release_meta.outputs.version_name }}
-          POCKETAGY_VERSION_CODE: ${{ steps.release_meta.outputs.version_code }}
+          POCKETION_VERSION_NAME: ${{ steps.release_meta.outputs.version_name }}
+          POCKETION_VERSION_CODE: ${{ steps.release_meta.outputs.version_code }}
           ANDROID_KEYSTORE_PATH: ${{ steps.release_meta.outputs.keystore_path }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
@@ -238,7 +238,7 @@ jobs:
 
       - name: Cleanup temporary keystore
         if: always()
-        run: rm -f "${RUNNER_TEMP}/pocketagy-upload.jks"
+        run: rm -f "${RUNNER_TEMP}/pocketion-upload.jks"
 
       - name: Upload Play Store AAB, APK & R8 Mapping Artifacts
         uses: actions/upload-artifact@v4
@@ -261,7 +261,7 @@ jobs:
           SUMS_ASSET="${OUT_DIR}/SHA256SUMS.txt"
 
           NOTES=$(cat <<EOF
-          ## Pocket AGY for Android v${VERSION_NAME} (Build ${VERSION_CODE})
+          ## PocketIon for Android v${VERSION_NAME} (Build ${VERSION_CODE})
 
           - **Direct Sideload / Obtainium:** Download \`$(basename "${APK_ASSET}")\` below.
           - **Google Play Closed Testing:** The signed \`.aab\` bundle and R8 \`mapping.txt\` are attached to the corresponding GitHub Actions workflow artifact.
@@ -274,6 +274,6 @@ jobs:
             gh release upload "${RELEASE_TAG}" "${APK_ASSET}" "${SUMS_ASSET}" --clobber
           else
             gh release create "${RELEASE_TAG}" "${APK_ASSET}" "${SUMS_ASSET}" \
-              --title "Pocket AGY Android v${VERSION_NAME} (Build ${VERSION_CODE})" \
+              --title "PocketIon Android v${VERSION_NAME} (Build ${VERSION_CODE})" \
               --notes "${NOTES}"
           fi

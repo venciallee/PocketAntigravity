@@ -1,11 +1,11 @@
 ---
 name: brand-identity
-description: End-to-end guide and workflow for updating Pocket AGY (PocketAntigravity) brand identity — app icons, monochrome marks, color palettes, launch/splash screens, display name, bundle ID, deep-link schemes, in-app brand copy, store assets, and App Store 5.2.2 trademark compliance across iOS, Live Activity, Share Extension, Apple Watch, Android, and docs.
+description: End-to-end guide and workflow for updating PocketIon brand identity — app icons, monochrome marks, color palettes, launch/splash screens, display name, bundle ID, deep-link schemes, in-app brand copy, store assets, and App Store 5.2.2 trademark compliance across iOS, Live Activity, Share Extension, Apple Watch, Android, and docs.
 ---
 
 # Brand Identity & Visual Asset Update Skill
 
-Use this skill whenever designing, updating, or auditing any Pocket AGY brand element — app icons, brand colors, launch/splash screens, display name, bundle/application IDs, deep-link schemes, copyright/trademark copy, or store/README visuals.
+Use this skill whenever designing, updating, or auditing any PocketIon brand element — app icons, brand colors, launch/splash screens, display name, bundle/application IDs, deep-link schemes, copyright/trademark copy, or store/README visuals.
 
 ## 1. Core Principles
 

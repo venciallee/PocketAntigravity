@@ -160,7 +160,7 @@ STALE_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     ),
     (
         re.compile(r"\bAGPocket(?:LiveActivity|Share|Watch)\b|\biOSAntigravity\b"),
-        "Retired Xcode target/project name (targets in `project.yml` use `PocketAGY*` / `PocketAntigravity`).",
+        "Retired Xcode target/project name (targets in `project.yml` use `PocketIon*` / `PocketIon.xcodeproj`).",
     ),
     (
         re.compile(r"\bEncryptedSharedPreferences\b"),
@@ -189,6 +189,7 @@ GENERATED_OR_UNTRACKED_PATH_MARKERS = (
     "verification/output/",
     "local.signing.xcconfig",
     "local.properties",
+    "PocketIon.xcodeproj",
     "PocketAntigravity.xcodeproj",
     "AntigravityShared.xcframework",
     ".gemini/context.json",

@@ -17,7 +17,7 @@ Use this skill whenever building or refactoring screens, drawers, sheets, dialog
    - Never mix conditional mounting (`if mounted` + `.transition(...)`) with manual `.offset(...)` on the same layer, never hardcode `Task.sleep` unmount timers that clip a settling spring, and pass gesture release velocity into settle springs.
 3. **Reuse Existing Primitives & Extension Safety**:
    - Read `apps/ios/SharedUI/DesignSystem/` and `apps/android/core-ui/` directly before creating UI primitives; business screens must consume semantic surface, sheet, and motion tokens instead of scattering `#available(...)`, `Build.VERSION.SDK_INT`, or raw spring/tween literals. For brand icons and marks, reuse the SSOT primitives in `apps/ios/SharedUI/Brand/` and `apps/android/core-ui/` instead of ad-hoc assets (follow `.agents/skills/brand-identity/SKILL.md`).
-   - Because `apps/ios/SharedUI/DesignSystem/` is also compiled into `PocketAGYLiveActivity` and `PocketAGYShare`, never call `UIApplication.shared` inside `SharedUI/DesignSystem/`. Keep `apps/ios/Packages/AntigravityData` pure Swift 6 with zero UIKit/SwiftUI imports.
+   - Because `apps/ios/SharedUI/DesignSystem/` is also compiled into `PocketIonLiveActivity` and `PocketIonShare`, never call `UIApplication.shared` inside `SharedUI/DesignSystem/`. Keep `apps/ios/Packages/AntigravityData` pure Swift 6 with zero UIKit/SwiftUI imports.
 
 ## 2. OS Version Design Language Intent
 

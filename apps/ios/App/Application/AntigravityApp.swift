@@ -343,7 +343,7 @@ public struct AntigravityApp: App {
             return
         }
         if let scheme = url.scheme?.lowercased(),
-           (scheme == "pocketagy" || scheme == "antigravity"),
+           (scheme == "pocketion" || scheme == "pocketagy" || scheme == "antigravity"),
            let host = url.host?.lowercased() {
             let pathId = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             switch host {
@@ -578,7 +578,7 @@ private final class ShortBackgroundGraceCoordinator {
     func schedule(store: AntigravitySessionStore) {
         #if canImport(UIKit)
         endTaskIfNeeded()
-        let taskId = UIApplication.shared.beginBackgroundTask(withName: "PocketAGYShortBackgroundGrace") {
+        let taskId = UIApplication.shared.beginBackgroundTask(withName: "PocketIonShortBackgroundGrace") {
             Task { @MainActor in
                 store.suspendNetworkingForBackground()
                 ShortBackgroundGraceCoordinator.shared.endTaskIfNeeded()

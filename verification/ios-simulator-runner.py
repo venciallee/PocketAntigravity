@@ -8,8 +8,8 @@ Supports both:
     UE screenshots (`UE01`..`UE13`), skipping unaffected cases and avoiding Simulator boot
     entirely in `build-only` mode.
   - **Full / Release Mode (`--mode full|release`, or default when invoked without scope flags)**:
-    Assembles KMP `AntigravityShared.xcframework` if absent, compiles `PocketAGY.app`
-    (+ extensions + `PocketAGYUITests`), runs ALL modular XCUITests, verifies Live
+    Assembles KMP `AntigravityShared.xcframework` if absent, compiles `PocketIon.app`
+    (+ extensions + `PocketIonUITests`), runs ALL modular XCUITests, verifies Live
     Connect-RPC App Handshake, and captures ALL 13 native SwiftUI screens (`UE01`..`UE13`)
     + composite overview board + Light/Dark appearance comparison sheet.
 
@@ -43,10 +43,10 @@ PREFERRED_IPHONES = [
     "iPhone 15",
 ]
 
-APP_SCHEME = "PocketAGY"
-APP_BUNDLE_ID = "com.thousandtimes.pocketagy"
-APP_WRAPPER = "PocketAGY.app"
-UITEST_TARGET = "PocketAGYUITests"
+APP_SCHEME = "PocketIon"
+APP_BUNDLE_ID = "com.thousandtimes.pocketion"
+APP_WRAPPER = "PocketIon.app"
+UITEST_TARGET = "PocketIonUITests"
 UITEST_TARGET_CLASS = f"{UITEST_TARGET}/AntigravityInteractiveUITests"
 
 # Additional Light & Dark Mode visual verification captures run in full/release mode
@@ -460,7 +460,7 @@ def _read_xcode_target_build_settings(repo_root: Path) -> dict[str, dict[str, st
         [
             "xcodebuild",
             "-project",
-            "PocketAntigravity.xcodeproj",
+            "PocketIon.xcodeproj",
             "-alltargets",
             "-configuration",
             "Debug",
@@ -490,11 +490,11 @@ def verify_local_signing_xcconfig(repo_root: Path) -> None:
     """Verify apps/ios/Config/LocalSigning.xcconfig defaults & optional gitignored local.signing.xcconfig overrides."""
     local_xc = repo_root / "local.signing.xcconfig"
     expected_targets = {
-        "PocketAGY": "",
-        "PocketAGYWatch": ".watchkitapp",
-        "PocketAGYWatchWidgets": ".watchkitapp.widgets",
-        "PocketAGYLiveActivity": ".LiveActivity",
-        "PocketAGYShare": ".Share",
+        "PocketIon": "",
+        "PocketIonWatch": ".watchkitapp",
+        "PocketIonWatchWidgets": ".watchkitapp.widgets",
+        "PocketIonLiveActivity": ".LiveActivity",
+        "PocketIonShare": ".Share",
     }
 
     if local_xc.exists():
@@ -511,7 +511,7 @@ def verify_local_signing_xcconfig(repo_root: Path) -> None:
         bs = default_settings.get(target)
         if not bs:
             raise RuntimeError(f"Missing target {target} in xcodebuild -showBuildSettings")
-        expected_bid = f"com.thousandtimes.pocketagy{suffix}"
+        expected_bid = f"com.thousandtimes.pocketion{suffix}"
         actual_bid = bs.get("PRODUCT_BUNDLE_IDENTIFIER", "")
         if actual_bid != expected_bid:
             raise RuntimeError(
@@ -639,7 +639,7 @@ def main() -> None:
 
     derived = repo_root / ".build" / "DerivedData"
 
-    # Fast path: build-only (compiles PocketAGY.app + Extensions for iOS Simulator WITHOUT booting Simulator!)
+    # Fast path: build-only (compiles PocketIon.app + Extensions for iOS Simulator WITHOUT booting Simulator!)
     if cfg["simMode"] == "build-only":
         t_build = time.monotonic()
         host_arch = platform.machine() or "arm64"
@@ -651,7 +651,7 @@ def main() -> None:
             "xcodebuild",
             "build",
             "-project",
-            "PocketAntigravity.xcodeproj",
+            "PocketIon.xcodeproj",
             "-scheme",
             APP_SCHEME,
             "-destination",
@@ -726,7 +726,7 @@ def main() -> None:
         "xcodebuild",
         xcode_action,
         "-project",
-        "PocketAntigravity.xcodeproj",
+        "PocketIon.xcodeproj",
         "-scheme",
         APP_SCHEME,
         "-destination",
@@ -804,7 +804,7 @@ def main() -> None:
             "xcodebuild",
             "test-without-building",
             "-project",
-            "PocketAntigravity.xcodeproj",
+            "PocketIon.xcodeproj",
             "-scheme",
             APP_SCHEME,
             "-destination",
@@ -1032,7 +1032,7 @@ def main() -> None:
                 "xcodebuild",
                 "test-without-building",
                 "-project",
-                "PocketAntigravity.xcodeproj",
+                "PocketIon.xcodeproj",
                 "-scheme",
                 APP_SCHEME,
                 "-destination",

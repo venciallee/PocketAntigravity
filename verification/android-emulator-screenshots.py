@@ -4,7 +4,7 @@
 Runs against a live booted Android Emulator (e.g. GitHub Actions KVM API 35 Pixel 6):
   1. Enables Android SystemUI Demo Mode (clean `9:41` clock, 100% battery, full Wi-Fi, zero
      notification clutter) and gestural navigation bar for publication-grade parity with iOS.
-  2. Launches all 22 deterministic `pocketagy://verify/<case>?appearance=<dark|light>` routes
+  2. Launches all 22 deterministic `pocketion://verify/<case>?appearance=<dark|light>` routes
      (19 Dark + 3 Light Mode variants) and captures native Pixel frames via `adb exec-out screencap -p`.
   3. Optionally records a real Android Emulator interactive walkthrough clip via `screenrecord`.
 """
@@ -23,7 +23,7 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ANDROID_SPEC_PATH = REPO_ROOT / "specs" / "android" / "esdd-android-ir.json"
-APP_PACKAGE = "com.thousandtimes.pocketagy"
+APP_PACKAGE = "com.thousandtimes.pocketion"
 MAIN_ACTIVITY = f"{APP_PACKAGE}/dev.antigravity.android.MainActivity"
 
 LIGHT_VARIANT_SCENES: list[tuple[str, str, str]] = [
@@ -33,7 +33,7 @@ LIGHT_VARIANT_SCENES: list[tuple[str, str, str]] = [
     ("UE15_SETTINGS_LIGHT", "UE15_SETTINGS", "light"),
 ]
 
-# Extra non-ESDD feature showcase routes (`pocketagy://showcase/<slug>?appearance=<mode>`)
+# Extra non-ESDD feature showcase routes (`pocketion://showcase/<slug>?appearance=<mode>`)
 SHOWCASE_EXTRA_SCENES: list[tuple[str, str, str]] = [
     ("UE00_WELCOME", "UE00_WELCOME", "dark"),
     ("UE00B_CONNECT_HOST", "UE00B_CONNECT_HOST", "dark"),
@@ -65,7 +65,7 @@ def load_capture_plan(spec_path: Path = ANDROID_SPEC_PATH) -> list[tuple[str, st
 
 
 def build_verify_uri(scene_id: str, appearance: str, *, route_host: str = "verify") -> str:
-    return f"pocketagy://{route_host}/{scene_id}?appearance={appearance}"
+    return f"pocketion://{route_host}/{scene_id}?appearance={appearance}"
 
 
 def validate_png_bytes(data: bytes) -> tuple[bool, int, int, str]:
@@ -204,7 +204,7 @@ def capture_live_notification_shade(out_path: Path) -> tuple[int, int] | None:
                 "-a",
                 "android.intent.action.VIEW",
                 "-d",
-                "pocketagy://showcase/STOP_LIVE_NOTIFICATION",
+                "pocketion://showcase/STOP_LIVE_NOTIFICATION",
                 "-n",
                 MAIN_ACTIVITY,
             ],
@@ -232,7 +232,7 @@ def capture_screencap(out_path: Path, retries: int = 2) -> tuple[int, int]:
 
 
 def record_walkthrough_video(out_video: Path) -> bool:
-    remote_path = "/sdcard/pocketagy-android-walkthrough.mp4"
+    remote_path = "/sdcard/pocketion-android-walkthrough.mp4"
     _adb(["shell", "rm", "-f", remote_path], check=False)
     rec_proc = subprocess.Popen(
         ["adb", "shell", "screenrecord", "--time-limit", "22", "--bit-rate", "4000000", remote_path],
@@ -265,8 +265,8 @@ def run_self_test() -> int:
     assert "UE07_CHAT_AND_COMPOSER_LIGHT" in stems
     assert "UE12_TURN_DIFF_REVIEW_LIGHT" in stems
     assert "UE15_SETTINGS_LIGHT" in stems
-    assert build_verify_uri("UE01_AGENTS_HOME", "light") == "pocketagy://verify/UE01_AGENTS_HOME?appearance=light"
-    assert build_verify_uri("UE00_WELCOME", "dark", route_host="showcase") == "pocketagy://showcase/UE00_WELCOME?appearance=dark"
+    assert build_verify_uri("UE01_AGENTS_HOME", "light") == "pocketion://verify/UE01_AGENTS_HOME?appearance=light"
+    assert build_verify_uri("UE00_WELCOME", "dark", route_host="showcase") == "pocketion://showcase/UE00_WELCOME?appearance=dark"
     ok, _, _, _ = validate_png_bytes(b"not-a-png")
     assert not ok
     fake_png = b"\x89PNG\r\n\x1a\n" + struct.pack(">I4sII", 13, b"IHDR", 1080, 2400) + (b"\x00" * 16_000)

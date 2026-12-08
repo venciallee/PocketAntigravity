@@ -30,7 +30,7 @@ public struct PendingLiveActivityAction: Codable, Sendable, Equatable, Identifia
     }
 }
 
-/// Payload persisted by `PocketAGYShare` Extension and consumed by `AntigravityApp` via `pocketagy://share/<id>`.
+/// Payload persisted by `PocketIonShare` Extension and consumed by `AntigravityApp` via `pocketion://share/<id>`.
 public struct PendingSharePayload: Codable, Sendable, Equatable, Identifiable {
     public var id: String
     public var text: String
@@ -53,11 +53,11 @@ public struct PendingSharePayload: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
-/// Credential-free shared queue bridging `PocketAGYLiveActivity`, `PocketAGYShare`, and the main app.
+/// Credential-free shared queue bridging `PocketIonLiveActivity`, `PocketIonShare`, and the main app.
 /// Uses the App Group suite when provisioned and gracefully falls back to a local file store in tests/simulator.
 public actor SharedAppGroupBridge {
     public static let shared = SharedAppGroupBridge()
-    public static let appGroupSuiteName = "group.com.thousandtimes.pocketagy.shared"
+    public static let appGroupSuiteName = "group.com.thousandtimes.pocketion.shared"
 
     private static let actionsKey = "antigravity.pending_live_activity_actions.v1"
     private static let sharesKey = "antigravity.pending_share_payloads.v1"
@@ -158,11 +158,11 @@ public actor SharedAppGroupBridge {
     }
 }
 
-/// Synchronous, credential-free snapshot mirror shared between `PocketAGYWatch` and `PocketAGYWatchWidgets`
+/// Synchronous, credential-free snapshot mirror shared between `PocketIonWatch` and `PocketIonWatchWidgets`
 /// complications / Smart Stack cards. Uses the App Group suite when provisioned and gracefully falls back
 /// to `UserDefaults.standard` + local cache file in unprovisioned personal-team or simulator builds.
 public enum WatchComplicationSnapshotStore {
-    public static let snapshotDefaultsKey = "pocketagy.watch.complication_snapshot.v1"
+    public static let snapshotDefaultsKey = "pocketion.watch.complication_snapshot.v1"
 
     public static func save(
         _ snapshot: WatchCompanionSnapshot,

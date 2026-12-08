@@ -169,6 +169,7 @@ public enum MarkdownDesktopOnlyLinkKind: String, Sendable, Equatable, Hashable {
             || lowerDest.hasPrefix("mailto:")
             || lowerDest.hasPrefix("tel:")
             || lowerDest.hasPrefix("sms:")
+            || lowerDest.hasPrefix("pocketion://")
             || lowerDest.hasPrefix("pocketagy://")
             || lowerDest.hasPrefix("file://")
             || lowerDest.hasPrefix("data:") {
@@ -221,7 +222,7 @@ public enum MarkdownDesktopOnlyLinkKind: String, Sendable, Equatable, Hashable {
             let scheme = String(lowerDest[..<range.lowerBound])
             let nonDesktopSchemes: Set<String> = [
                 "http", "https", "mailto", "tel", "sms", "file",
-                "pocketagy", "antigravity", "data", "cloud", "conversation"
+                "pocketion", "pocketagy", "antigravity", "data", "cloud", "conversation"
             ]
             if !scheme.isEmpty && !nonDesktopSchemes.contains(scheme) && isSwarmHint {
                 return .swarmUI

@@ -104,7 +104,7 @@ public final class LiveActivityCoordinator {
 
         #if canImport(UIKit) && os(iOS)
         backgroundSuspendCallback = onSuspendNetworking
-        let taskId = UIApplication.shared.beginBackgroundTask(withName: "PocketAGYLiveActivitySync") {
+        let taskId = UIApplication.shared.beginBackgroundTask(withName: "PocketIonLiveActivitySync") {
             Task { @MainActor in
                 LiveActivityCoordinator.shared.stopBackgroundLiveSync(
                     markPaused: true,

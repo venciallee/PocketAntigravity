@@ -212,12 +212,12 @@ public struct WatchSessionsListView: View {
         }()
         let bodyText: String = {
             if !store.hasSyncedFromPhone {
-                return "Open Pocket AGY on iPhone to sync hosts and sessions."
+                return "Open PocketIon on iPhone to sync hosts and sessions."
             }
             if isUnpairedOnPhone {
-                return "Open Pocket AGY on iPhone to sign in or pair a desktop host."
+                return "Open PocketIon on iPhone to sign in or pair a desktop host."
             }
-            return "Tap the mic above to start a task, or open Pocket AGY on iPhone."
+            return "Tap the mic above to start a task, or open PocketIon on iPhone."
         }()
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 7) {

@@ -39,8 +39,8 @@ public struct WatchDevicesView: View {
                             .foregroundStyle(WatchTheme.inkPrimary)
                         Text(
                             store.hasSyncedFromPhone
-                                ? "Sign in or pair a desktop host in Pocket AGY on iPhone."
-                                : "Open Pocket AGY on iPhone to sync paired hosts and Cloud."
+                                ? "Sign in or pair a desktop host in PocketIon on iPhone."
+                                : "Open PocketIon on iPhone to sync paired hosts and Cloud."
                         )
                             .font(.system(size: 11.5))
                             .foregroundStyle(WatchTheme.inkSecondary)

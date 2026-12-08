@@ -16,14 +16,14 @@ import kotlin.test.assertTrue
  *
  * Runs as a fast 1-iteration sanity check during regular `jvmTest` (~50 ms), and executes
  * multi-iteration P50/P95 measurements emitting `PERF_METRIC` JSON lines when invoked with
- * `-Dpocketagy.perf.run=true` (e.g. `./scripts/verify.py --suite perf` or release workflows).
+ * `-Dpocketion.perf.run=true` (e.g. `./scripts/verify.py --suite perf` or release workflows).
  */
 class KmpCorePerformanceBenchmarkTest {
 
     private val fullPerfMode: Boolean =
-        System.getProperty("pocketagy.perf.run")?.equals("true", ignoreCase = true) == true
+        System.getProperty("pocketion.perf.run")?.equals("true", ignoreCase = true) == true
     private val strictMode: Boolean =
-        System.getProperty("pocketagy.perf.strict")?.equals("true", ignoreCase = true) == true
+        System.getProperty("pocketion.perf.strict")?.equals("true", ignoreCase = true) == true
 
     @Test
     fun benchmarkProtobufDecode605Steps() {

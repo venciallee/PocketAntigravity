@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Single-Source-of-Truth Brand Icon Sync Engine for Pocket AGY.
+"""Single-Source-of-Truth Brand Icon Sync Engine for PocketIon.
 
-Copyright (c) 2026 PocketAntigravity Contributors. All rights reserved.
+Copyright (c) 2026 PocketIon Contributors. All rights reserved.
 
 Edit ONLY the master files in `assets/brand/`:
   - `assets/brand/icon-spec.json`          (palette, gradients, bloom, splash hex)
@@ -824,7 +824,7 @@ import UIKit
 
 // MARK: - Single-Source-of-Truth Brand Icon Primitives (iOS, Live Activity, Share, Watch & Complications)
 
-/// Pure-vector monochrome Pocket AGY brand mark derived directly from `assets/brand/app-icon-monochrome.svg`.
+/// Pure-vector monochrome PocketIon brand mark derived directly from `assets/brand/app-icon-monochrome.svg`.
 /// Safe for all Apple targets (iOS App, WidgetKit Live Activity, Share Extension, watchOS App & Complications)
 /// with zero raster memory overhead and zero `UIApplication.shared` usage.
 public struct AntigravityBrandMonochromeMark: View {{
@@ -902,7 +902,7 @@ public struct AntigravityBrandVectorBadge: View {{
     }}
 }}
 
-/// Unified in-app Pocket AGY icon badge (Welcome hero, Settings About card, etc.).
+/// Unified in-app PocketIon icon badge (Welcome hero, Settings About card, etc.).
 /// Loads the rendered `AntigravityAppIconPreview` asset when present in the main app bundle,
 /// and falls back cleanly to `AntigravityBrandVectorBadge` in extensions or previews.
 public struct AntigravityBrandAppIconView: View {{
@@ -1234,7 +1234,7 @@ def render_rasters_macos(repo_root: Path, brand_dir: Path, spec: dict[str, Any])
     else:
         dark_is_png, dark_source = default_is_png, default_source
 
-    with tempfile.TemporaryDirectory(prefix="pocketagy-icons-") as tmpdir:
+    with tempfile.TemporaryDirectory(prefix="pocketion-icons-") as tmpdir:
         tmp = Path(tmpdir)
         swift_file = tmp / "render.swift"
         job_file = tmp / "job.json"
@@ -1256,7 +1256,7 @@ def render_rasters_macos(repo_root: Path, brand_dir: Path, spec: dict[str, Any])
         cmd = [
             "swift",
             "-module-cache-path",
-            "/tmp/pocketagy-swift-modcache",
+            "/tmp/pocketion-swift-modcache",
             str(swift_file),
             str(job_file),
         ]
@@ -1487,7 +1487,7 @@ def compute_deterministic_outputs(repo_root: Path, brand_dir: Path, spec: dict[s
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Sync all Pocket AGY brand icon assets from assets/brand/.")
+    parser = argparse.ArgumentParser(description="Sync all PocketIon brand icon assets from assets/brand/.")
     parser.add_argument(
         "--check",
         action="store_true",

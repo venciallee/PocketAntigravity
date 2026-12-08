@@ -1115,7 +1115,7 @@ class AndroidInteractiveE2eTest {
             coordinator.settingsStore.state.value.appearance.queuedMessageDeliveryStrategy,
         )
         composeRule.onNodeWithTag("card-about-copyright").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithText("Pocket AGY").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("PocketIon").performScrollTo().assertIsDisplayed()
     }
 
     @Test
@@ -4788,7 +4788,7 @@ class AndroidInteractiveE2eTest {
         )
         assertTrue(
             dev.antigravity.android.ui.pairing.isRecognizedAntigravityQrPayload(
-                "pocketagy://pair?endpoint=https%3A%2F%2F192.168.1.42%3A42100&csrf=abc",
+                "pocketion://pair?endpoint=https%3A%2F%2F192.168.1.42%3A42100&csrf=abc",
             ),
         )
         assertFalse(

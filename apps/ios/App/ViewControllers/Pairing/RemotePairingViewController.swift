@@ -1416,7 +1416,7 @@ public struct RemotePairingViewController: View {
 
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 6) {
-                            Text("Pocket AGY")
+                            Text("PocketIon")
                                 .font(.system(size: 15.5, weight: .semibold))
                                 .foregroundStyle(AntigravityTheme.textPrimary)
                             Text(appVersionLabel)
@@ -1452,18 +1452,18 @@ public struct RemotePairingViewController: View {
 
                 VStack(alignment: .leading, spacing: 6) {
                     Text(lang.t(
-                        "Original App Icon & Client Code © 2026 PocketAntigravity Contributors.",
-                        "原创应用图标与客户端代码 © 2026 PocketAntigravity Contributors。"
+                        "Original App Icon & Client Code © 2026 PocketIon Contributors.",
+                        "原创应用图标与客户端代码 © 2026 PocketIon Contributors。"
                     ))
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(AntigravityTheme.textPrimary)
 
-                    Text("Pocket AGY is an independent, unofficial third-party companion client and is not affiliated with, endorsed by, or sponsored by Google LLC. \"Google\" and \"Antigravity\" are trademarks of Google LLC, referenced solely to describe compatibility with user-hosted Antigravity Desktop and Cloud instances.")
+                    Text("PocketIon is an independent, unofficial third-party companion client and is not affiliated with, endorsed by, or sponsored by Google LLC. \"Google\" and \"Antigravity\" are trademarks of Google LLC, referenced solely to describe compatibility with user-hosted Antigravity Desktop and Cloud instances.")
                         .font(.system(size: 12, weight: .regular))
                         .foregroundStyle(AntigravityTheme.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
 
-                    Text("原创 7 段轨道应用图标与客户端代码版权归 © 2026 PocketAntigravity Contributors 所有（不含任何第三方官方品牌图形资产）。“Google” 与 “Antigravity” 为 Google LLC 的商标，仅用于说明伴侣客户端兼容性，与 Google LLC 无隶属或官方背书关系。")
+                    Text("原创 7 段轨道应用图标与客户端代码版权归 © 2026 PocketIon Contributors 所有（不含任何第三方官方品牌图形资产）。“Google” 与 “Antigravity” 为 Google LLC 的商标，仅用于说明伴侣客户端兼容性，与 Google LLC 无隶属或官方背书关系。")
                         .font(.system(size: 12, weight: .regular))
                         .foregroundStyle(AntigravityTheme.textMuted)
                         .fixedSize(horizontal: false, vertical: true)

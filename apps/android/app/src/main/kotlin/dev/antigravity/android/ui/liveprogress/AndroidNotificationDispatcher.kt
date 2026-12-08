@@ -103,7 +103,7 @@ object AndroidNotificationDispatcher {
     ): PendingIntent {
         val intent = Intent(
             Intent.ACTION_VIEW,
-            Uri.parse("pocketagy://cascade/$cascadeId"),
+            Uri.parse("pocketion://cascade/$cascadeId"),
             context,
             MainActivity::class.java,
         ).apply {

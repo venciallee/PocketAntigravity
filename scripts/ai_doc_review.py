@@ -37,8 +37,8 @@ from typing import Any, Callable, Optional
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DOC_AUDIT_SKILL_REL = ".agents/skills/doc-audit/SKILL.md"
-STICKY_COMMENT_MARKER = "<!-- pocketagy-ai-doc-hygiene -->"
-AUDIT_ISSUE_MARKER = "<!-- pocketagy-doc-audit-issue -->"
+STICKY_COMMENT_MARKER = "<!-- pocketion-ai-doc-hygiene -->"
+AUDIT_ISSUE_MARKER = "<!-- pocketion-doc-audit-issue -->"
 AUDIT_ISSUE_TITLE = "[Doc-Audit] Repository documentation drift & pruning review"
 USER_AGENT = "PocketAntigravity-DocHygiene/2.0"
 
@@ -1038,7 +1038,7 @@ def _run_self_test() -> int:
     assert DOC_AUDIT_SKILL_REL in docs
     assert not any(d.startswith("verification/output/") for d in docs)
     gt = build_repo_ground_truth_snapshot(REPO_ROOT)
-    assert "PocketAGY" in gt and ":shared:core-model" in gt
+    assert "PocketIon" in gt and ":shared:core-model" in gt
     full_prompt = build_user_prompt(REPO_ROOT, [], "", "", mode="full")
     assert "<DOC_AUDIT_SKILL_RUBRIC>" in full_prompt and "<REPO_GROUND_TRUTH>" in full_prompt
 

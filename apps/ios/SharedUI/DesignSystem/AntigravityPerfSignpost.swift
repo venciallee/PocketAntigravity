@@ -9,7 +9,7 @@ import os
 public enum AntigravityPerfSignpost {
     public typealias IntervalState = OSSignpostIntervalState
 
-    public static let subsystem = "com.thousandtimes.pocketagy.perf"
+    public static let subsystem = "com.thousandtimes.pocketion.perf"
     public static let category = "E2E"
 
     public static let signposter = OSSignposter(

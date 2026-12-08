@@ -151,6 +151,7 @@ public enum class MarkdownDesktopOnlyLinkKind(
             "tel",
             "sms",
             "file",
+            "pocketion",
             "pocketagy",
             "antigravity",
             "data",
@@ -175,6 +176,7 @@ public enum class MarkdownDesktopOnlyLinkKind(
                 lowerDest.startsWith("mailto:") ||
                 lowerDest.startsWith("tel:") ||
                 lowerDest.startsWith("sms:") ||
+                lowerDest.startsWith("pocketion://") ||
                 lowerDest.startsWith("pocketagy://") ||
                 lowerDest.startsWith("file://") ||
                 lowerDest.startsWith("data:")

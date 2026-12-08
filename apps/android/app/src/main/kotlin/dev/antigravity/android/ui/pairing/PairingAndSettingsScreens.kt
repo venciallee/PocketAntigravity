@@ -78,7 +78,7 @@ import kotlin.math.roundToInt
 
 /**
  * Minimalist Material 3 Welcome & Onboarding Screen aligned 1:1 with iOS `AntigravityWelcomeView`:
- * - Clean centered hero with Pocket AGY icon, concise two-sentence introduction, and a single
+ * - Clean centered hero with PocketIon icon, concise two-sentence introduction, and a single
  *   compact `Get Started` pill CTA.
  * - Floating bottom `Connect to Remote Host` rounded card (`Pair via QR Code` + subtle
  *   `Try Offline Demo`, zero manual host setup clutter).
@@ -137,7 +137,7 @@ fun WelcomeAndPairingScreen(
         ) {
             Spacer(modifier = Modifier.weight(0.92f))
 
-            // Pocket AGY App Icon Badge (SSOT from assets/brand/)
+            // PocketIon App Icon Badge (SSOT from assets/brand/)
             AntigravityBrandIconBadge(
                 iconResId = R.drawable.ic_brand_badge,
                 size = 84.dp,

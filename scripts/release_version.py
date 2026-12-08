@@ -253,7 +253,7 @@ def update_changelog_md(
     changelog_path = repo_root / "CHANGELOG.md"
     header = (
         "# Changelog\n\n"
-        "Release history for **Pocket AGY (`PocketAntigravity`)** across iOS, Apple Watch, and Android.\n\n"
+        "Release history for **PocketIon** across iOS, Apple Watch, and Android.\n\n"
     )
     existing = changelog_path.read_text(encoding="utf-8") if changelog_path.is_file() else header
 
@@ -408,7 +408,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.release_notes_out:
             args.release_notes_out.parent.mkdir(parents=True, exist_ok=True)
             args.release_notes_out.write_text(
-                f"## Pocket AGY v{target_version}\n\n{notes_body}\n",
+                f"## PocketIon v{target_version}\n\n{notes_body}\n",
                 encoding="utf-8",
             )
 

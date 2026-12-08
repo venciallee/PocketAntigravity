@@ -518,8 +518,8 @@ fun CloudRelaySignInScreen(
 
 /**
  * In-window Material 3 overlay dialog for entering or pasting a Desktop Remote Control QR link
- * (`https://antigravity.google.com/r/<uuid>` or `pocketagy://pair?...`). Android users can also scan
- * the QR directly with the system camera because `MainActivity` registers `pocketagy://` and
+ * (`https://antigravity.google.com/r/<uuid>` or `pocketion://pair?...`). Android users can also scan
+ * the QR directly with the system camera because `MainActivity` registers `pocketion://` and
  * `https://antigravity.google.com/r/` deep links.
  */
 @Composable
@@ -574,8 +574,8 @@ fun RemoteControlLinkDialog(
 
                 Text(
                     text = tr(
-                        "Paste the link from Antigravity Desktop → Remote Control (or scan its QR code with your Android Camera app to open Pocket AGY directly).",
-                        "粘贴来自 Antigravity Desktop → 远程控制 的链接（或使用系统相机扫描二维码直接打开 Pocket AGY）。",
+                        "Paste the link from Antigravity Desktop → Remote Control (or scan its QR code with your Android Camera app to open PocketIon directly).",
+                        "粘贴来自 Antigravity Desktop → 远程控制 的链接（或使用系统相机扫描二维码直接打开 PocketIon）。",
                     ),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.inkSecondary,

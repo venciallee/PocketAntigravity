@@ -35,7 +35,7 @@ public final class WatchLaunchRouteCoordinator {
 public struct StartWatchVoiceTaskIntent: AppIntent {
     public static let title: LocalizedStringResource = "Start Voice Task"
     public static let description = IntentDescription(
-        "Opens Pocket AGY on Apple Watch directly into live voice input to start a new agent task."
+        "Opens PocketIon on Apple Watch directly into live voice input to start a new agent task."
     )
     public static let openAppWhenRun: Bool = true
 
@@ -48,11 +48,11 @@ public struct StartWatchVoiceTaskIntent: AppIntent {
     }
 }
 
-/// Opens Pocket AGY on Apple Watch directly to the active pending approval (`W08`) or Agents Home (`W01`).
+/// Opens PocketIon on Apple Watch directly to the active pending approval (`W08`) or Agents Home (`W01`).
 public struct OpenWatchPendingApprovalIntent: AppIntent {
     public static let title: LocalizedStringResource = "Review Pending Approval"
     public static let description = IntentDescription(
-        "Opens Pocket AGY on Apple Watch to review and approve the latest waiting agent command."
+        "Opens PocketIon on Apple Watch to review and approve the latest waiting agent command."
     )
     public static let openAppWhenRun: Bool = true
 
@@ -65,8 +65,8 @@ public struct OpenWatchPendingApprovalIntent: AppIntent {
     }
 }
 
-/// Registers system-discoverable Siri & Action Button shortcuts for `PocketAGYWatch`.
-public struct PocketAGYWatchShortcuts: AppShortcutsProvider {
+/// Registers system-discoverable Siri & Action Button shortcuts for `PocketIonWatch`.
+public struct PocketIonWatchShortcuts: AppShortcutsProvider {
     public static var appShortcuts: [AppShortcut] {
         AppShortcut(
             intent: StartWatchVoiceTaskIntent(),
@@ -75,7 +75,7 @@ public struct PocketAGYWatchShortcuts: AppShortcutsProvider {
                 "Start voice task in \(.applicationName)",
                 "New agent task in \(.applicationName)"
             ],
-            shortTitle: "Ask Pocket AGY",
+            shortTitle: "Ask PocketIon",
             systemImageName: "mic.fill"
         )
         AppShortcut(

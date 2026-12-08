@@ -217,7 +217,7 @@ class MainActivity : FragmentActivity() {
     private fun applyLaunchIntent(incomingIntent: Intent?) {
         val dataUri = incomingIntent?.data
 
-        // 1. Deterministic ESDD verification deep link (`pocketagy://verify/<case>`)
+        // 1. Deterministic ESDD verification deep link (`pocketion://verify/<case>`)
         val verifyScene = resolveVerifySceneFromUri(dataUri)
         if (verifyScene != null) {
             activeCoordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
@@ -227,7 +227,7 @@ class MainActivity : FragmentActivity() {
             return
         }
 
-        // 1b. Extra app-local showcase deep links (`pocketagy://showcase/<slug>`)
+        // 1b. Extra app-local showcase deep links (`pocketion://showcase/<slug>`)
         if (isStopShowcaseNotificationUri(dataUri)) {
             AgentProgressForegroundService.stop(this)
             return
@@ -300,7 +300,8 @@ class MainActivity : FragmentActivity() {
         }
 
         if (dataUri != null &&
-            (dataUri.scheme.equals("pocketagy", ignoreCase = true) ||
+            (dataUri.scheme.equals("pocketion", ignoreCase = true) ||
+                dataUri.scheme.equals("pocketagy", ignoreCase = true) ||
                 dataUri.scheme.equals("antigravity", ignoreCase = true))
         ) {
             val host = dataUri.host.orEmpty().lowercase()
@@ -340,7 +341,8 @@ class MainActivity : FragmentActivity() {
     companion object {
         fun resolveVerifySceneFromUri(uri: Uri?): EsddVerifySceneCase? {
             if (uri == null) return null
-            if (!uri.scheme.equals("pocketagy", ignoreCase = true) &&
+            if (!uri.scheme.equals("pocketion", ignoreCase = true) &&
+                !uri.scheme.equals("pocketagy", ignoreCase = true) &&
                 !uri.scheme.equals("antigravity", ignoreCase = true)
             ) {
                 return null
@@ -388,7 +390,8 @@ class MainActivity : FragmentActivity() {
 
         fun resolveShowcaseSceneFromUri(uri: Uri?): AndroidShowcaseScene? {
             if (uri == null) return null
-            if (!uri.scheme.equals("pocketagy", ignoreCase = true) &&
+            if (!uri.scheme.equals("pocketion", ignoreCase = true) &&
+                !uri.scheme.equals("pocketagy", ignoreCase = true) &&
                 !uri.scheme.equals("antigravity", ignoreCase = true)
             ) {
                 return null
@@ -414,7 +417,8 @@ class MainActivity : FragmentActivity() {
 
         private fun isStopShowcaseNotificationUri(uri: Uri?): Boolean {
             if (uri == null) return false
-            if (!uri.scheme.equals("pocketagy", ignoreCase = true) &&
+            if (!uri.scheme.equals("pocketion", ignoreCase = true) &&
+                !uri.scheme.equals("pocketagy", ignoreCase = true) &&
                 !uri.scheme.equals("antigravity", ignoreCase = true)
             ) {
                 return false
@@ -424,7 +428,7 @@ class MainActivity : FragmentActivity() {
             return slug == "stop-live-notification" || slug == "stop_live_notification"
         }
 
-        private const val NOTIFICATION_PERMISSION_PREFS_NAME = "pocket_agy_permission_prompts"
+        private const val NOTIFICATION_PERMISSION_PREFS_NAME = "pocket_ion_permission_prompts"
         private const val KEY_AUTO_REQUESTED_NOTIFICATION_PERMISSION = "notification_permission_auto_requested"
     }
 }
