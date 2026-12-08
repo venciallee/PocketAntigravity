@@ -1306,10 +1306,18 @@ extension AntigravityRPCClient {
         }
 
         let cloudTriggers = await cloudTriggersTask
-        // Never swallow a local Desktop `GetSidecars` failure into an empty `[]` list just because
+        // Never swallow a real local Desktop `GetSidecars` failure into an empty `[]` list just because
         // Direct Cloud `ListTriggers` returned 0 cloud triggers (`succeeded == true`) or a peer host
         // returned 0 sidecars — doing so silently wipes cached local automations to empty state.
-        if localItems.isEmpty && cloudTriggers.items.isEmpty, let localError {
+        // Only client-side known-offline fast-skip (`503 Selected Antigravity Desktop host is offline`)
+        // may legitimately resolve to `cloudTriggers.items` (which can be empty).
+        let isLocalOfflineShortCircuit: Bool = {
+            if case .httpError(let code, let body)? = localError as? AntigravityRPCError {
+                return code == 503 && body.localizedCaseInsensitiveContains("Selected Antigravity Desktop host is offline")
+            }
+            return false
+        }()
+        if localItems.isEmpty && cloudTriggers.items.isEmpty, let localError, !isLocalOfflineShortCircuit {
             throw localError
         }
 

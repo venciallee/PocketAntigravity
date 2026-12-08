@@ -14443,10 +14443,15 @@ public class AntigravityKmpRpcClient(
                 firstLocalErr = outcome.exceptionOrNull()
             }
         }
-        // Never swallow a local Desktop `GetSidecars` failure into an empty list just because
+        // Never swallow a real local Desktop `GetSidecars` failure into an empty list just because
         // Direct Cloud `ListTriggers` returned 0 cloud triggers (`cloudSucceeded == true`) or
         // a peer host returned 0 sidecars — doing so silently wipes cached local automations.
-        if (localItems.isEmpty() && cloudItems.isEmpty() && firstLocalErr != null) {
+        // Only client-side known-offline fast-skip (`503 Selected Antigravity Desktop host is offline`)
+        // may legitimately resolve to `cloudItems` (which can be empty).
+        val isLocalOfflineShortCircuit = firstLocalErr is AntigravityRpcError.HttpError &&
+            firstLocalErr.statusCode == 503 &&
+            firstLocalErr.body.contains("Selected Antigravity Desktop host is offline", ignoreCase = true)
+        if (localItems.isEmpty() && cloudItems.isEmpty() && firstLocalErr != null && !isLocalOfflineShortCircuit) {
             throw firstLocalErr
         }
 
