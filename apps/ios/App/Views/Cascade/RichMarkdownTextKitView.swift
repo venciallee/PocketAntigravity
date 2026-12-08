@@ -276,7 +276,7 @@ internal final class RichMarkdownUITextView: UITextView {
         isSelectable = true
         isScrollEnabled = false
         clipsToBounds = false
-        textContainerInset = UIEdgeInsets(top: 3, left: 0, bottom: 3, right: 0)
+        textContainerInset = UIEdgeInsets(top: 1, left: 0, bottom: 1, right: 0)
         dataDetectorTypes = []
         adjustsFontForContentSizeCategory = false
         linkTextAttributes = [
@@ -463,7 +463,7 @@ internal struct RichMarkdownTextViewRepresentable: UIViewRepresentable, Equatabl
             if proposedW <= 0 {
                 // Report zero minimum width for SwiftUI `HStack` flexibility probes (`ProposedViewSize.zero`)
                 // so wrapping paragraphs always have `flexibility > 0` and receive full remaining row width.
-                let minHeight = ceil(baseSize * 1.35 + uiView.textContainerInset.top + uiView.textContainerInset.bottom)
+                let minHeight = ceil(baseSize * 1.38 + uiView.textContainerInset.top + uiView.textContainerInset.bottom)
                 return CGSize(width: 0, height: minHeight)
             }
             if proposedW.isFinite {
@@ -540,7 +540,7 @@ internal enum UIKitInlineAttributedBuilder {
                 }
                 return UIFont.italicSystemFont(ofSize: mathSize)
             }
-            let weight: UIFont.Weight = isBold ? .bold : baseWeight
+            let weight: UIFont.Weight = isBold ? .semibold : baseWeight
             let base = UIFont.systemFont(ofSize: baseSize, weight: weight)
             if isItalic {
                 var traits = base.fontDescriptor.symbolicTraits
@@ -575,11 +575,11 @@ internal enum UIKitInlineAttributedBuilder {
                 return InlinePillVisualStyle(
                     fillColor: AntigravityTheme.surfaceKbdUIColor.resolvedColor(with: traits),
                     borderColor: AntigravityTheme.subtleBorderUIColor.resolvedColor(with: traits),
-                    cornerRadius: 5.0,
-                    leftOutset: tightLeading ? 2.6 : 3.2,
-                    rightOutset: tightTrailing ? 2.6 : 3.2,
-                    verticalOutset: compactVertical ? 1.1 : 1.4,
-                    borderWidth: 1.0
+                    cornerRadius: 5.5,
+                    leftOutset: tightLeading ? 3.2 : 3.6,
+                    rightOutset: tightTrailing ? 3.2 : 3.6,
+                    verticalOutset: compactVertical ? 0.6 : 0.85,
+                    borderWidth: 0.75
                 )
             }
             if isCode {
@@ -587,32 +587,32 @@ internal enum UIKitInlineAttributedBuilder {
                     let accent = AntigravityTheme.accentPeriwinkleUIColor.resolvedColor(with: traits)
                     return InlinePillVisualStyle(
                         fillColor: accent.withAlphaComponent(0.14),
-                        borderColor: accent.withAlphaComponent(0.28),
-                        cornerRadius: 5.0,
-                        leftOutset: 2.6,
-                        rightOutset: 2.6,
-                        verticalOutset: compactVertical ? 1.0 : 1.2,
-                        borderWidth: 0.75
+                        borderColor: accent.withAlphaComponent(0.22),
+                        cornerRadius: 5.5,
+                        leftOutset: 3.2,
+                        rightOutset: 3.2,
+                        verticalOutset: compactVertical ? 0.55 : 0.75,
+                        borderWidth: 0.5
                     )
                 }
                 return InlinePillVisualStyle(
                     fillColor: AntigravityTheme.surfaceInlineCodeUIColor.resolvedColor(with: traits),
-                    borderColor: AntigravityTheme.subtleBorderUIColor.resolvedColor(with: traits),
-                    cornerRadius: 5.0,
-                    leftOutset: 2.6,
-                    rightOutset: 2.6,
-                    verticalOutset: compactVertical ? 1.0 : 1.2,
-                    borderWidth: 0.75
+                    borderColor: AntigravityTheme.borderInlineCodeUIColor.resolvedColor(with: traits),
+                    cornerRadius: 5.5,
+                    leftOutset: 3.2,
+                    rightOutset: 3.2,
+                    verticalOutset: compactVertical ? 0.55 : 0.75,
+                    borderWidth: 0.5
                 )
             }
             if isHighlight {
                 return InlinePillVisualStyle(
                     fillColor: AntigravityTheme.surfaceMarkHighlightUIColor.resolvedColor(with: traits),
                     borderColor: AntigravityTheme.statusWaitingUIColor.resolvedColor(with: traits).withAlphaComponent(0.32),
-                    cornerRadius: 4.0,
-                    leftOutset: 1.8,
-                    rightOutset: 1.8,
-                    verticalOutset: 0.8,
+                    cornerRadius: 4.5,
+                    leftOutset: 2.0,
+                    rightOutset: 2.0,
+                    verticalOutset: 0.6,
                     borderWidth: 0.0
                 )
             }
@@ -704,7 +704,7 @@ internal enum UIKitInlineAttributedBuilder {
             context: nil
         )
         // Include breathing room for rounded inline code pill outsets (`leftOutset + rightOutset`) + rounding.
-        let width = ceil(rect.width) + 6.0
+        let width = ceil(rect.width) + 7.5
         widthCache[key] = width
         widthCacheOrder.append(key)
         if widthCacheOrder.count > widthCacheCapacity {
@@ -740,6 +740,7 @@ internal enum UIKitInlineAttributedBuilder {
 
         let paragraphStyle = NSMutableParagraphStyle()
         paragraphStyle.lineSpacing = lineSpacing
+        paragraphStyle.minimumLineHeight = ceil(baseSize * 1.36)
         paragraphStyle.lineBreakMode = .byWordWrapping
         paragraphStyle.alignment = nsAlignment(textAlignment)
         if output.length > 0 {
@@ -904,6 +905,13 @@ internal enum UIKitInlineAttributedBuilder {
         return attrs
     }
 
+    /// Full-width CJK punctuation whose glyph already carries trailing whitespace on its right half
+    /// (adding extra kerning before a following pill would create an awkward visual chasm).
+    private static let cjkTrailingSpacedPunctuation = CharacterSet(charactersIn: "：，。、；！？）】」』》〉”’")
+
+    /// Full-width CJK opening punctuation whose glyph already carries leading whitespace on its left half.
+    private static let cjkLeadingSpacedPunctuation = CharacterSet(charactersIn: "（【「『《〈“‘")
+
     /// Adds symmetric non-breaking `.kern` breathing space immediately before AND after tight pills
     /// (zero extra characters inserted into text storage -> clipboard stays 100% pure).
     private static func applyTightPillSpacingKerns(on attributed: NSMutableAttributedString) {
@@ -911,17 +919,20 @@ internal enum UIKitInlineAttributedBuilder {
         guard nsStr.length > 1 else { return }
         let fullRange = NSRange(location: 0, length: nsStr.length)
         let wsSet = CharacterSet.whitespacesAndNewlines
-        let breathingKern: CGFloat = 4.2
+        let breathingKern: CGFloat = 4.4
 
         attributed.enumerateAttribute(.agyInlinePillStyle, in: fullRange, options: []) { value, range, _ in
             guard value is InlinePillVisualStyle, range.length > 0 else { return }
 
-            // Leading spacing: kern the character immediately before the pill if non-whitespace and non-pill.
+            // Leading spacing: kern the character immediately before the pill if non-whitespace,
+            // non-pill, and not full-width CJK punctuation that already has built-in trailing space.
             if range.location > 0 {
                 let prevRange = nsStr.rangeOfComposedCharacterSequence(at: range.location - 1)
                 let prevText = nsStr.substring(with: prevRange)
-                let prevIsWhitespace = prevText.unicodeScalars.allSatisfy { wsSet.contains($0) }
-                if !prevIsWhitespace {
+                let prevAlreadySpaced = prevText.unicodeScalars.allSatisfy {
+                    wsSet.contains($0) || cjkTrailingSpacedPunctuation.contains($0)
+                }
+                if !prevAlreadySpaced {
                     let existingPill = attributed.attribute(.agyInlinePillStyle, at: prevRange.location, effectiveRange: nil)
                     if existingPill == nil {
                         attributed.addAttribute(.kern, value: breathingKern, range: prevRange)
@@ -930,16 +941,19 @@ internal enum UIKitInlineAttributedBuilder {
             }
 
             // Trailing spacing: kern the last character of the pill if followed by any non-whitespace character
-            // (including punctuation like `。`, `，`, `)` or an immediately adjacent pill). Record `.agyTrailingPillKern`
-            // so `InlineCodePillLayoutManager` subtracts this synthetic advance before painting the pill right edge.
+            // without built-in leading space (including closing punctuation like `。`, `，`, `)` or an adjacent pill).
+            // Record `.agyTrailingPillKern` so `InlineCodePillLayoutManager` subtracts this synthetic advance
+            // before painting the pill right edge.
             let nextIdx = NSMaxRange(range)
             if nextIdx < nsStr.length {
                 let nextRange = nsStr.rangeOfComposedCharacterSequence(at: nextIdx)
                 let nextText = nsStr.substring(with: nextRange)
-                let nextIsWhitespace = nextText.unicodeScalars.allSatisfy { wsSet.contains($0) }
-                if !nextIsWhitespace {
+                let nextAlreadySpaced = nextText.unicodeScalars.allSatisfy {
+                    wsSet.contains($0) || cjkLeadingSpacedPunctuation.contains($0)
+                }
+                if !nextAlreadySpaced {
                     let nextHasPill = attributed.attribute(.agyInlinePillStyle, at: nextRange.location, effectiveRange: nil) != nil
-                    let trailingSpacing: CGFloat = nextHasPill ? 6.8 : breathingKern
+                    let trailingSpacing: CGFloat = nextHasPill ? 7.6 : breathingKern
                     let lastRange = nsStr.rangeOfComposedCharacterSequence(at: nextIdx - 1)
                     let clampedLastRange = NSIntersectionRange(lastRange, range)
                     if clampedLastRange.length > 0 {
