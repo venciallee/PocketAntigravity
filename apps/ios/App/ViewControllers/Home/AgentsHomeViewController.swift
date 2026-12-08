@@ -1376,6 +1376,29 @@ private struct HomeHostSwitcherMenuView: View {
     }
 
     @ViewBuilder
+    private func hostScopeMenuIcon(
+        selectedSymbol: String,
+        unselectedSymbol: String,
+        isSelected: Bool
+    ) -> some View {
+        #if canImport(UIKit)
+        if isSelected,
+           let uiImage = DeviceStatusMenuIconRenderer.selectedSymbolImage(
+               systemName: selectedSymbol,
+               isDark: colorScheme == .dark,
+               scale: displayScale
+           ) {
+            Image(uiImage: uiImage)
+                .renderingMode(.original)
+        } else {
+            Image(systemName: isSelected ? selectedSymbol : unselectedSymbol)
+        }
+        #else
+        Image(systemName: isSelected ? selectedSymbol : unselectedSymbol)
+        #endif
+    }
+
+    @ViewBuilder
     private func deviceStatusMenuIcon(isOnline: Bool, isSelected: Bool) -> some View {
         #if canImport(UIKit)
         Image(
@@ -1462,10 +1485,15 @@ private struct HomeHostSwitcherMenuView: View {
                 Button {
                     selectHostScopeAfterMenuCollapse(.allHosts)
                 } label: {
-                    Label(
-                        lang.t("All Hosts (Cloud & Local)", "全部主机（云端与本地）"),
-                        systemImage: isAllHostsSelected ? "square.stack.3d.up.fill" : "square.stack.3d.up"
-                    )
+                    Label {
+                        Text(lang.t("All Hosts (Cloud & Local)", "全部主机（云端与本地）"))
+                    } icon: {
+                        hostScopeMenuIcon(
+                            selectedSymbol: "square.stack.3d.up.fill",
+                            unselectedSymbol: "square.stack.3d.up",
+                            isSelected: isAllHostsSelected
+                        )
+                    }
                 }
                 .accessibilityAddTraits(isAllHostsSelected ? .isSelected : [])
 
@@ -1473,10 +1501,15 @@ private struct HomeHostSwitcherMenuView: View {
                 Button {
                     selectHostScopeAfterMenuCollapse(.antigravityCloud)
                 } label: {
-                    Label(
-                        lang.t("Antigravity (Cloud)", "Antigravity（云端）"),
-                        systemImage: isCloudSelected ? "cloud.fill" : "cloud"
-                    )
+                    Label {
+                        Text(lang.t("Antigravity (Cloud)", "Antigravity（云端）"))
+                    } icon: {
+                        hostScopeMenuIcon(
+                            selectedSymbol: "cloud.fill",
+                            unselectedSymbol: "cloud",
+                            isSelected: isCloudSelected
+                        )
+                    }
                 }
                 .accessibilityAddTraits(isCloudSelected ? .isSelected : [])
 
@@ -1571,6 +1604,8 @@ private struct HomeHostSwitcherMenuView: View {
             _ = DeviceStatusMenuIconRenderer.image(isOnline: true, isSelected: true, isDark: isDark, scale: displayScale)
             _ = DeviceStatusMenuIconRenderer.image(isOnline: false, isSelected: false, isDark: isDark, scale: displayScale)
             _ = DeviceStatusMenuIconRenderer.image(isOnline: false, isSelected: true, isDark: isDark, scale: displayScale)
+            _ = DeviceStatusMenuIconRenderer.selectedSymbolImage(systemName: "square.stack.3d.up.fill", isDark: isDark, scale: displayScale)
+            _ = DeviceStatusMenuIconRenderer.selectedSymbolImage(systemName: "cloud.fill", isDark: isDark, scale: displayScale)
             #endif
         }
         .onDisappear {
@@ -4302,9 +4337,9 @@ private struct GlobalConversationSearchSheet: View {
 internal enum DeviceStatusMenuIconRenderer {
     private static var cache: [String: UIImage] = [:]
 
-    /// Renders a `24×20pt` always-original `UIImage` combining `laptopcomputer` (hollow when unselected,
-    /// solid-filled silhouette when selected) with a top-right online (solid emerald dot) or offline
-    /// (hollow coral ring) status indicator so iOS `UIMenu` preserves status color and selection weight
+    /// Renders a `24×20pt` always-original `UIImage` combining `laptopcomputer` (neutral hollow when unselected,
+    /// `accentPeriwinkle` solid-filled silhouette when selected) with a top-right online (solid emerald dot) or offline
+    /// (hollow coral ring) status indicator so iOS `UIMenu` preserves status color and brand selection accent
     /// without reserving a leading checkmark gutter.
     static func image(isOnline: Bool, isSelected: Bool = false, isDark: Bool = true, scale: CGFloat) -> UIImage {
         let clampedScale = max(scale, 2.0)
@@ -4319,10 +4354,13 @@ internal enum DeviceStatusMenuIconRenderer {
         format.scale = clampedScale
         format.opaque = false
 
+        let baseColor = isSelected
+            ? AntigravityTheme.accentPeriwinkleUIColor
+            : AntigravityTheme.inkReadingUIColor
         let glyphAlpha: CGFloat = isOnline
-            ? (isSelected ? 0.96 : 0.94)
-            : (isSelected ? 0.80 : 0.48)
-        let glyphColor = AntigravityTheme.inkReadingUIColor
+            ? (isSelected ? 1.0 : 0.94)
+            : (isSelected ? 0.82 : 0.48)
+        let glyphColor = baseColor
             .resolvedColor(with: traits)
             .withAlphaComponent(glyphAlpha)
 
@@ -4390,6 +4428,53 @@ internal enum DeviceStatusMenuIconRenderer {
                 cg.setLineWidth(lineWidth)
                 cg.strokeEllipse(in: ringRect)
             }
+        }.withRenderingMode(.alwaysOriginal)
+
+        cache[cacheKey] = rendered
+        return rendered
+    }
+
+    /// Renders a `24×20pt` always-original `UIImage` for selected host-scope SF Symbols
+    /// (`square.stack.3d.up.fill`, `cloud.fill`) tinted with `accentPeriwinkle` so iOS `UIMenu`
+    /// preserves the brand selection accent instead of re-tinting template symbols monochrome.
+    static func selectedSymbolImage(systemName: String, isDark: Bool = true, scale: CGFloat) -> UIImage? {
+        let clampedScale = max(scale, 2.0)
+        let cacheKey = "symbol-\(systemName)-\(isDark ? "dark" : "light")-\(Int((clampedScale * 10).rounded()))"
+        if let cached = cache[cacheKey] {
+            return cached
+        }
+
+        let traits = UITraitCollection(userInterfaceStyle: isDark ? .dark : .light)
+        let symbolConfig = UIImage.SymbolConfiguration(pointSize: 16, weight: .regular)
+        guard let baseSymbol = UIImage(systemName: systemName, withConfiguration: symbolConfig) else {
+            return nil
+        }
+
+        let canvasSize = CGSize(width: 24, height: 20)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = clampedScale
+        format.opaque = false
+
+        let tintColor = AntigravityTheme.accentPeriwinkleUIColor.resolvedColor(with: traits)
+        let symbolSize = baseSymbol.size
+        let fitScale = min(
+            1.0,
+            canvasSize.width / max(symbolSize.width, 1),
+            canvasSize.height / max(symbolSize.height, 1)
+        )
+        let drawWidth = symbolSize.width * fitScale
+        let drawHeight = symbolSize.height * fitScale
+        let drawRect = CGRect(
+            x: (canvasSize.width - drawWidth) * 0.5,
+            y: (canvasSize.height - drawHeight) * 0.5,
+            width: drawWidth,
+            height: drawHeight
+        )
+
+        let rendered = UIGraphicsImageRenderer(size: canvasSize, format: format).image { _ in
+            baseSymbol
+                .withTintColor(tintColor, renderingMode: .alwaysOriginal)
+                .draw(in: drawRect)
         }.withRenderingMode(.alwaysOriginal)
 
         cache[cacheKey] = rendered
