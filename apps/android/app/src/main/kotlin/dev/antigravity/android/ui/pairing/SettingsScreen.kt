@@ -163,8 +163,10 @@ fun SettingsAndCustomizationsScreen(
         !isOnlineConnected &&
         connectionState.isCloudOnlyOnline
     val isGoogleAuthExpired = !coordinator.isVerificationMode &&
+        !isConnectingHero &&
         activeHost?.channel == RemoteConnectionChannel.CLOUD_RELAY &&
-        (connectionState.statusText.contains("Expired", ignoreCase = true) ||
+        (connectionState.requiresCloudSignIn ||
+            connectionState.statusText.contains("Expired", ignoreCase = true) ||
             connectionState.errorText?.contains("unauthorized", ignoreCase = true) == true)
 
     LaunchedEffect(connectionState.hasPairedBackend, activeHost?.channel) {

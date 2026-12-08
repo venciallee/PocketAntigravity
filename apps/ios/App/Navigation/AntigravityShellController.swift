@@ -728,11 +728,12 @@ public struct AntigravityRootContainerView: View {
                         targetRelayURLString: targetURL.isEmpty ? SAPISIDHashGenerator.defaultOrigin : targetURL,
                         clearExistingSession: store.shouldClearCookiesOnNextCloudReauth,
                         onAuthenticated: { cookieHeader, finalURL, detectedAuthUser, detectedRelayApiKey in
-                            store.isPresentingCloudReauthSheet = false
                             let effectiveURL = RemoteHostInstance.resolveEffectiveRelayTarget(
                                 scannedInput: targetURL,
                                 webViewFinalURL: finalURL
                             )
+                            store.beginCloudRelayReauthReconnect(targetRelayURLString: effectiveURL)
+                            store.isPresentingCloudReauthSheet = false
                             Task {
                                 _ = await store.connectCloudRelay(
                                     relayURLString: effectiveURL,

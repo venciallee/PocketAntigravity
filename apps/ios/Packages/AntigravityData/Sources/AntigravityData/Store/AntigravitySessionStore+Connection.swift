@@ -586,6 +586,12 @@ extension AntigravitySessionStore {
         }
 
         let alreadyVerified = hasPairedBackend && !isOptimisticInitialPairing
+        if !isRestoringSaved {
+            isCloudReauthRequired = false
+            isAutomationsAuthExpired = false
+            isPresentingCloudReauthSheet = false
+            shouldClearCookiesOnNextCloudReauth = false
+        }
         hasPairedBackend = true
         isLiveBackendConnected = false
         isInitialSessionCheckComplete = true
@@ -601,6 +607,82 @@ extension AntigravitySessionStore {
         } else if activeRoute == .pairingSettings {
             activeRoute = .tabRoot
         }
+    }
+
+    /// Immediately clears expired Google Sign-In flags and transitions into `.connecting` state on the
+    /// exact frame `CloudRelaySignInSheet` completes authentication, before sheet teardown or async RPCs finish.
+    public func beginCloudRelayReauthReconnect(targetRelayURLString: String = "") {
+        guard !isVerificationMode else { return }
+        let trimmedTarget = targetRelayURLString.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parsed = RemoteHostInstance.parseRemoteControlTarget(trimmedTarget)
+        let existingHostName: String = {
+            guard activeHost.instanceId != "unpaired",
+                  activeHost.hostname != "Antigravity Desktop",
+                  !RemoteHostInstance.isRawUuidPlaceholder(activeHost.hostname) else {
+                return ""
+            }
+            return activeHost.hostname
+        }()
+        let displayHost = RemoteHostInstance.friendlyPlaceholderHostName(
+            from: existingHostName.isEmpty ? (parsed?.instanceId ?? "Antigravity Desktop") : existingHostName,
+            channel: .cloudRelay
+        )
+        isCloudReauthRequired = false
+        isAutomationsAuthExpired = false
+        isPresentingCloudReauthSheet = false
+        shouldClearCookiesOnNextCloudReauth = false
+        connectionErrorText = nil
+        isConnectingToBackend = true
+        connectionLifecyclePhase = .connecting
+        connectionStatusText = "Connecting · \(displayHost)..."
+    }
+
+    internal func applySwiftRelayResolvedProgress(
+        selected: RelayInstanceInfo,
+        allInstances: [RelayInstanceInfo],
+        matchedAuthUser: String,
+        originPrefix: String
+    ) {
+        isCloudReauthRequired = false
+        isAutomationsAuthExpired = false
+        isPresentingCloudReauthSheet = false
+        shouldClearCookiesOnNextCloudReauth = false
+        connectionErrorText = nil
+        if !allInstances.isEmpty {
+            availableRelayInstances = allInstances
+        }
+        let trimmedAuth = matchedAuthUser.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedAuth.isEmpty {
+            activeAuthUser = trimmedAuth
+        }
+        let resolvedName = selected.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !resolvedName.isEmpty,
+              resolvedName != "Antigravity Desktop",
+              !RemoteHostInstance.isRawUuidPlaceholder(resolvedName) else {
+            return
+        }
+        var updated = activeHost
+        let resolvedUuid = selected.uuid.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !resolvedUuid.isEmpty && resolvedUuid != "unpaired" {
+            updated.instanceId = resolvedUuid
+            if let resolvedURL = URL(string: "\(originPrefix)/r/\(resolvedUuid)") {
+                updated.endpointURL = resolvedURL
+            }
+        }
+        updated.hostname = resolvedName
+        if !selected.version.isEmpty {
+            updated.version = selected.version
+        }
+        updated.isOnline = selected.status.isReachable
+        activeHost = updated
+        if let idx = hosts.firstIndex(where: {
+            $0.instanceId == updated.instanceId
+                || RemoteHostInstance.isRawUuidPlaceholder($0.hostname)
+                || $0.hostname == "Antigravity Desktop"
+        }) {
+            hosts[idx] = updated
+        }
+        connectionStatusText = "Syncing · \(resolvedName)..."
     }
 
     /// Synchronous (`<1ms`) Frame-0 launch preparation run inside `AntigravityApp.init()`:
@@ -1137,7 +1219,14 @@ extension AntigravitySessionStore {
         pendingStreamResyncCascadeId = nil
 
         isConnectingToBackend = true
+        connectionLifecyclePhase = .connecting
         connectionErrorText = nil
+        if hasFreshExplicitAuthCookies || !isRestoringSavedSession {
+            isCloudReauthRequired = false
+            isAutomationsAuthExpired = false
+            isPresentingCloudReauthSheet = false
+            shouldClearCookiesOnNextCloudReauth = false
+        }
         defer {
             if self.hostSwitchGeneration == generation {
                 self.isConnectingToBackend = false
@@ -1265,7 +1354,18 @@ extension AntigravitySessionStore {
                         )
                     } else {
                         return try await candidateClient.verifyConnection(
-                            allowCrossHostFallback: !strictTargetMatch
+                            allowCrossHostFallback: !strictTargetMatch,
+                            onRelayResolved: { [weak self] selected, allInstances, matchedAuthUser in
+                                await MainActor.run {
+                                    guard let self, self.hostSwitchGeneration == generation else { return }
+                                    self.applySwiftRelayResolvedProgress(
+                                        selected: selected,
+                                        allInstances: allInstances,
+                                        matchedAuthUser: matchedAuthUser,
+                                        originPrefix: initialOriginPrefix
+                                    )
+                                }
+                            }
                         )
                     }
                 }
@@ -1473,12 +1573,18 @@ extension AntigravitySessionStore {
             guard self.hostSwitchGeneration == generation else { return false }
             Self.logCloudRelayDiagnostic("Handshake HTTP error engine=\(engineLabel) status=\(code) detail=\(body)")
             let errMsg = "Cloud Relay error (\(code)): \(body)"
+            let offlineHost = (activeHost.channel == .cloudRelay
+                && activeHost.instanceId != "unpaired"
+                && activeHost.hostname != "Antigravity Desktop"
+                && !RemoteHostInstance.isRawUuidPlaceholder(activeHost.hostname))
+                ? activeHost
+                : hostInstance
             if isRestoringSavedSession || (hasPairedBackend && !wasOptimisticInitial) {
                 await applyOfflinePairedSession(
-                    host: hostInstance,
+                    host: offlineHost,
                     client: candidateClient,
                     errorText: errMsg,
-                    statusText: "Offline · \(hostName)"
+                    statusText: "Offline · \(offlineHost.hostname)"
                 )
             } else {
                 if wasOptimisticInitial {
@@ -1495,12 +1601,18 @@ extension AntigravitySessionStore {
             guard self.hostSwitchGeneration == generation else { return false }
             Self.logCloudRelayDiagnostic("Handshake failed engine=\(engineLabel) error=\(error.localizedDescription)")
             let errMsg = "Cloud Relay handshake failed: \(error.localizedDescription)"
+            let offlineHost = (activeHost.channel == .cloudRelay
+                && activeHost.instanceId != "unpaired"
+                && activeHost.hostname != "Antigravity Desktop"
+                && !RemoteHostInstance.isRawUuidPlaceholder(activeHost.hostname))
+                ? activeHost
+                : hostInstance
             if isRestoringSavedSession || (hasPairedBackend && !wasOptimisticInitial) {
                 await applyOfflinePairedSession(
-                    host: hostInstance,
+                    host: offlineHost,
                     client: candidateClient,
                     errorText: errMsg,
-                    statusText: "Offline · \(hostName)"
+                    statusText: "Offline · \(offlineHost.hostname)"
                 )
             } else {
                 if wasOptimisticInitial {
