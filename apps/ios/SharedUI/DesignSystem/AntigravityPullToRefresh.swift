@@ -240,29 +240,7 @@ public final class AntigravityRefreshControl: UIRefreshControl {
         addTarget(self, action: #selector(handleNativeValueChanged), for: .valueChanged)
     }
 
-    @objc private func handleNativeValueChanged() {
-        visualState.isRefreshing = true
-        visualState.isVisible = true
-        visualState.progress = 1.0
-    }
-
-    public override func beginRefreshing() {
-        super.beginRefreshing()
-        visualState.isRefreshing = true
-        visualState.isVisible = true
-        visualState.progress = 1.0
-    }
-
-    public override func endRefreshing() {
-        super.endRefreshing()
-        visualState.isRefreshing = false
-        hasTriggeredThresholdHaptic = false
-    }
-
-    public override func layoutSubviews() {
-        super.layoutSubviews()
-
-        // Suppress UIKit's legacy daisy-wheel spinner subviews while keeping our hosted orb visible.
+    private func suppressLegacySpinnerSubviews() {
         let hostView = hostingController?.view
         for subview in subviews where subview !== hostView {
             if !subview.isHidden {
@@ -271,7 +249,56 @@ public final class AntigravityRefreshControl: UIRefreshControl {
             if subview.alpha != 0 {
                 subview.alpha = 0
             }
+            if subview.layer.opacity != 0 {
+                subview.layer.opacity = 0
+            }
+            if subview.transform != CGAffineTransform(scaleX: 0.001, y: 0.001) {
+                subview.transform = CGAffineTransform(scaleX: 0.001, y: 0.001)
+            }
         }
+    }
+
+    public override func didAddSubview(_ subview: UIView) {
+        super.didAddSubview(subview)
+        suppressLegacySpinnerSubviews()
+        if let hostView = hostingController?.view, subview !== hostView {
+            bringSubviewToFront(hostView)
+        }
+    }
+
+    public override func didMoveToWindow() {
+        super.didMoveToWindow()
+        suppressLegacySpinnerSubviews()
+    }
+
+    @objc private func handleNativeValueChanged() {
+        suppressLegacySpinnerSubviews()
+        visualState.isRefreshing = true
+        visualState.isVisible = true
+        visualState.progress = 1.0
+    }
+
+    public override func beginRefreshing() {
+        super.beginRefreshing()
+        suppressLegacySpinnerSubviews()
+        visualState.isRefreshing = true
+        visualState.isVisible = true
+        visualState.progress = 1.0
+    }
+
+    public override func endRefreshing() {
+        super.endRefreshing()
+        suppressLegacySpinnerSubviews()
+        visualState.isRefreshing = false
+        hasTriggeredThresholdHaptic = false
+    }
+
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+
+        // Suppress UIKit's legacy daisy-wheel spinner subviews while keeping our hosted orb visible.
+        suppressLegacySpinnerSubviews()
+        let hostView = hostingController?.view
 
         if let hostView {
             let orbCanvasSize: CGFloat = 56
@@ -348,11 +375,18 @@ private struct AntigravityScrollViewPullToRefreshBridge: UIViewRepresentable {
         }
 
         func sync(from probeView: UIView) {
-            if attachedScrollView == nil {
-                attachedScrollView = findEnclosingScrollView(from: probeView)
+            if let resolvedScrollView = findEnclosingScrollView(from: probeView),
+               attachedScrollView !== resolvedScrollView {
+                if attachedScrollView?.refreshControl === refreshControl {
+                    attachedScrollView?.refreshControl = nil
+                }
+                attachedScrollView = resolvedScrollView
             }
             guard let scrollView = attachedScrollView else { return }
             if isEnabled {
+                if !scrollView.alwaysBounceVertical {
+                    scrollView.alwaysBounceVertical = true
+                }
                 if scrollView.refreshControl !== refreshControl {
                     scrollView.refreshControl = refreshControl
                 }

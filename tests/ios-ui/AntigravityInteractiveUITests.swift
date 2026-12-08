@@ -1754,6 +1754,14 @@ final class AntigravityInteractiveUITests: XCTestCase {
             newAutomationButton.label.contains("New"),
             "New automation button copy must match PC reference"
         )
+        XCTAssertFalse(
+            app.buttons["btn-create-automation-inline"].exists,
+            "Live Automations screen must not render the redundant inline Create bar alongside Create with Prompt and + New"
+        )
+        XCTAssertFalse(
+            app.descendants(matching: .any)["automation-prompt-input"].exists,
+            "Live Automations screen must not render the redundant inline prompt input bar"
+        )
 
         let filterMenuButton = app.buttons["btn-automations-filter"]
         XCTAssertTrue(

@@ -1231,11 +1231,21 @@ extension AntigravitySessionStore {
         if !mergedArtifacts.contains(where: { $0.artifactPath == selectedArtifactPath }) {
             selectedArtifactPath = mergedArtifacts.first?.artifactPath ?? ""
         }
+        let matchedSummary = summaries.first(where: {
+            $0.cascadeId == cid || AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, cid)
+        }) ?? activeSummary
+        let isCloudConversation = matchedSummary?.isCloud == true
+        let cloudLatestTurnStepIndex: Int? = isCloudConversation
+            ? fallbackSteps.last(where: { $0.type == .userInput })?.stepIndex
+            : nil
         do {
             let diffs = try await client.getTurnDiff(
                 cascadeId: cid,
                 turnNumber: diffCompareMode == .turn && selectedDiffTurn > 0 ? selectedDiffTurn : nil,
-                compareMode: diffCompareMode
+                compareMode: diffCompareMode,
+                instanceUuidOverride: matchedSummary?.originInstanceUuid,
+                stepIndex: cloudLatestTurnStepIndex,
+                isCloudHint: isCloudConversation
             )
             if !diffs.isEmpty {
                 activeTurnDiffs = diffs

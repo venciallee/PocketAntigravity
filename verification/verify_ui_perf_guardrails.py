@@ -75,6 +75,9 @@ IOS_EAGER_VSTACK_RE = re.compile(r"\bVStack\s*(?:\([^)]*\))?\s*\{")
 IOS_DYNAMIC_FOREACH_RE = re.compile(
     r"\bForEach\s*\(\s*(?:visibleRepos|repositories|summaries|matchingConversations)\b"
 )
+IOS_STORE_SENSORY_FEEDBACK_RE = re.compile(
+    r"\.sensoryFeedback\s*\([^)]*\btrigger:\s*store\."
+)
 IOS_MENU_START_RE = re.compile(r"^\s*Menu\s*\{")
 IOS_MENU_LABEL_START_RE = re.compile(r"\}\s*label:\s*\{")
 IOS_DYNAMIC_ID_MODIFIER_RE = re.compile(r"\.id\s*\(")
@@ -317,6 +320,21 @@ def check_ios_source(rel_path: str, text: str) -> list[Violation]:
                             ),
                         )
                     )
+
+        if IOS_STORE_SENSORY_FEEDBACK_RE.search(code):
+            rule_id = "ios-sheet-body-store-sensory-feedback"
+            if not _is_allowed(lines, idx, rule_id):
+                violations.append(
+                    Violation(
+                        rule_id=rule_id,
+                        file=rel_path,
+                        line=idx + 1,
+                        message=(
+                            "Avoid `.sensoryFeedback(..., trigger: store.*)` on view bodies (broadens "
+                            "@Observable invalidation); call `AntigravityHaptics.selection()` in the tap handler."
+                        ),
+                    )
+                )
 
         # Rule 6 & 7: SwiftUI Menu anchor stability & post-collapse heavy selection deferral.
         if IOS_MENU_START_RE.search(code):
@@ -665,7 +683,14 @@ def run_self_test() -> int:
     )
     assert len(v11_ok) == 0, v11_ok
 
-    print("[PASS] verify_ui_perf_guardrails.py self-test (24 assertions)")
+    # 12. iOS .sensoryFeedback(trigger: store.*) broadens body observation.
+    v12 = check_ios_source(
+        "apps/ios/App/Views/Composer/ModelAndModeSheetView.swift",
+        "        .sensoryFeedback(.selection, trigger: store.selectedModelConfig.modelId)\n",
+    )
+    assert len(v12) == 1 and v12[0].rule_id == "ios-sheet-body-store-sensory-feedback", v12
+
+    print("[PASS] verify_ui_perf_guardrails.py self-test (25 assertions)")
     return 0
 
 

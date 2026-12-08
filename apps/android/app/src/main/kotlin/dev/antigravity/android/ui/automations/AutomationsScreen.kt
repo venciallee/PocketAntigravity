@@ -338,80 +338,84 @@ fun AutomationsScreen(
                 )
             }
 
-            // 3. Create with Prompt card (`and-automations.png`)
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("automation-create-card"),
-                shape = RoundedCornerShape(20.dp),
-                color = colors.surfaceCard,
-                border = BorderStroke(1.dp, colors.cardBorder),
-            ) {
-                Column(
+            // 3. Create with Prompt card (`and-automations.png`).
+            // In live empty state, the empty card below already renders the primary "Create with Prompt" CTA,
+            // so hide this card to avoid stacking duplicate creation controls.
+            if (coordinator.isVerificationMode || automations.isNotEmpty()) {
+                Surface(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                        .testTag("automation-create-card"),
+                    shape = RoundedCornerShape(20.dp),
+                    color = colors.surfaceCard,
+                    border = BorderStroke(1.dp, colors.cardBorder),
                 ) {
-                    Text(
-                        text = tr("Create with Prompt", "通过提示词创建"),
-                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.5.sp),
-                        color = colors.inkSecondary,
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Surface(
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(100.dp),
-                            color = colors.surfaceElevated,
+                        Text(
+                            text = tr("Create with Prompt", "通过提示词创建"),
+                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.5.sp),
+                            color = colors.inkSecondary,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            BasicTextField(
-                                value = promptInput,
-                                onValueChange = { promptInput = it },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 13.dp)
-                                    .testTag("input-automation-prompt"),
-                                singleLine = true,
-                                textStyle = MaterialTheme.typography.bodyMedium.copy(
-                                    fontSize = 14.5.sp,
-                                    color = colors.inkReading,
-                                ),
-                                cursorBrush = SolidColor(colors.accentPeriwinkle),
-                                decorationBox = { inner ->
-                                    if (promptInput.isEmpty()) {
-                                        Text(
-                                            text = tr("Every weekday at 9, summarize...", "每个工作日 9 点总结..."),
-                                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.5.sp),
-                                            color = colors.inkMuted,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    inner()
-                                },
-                            )
-                        }
+                            Surface(
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(100.dp),
+                                color = colors.surfaceElevated,
+                            ) {
+                                BasicTextField(
+                                    value = promptInput,
+                                    onValueChange = { promptInput = it },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 13.dp)
+                                        .testTag("input-automation-prompt"),
+                                    singleLine = true,
+                                    textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                        fontSize = 14.5.sp,
+                                        color = colors.inkReading,
+                                    ),
+                                    cursorBrush = SolidColor(colors.accentPeriwinkle),
+                                    decorationBox = { inner ->
+                                        if (promptInput.isEmpty()) {
+                                            Text(
+                                                text = tr("Every weekday at 9, summarize...", "每个工作日 9 点总结..."),
+                                                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.5.sp),
+                                                color = colors.inkMuted,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        inner()
+                                    },
+                                )
+                            }
 
-                        Button(
-                            onClick = { submitQuickCreate() },
-                            modifier = Modifier
-                                .defaultMinSize(minHeight = 44.dp)
-                                .testTag("btn-create-automation"),
-                            shape = RoundedCornerShape(100.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = colors.accentPeriwinkle,
-                                contentColor = colors.inkOnPrimaryCta,
-                            ),
-                            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
-                        ) {
-                            Text(
-                                text = tr("Create", "创建"),
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                            )
+                            Button(
+                                onClick = { submitQuickCreate() },
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 44.dp)
+                                    .testTag("btn-create-automation"),
+                                shape = RoundedCornerShape(100.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = colors.accentPeriwinkle,
+                                    contentColor = colors.inkOnPrimaryCta,
+                                ),
+                                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+                            ) {
+                                Text(
+                                    text = tr("Create", "创建"),
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                )
+                            }
                         }
                     }
                 }

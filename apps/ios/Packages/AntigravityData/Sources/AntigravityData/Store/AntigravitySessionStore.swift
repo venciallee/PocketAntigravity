@@ -204,6 +204,9 @@ public final class AntigravitySessionStore {
     public var expandedEvidenceGroupIds: Set<String> = []
     public var expandedStepPlanGroupIds: Set<String> = []
     public var expandedTerminalStepIds: Set<String> = []
+    /// Monotonic counter bumped whenever any timeline expand/collapse or step feedback state mutates,
+    /// guaranteeing O(1) collision-free invalidation of `ChatTimelineCollectionView`'s render fingerprint.
+    public internal(set) var timelineInteractionRevision: UInt64 = 0
     public var isAutoScrollPinnedToBottom: Bool = true
     public var userScrollToBottomNonce: Int = 0
     public var unreadStreamingStepCount: Int = 0
@@ -1239,7 +1242,7 @@ public final class AntigravitySessionStore {
         return merged
     }
 
-    internal var isSummaryStreamHealthy: Bool {
+    public var isSummaryStreamHealthy: Bool {
         if let engine = kmpEngine {
             return kmpSummaryStreamTask != nil && engine.isSummaryStreamHealthy
         }

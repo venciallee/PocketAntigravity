@@ -1,5 +1,6 @@
 package dev.antigravity.shared.markdown
 
+import dev.antigravity.shared.model.AppLanguage
 import dev.antigravity.shared.model.EmbedFileCategory
 import dev.antigravity.shared.model.ResolvedEmbedResource
 import dev.antigravity.shared.model.SemanticIcon
@@ -78,6 +79,144 @@ public enum class MarkdownEmbedKind(
 
         private fun isWebUrl(lowerSrc: String): Boolean =
             lowerSrc.startsWith("https://") || lowerSrc.startsWith("http://")
+    }
+}
+
+/**
+ * Classifies markdown link destinations that target Antigravity Desktop-only UI panels
+ * (such as the Swarm UI sidecar or auxiliary plugin panes) so mobile clients can prompt
+ * the user to open the conversation on Desktop instead of silently failing or copying
+ * opaque query fragments like `?auto_open=false`.
+ */
+public enum class MarkdownDesktopOnlyLinkKind(
+    public val queryToken: String,
+) {
+    SWARM_UI("swarm_ui"),
+    DESKTOP_PANEL("desktop_panel");
+
+    public fun alertTitle(language: AppLanguage): String = when (this) {
+        SWARM_UI -> language.t(
+            "View Swarm UI on Desktop",
+            "请在电脑端查看 Swarm UI",
+        )
+        DESKTOP_PANEL -> language.t(
+            "View on Desktop",
+            "请在电脑端查看",
+        )
+    }
+
+    public fun alertMessage(language: AppLanguage): String = when (this) {
+        SWARM_UI -> language.t(
+            "Swarm UI is only available in Antigravity on your computer. Open this conversation on Desktop to view it.",
+            "Swarm UI 仅支持在电脑端打开，请前往电脑端 Antigravity 查看此对话。",
+        )
+        DESKTOP_PANEL -> language.t(
+            "This UI panel is only available in Antigravity on your computer. Open this conversation on Desktop to view it.",
+            "此界面面板仅支持在电脑端打开，请前往电脑端 Antigravity 查看此对话。",
+        )
+    }
+
+    public companion object {
+        private val DESKTOP_PANEL_SCHEMES = listOf(
+            "sidecar://",
+            "plugin://",
+            "ui-plugin://",
+            "mcp-app://",
+            "panel://",
+            "auxpane://",
+            "vscode://",
+            "vscode-insiders://",
+            "cursor://",
+        )
+
+        private val SWARM_SCHEMES = listOf(
+            "swarm://",
+            "swarm-ui://",
+        )
+
+        private val ANTIGRAVITY_DESKTOP_PREFIXES = listOf(
+            "antigravity://swarm",
+            "antigravity://sidecar",
+            "antigravity://panel",
+            "antigravity://plugin",
+            "antigravity://ui-plugin",
+            "antigravity://mcp-app",
+            "antigravity://auxpane",
+        )
+
+        private val NON_DESKTOP_CUSTOM_SCHEMES = setOf(
+            "http",
+            "https",
+            "mailto",
+            "tel",
+            "sms",
+            "file",
+            "pocketagy",
+            "antigravity",
+            "data",
+            "cloud",
+            "conversation",
+        )
+
+        public fun fromQueryToken(token: String?): MarkdownDesktopOnlyLinkKind =
+            entries.firstOrNull { it.queryToken.equals(token?.trim(), ignoreCase = true) }
+                ?: DESKTOP_PANEL
+
+        public fun detect(destination: String, label: String? = null): MarkdownDesktopOnlyLinkKind? {
+            val trimmed = destination.trim()
+            if (trimmed.isEmpty()) return null
+            val lowerDest = trimmed.lowercase()
+            val lowerLabel = label?.trim()?.lowercase().orEmpty()
+
+            // Never hijack regular web, mail, phone, mobile-app, file, or data links.
+            if (
+                lowerDest.startsWith("https://") ||
+                lowerDest.startsWith("http://") ||
+                lowerDest.startsWith("mailto:") ||
+                lowerDest.startsWith("tel:") ||
+                lowerDest.startsWith("sms:") ||
+                lowerDest.startsWith("pocketagy://") ||
+                lowerDest.startsWith("file://") ||
+                lowerDest.startsWith("data:")
+            ) {
+                return null
+            }
+
+            val isSwarmHint = lowerDest.contains("swarm") || lowerLabel.contains("swarm")
+
+            if (SWARM_SCHEMES.any { lowerDest.startsWith(it) }) {
+                return SWARM_UI
+            }
+
+            if (
+                DESKTOP_PANEL_SCHEMES.any { lowerDest.startsWith(it) } ||
+                ANTIGRAVITY_DESKTOP_PREFIXES.any { lowerDest.startsWith(it) }
+            ) {
+                return if (isSwarmHint) SWARM_UI else DESKTOP_PANEL
+            }
+
+            // Desktop auxiliary-pane query triggers (e.g. `?auto_open=false`, `/?auto_open=false`,
+            // or any non-web custom URI carrying `auto_open=`).
+            if (
+                lowerDest.startsWith("?auto_open=") ||
+                lowerDest.startsWith("/?auto_open=") ||
+                lowerDest.contains("?auto_open=") ||
+                lowerDest.contains("&auto_open=")
+            ) {
+                return if (isSwarmHint) SWARM_UI else DESKTOP_PANEL
+            }
+
+            // Catch any future custom desktop swarm scheme (`<scheme>://...`) outside standard schemes.
+            val schemeSep = lowerDest.indexOf("://")
+            if (schemeSep > 0) {
+                val scheme = lowerDest.substring(0, schemeSep)
+                if (scheme !in NON_DESKTOP_CUSTOM_SCHEMES && isSwarmHint) {
+                    return SWARM_UI
+                }
+            }
+
+            return null
+        }
     }
 }
 

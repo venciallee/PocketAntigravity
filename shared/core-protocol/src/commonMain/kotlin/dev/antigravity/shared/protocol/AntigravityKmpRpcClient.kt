@@ -11704,16 +11704,106 @@ public class AntigravityKmpRpcClient(
         turnNumber: Int? = null,
         mode: DiffCompareMode = DiffCompareMode.TURN,
         instanceUuidOverride: String? = null,
+        stepIndex: Int? = null,
+        isCloudHint: Boolean = false,
     ): List<FilePatchDiff> {
+        val trimmedCid = cascadeId.trim()
+        val isCloud = channel == RemoteConnectionChannel.CLOUD_RELAY &&
+            trimmedCid.isNotEmpty() &&
+            isKnownCloudCascade(trimmedCid, isCloud = isCloudHint)
+
+        // 1. Direct Cloud OnePlatform `JetskiRemoteAgentProxyService/GetTurnDiff` for Cloud conversations
+        if (isCloud && !stateMutex.withLock { directOnePlatformCloudUnsupported }) {
+            val candidates = buildDirectCloudConversationCandidates(trimmedCid)
+            var lastErrorDetail: String? = null
+            for (candidate in candidates) {
+                val reqBytes = DirectOnePlatformCodec.encodeGetTurnDiffRequest(
+                    conversationId = candidate,
+                    stepIndex = stepIndex,
+                    statsOnly = false,
+                )
+                val directRes = callDirectOnePlatformUnary(
+                    rpcMethod = "GetTurnDiff",
+                    requestBody = reqBytes,
+                    perCallTimeoutMs = 15_000L,
+                    allowNotFoundOn400 = true,
+                )
+                when (directRes) {
+                    is DirectOnePlatformUnaryResult.Ok -> {
+                        if (candidate.isNotEmpty()) {
+                            recordDirectCloudConversationMatch(trimmedCid, candidate)
+                        }
+                        val decoded = DirectOnePlatformCodec.decodeGetTurnDiffResponse(directRes.payload)
+                        return decoded.fileDiffs.mapNotNull { entry ->
+                            if (entry.isArtifactFile) return@mapNotNull null
+                            V233RpcPayloadCodec.buildFilePatchDiffFromContents(
+                                path = entry.uri,
+                                originalContents = entry.originalContents,
+                                modifiedContents = entry.modifiedContents,
+                                explicitAdditions = entry.additions,
+                                explicitDeletions = entry.deletions,
+                                defaultTurn = turnNumber ?: 1,
+                                defaultScope = mode,
+                            )
+                        }
+                    }
+                    is DirectOnePlatformUnaryResult.NotFound -> {
+                        lastErrorDetail = directRes.detail
+                        continue
+                    }
+                    is DirectOnePlatformUnaryResult.Unavailable -> {
+                        lastErrorDetail = directRes.reason
+                        break
+                    }
+                }
+            }
+            val hasReachableDesktop = selectReachableRelayUuid(instanceUuidOverride, allowCrossHostFailover = true) != null
+            if (!hasReachableDesktop) {
+                throw AntigravityRpcError.HttpError(
+                    503,
+                    lastErrorDetail ?: "Cloud GetTurnDiff unavailable",
+                )
+            }
+        }
+
+        // 2. Upstream Desktop `LanguageServerService/GetTrajectoryFileDiffs` for full-conversation changed files
+        if (stepIndex == null) {
+            try {
+                val trajectoryRes = callUnaryJson(
+                    method = "GetTrajectoryFileDiffs",
+                    body = buildJsonObject {
+                        put("conversationId", trimmedCid)
+                    },
+                    instanceUuidOverride = instanceUuidOverride,
+                    allowCrossHostFailover = isCloud,
+                )
+                return V233RpcPayloadCodec.parseFilePatchDiffs(
+                    trajectoryRes,
+                    defaultTurn = turnNumber ?: 1,
+                    defaultScope = mode,
+                )
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Throwable) {
+                if (!ProtocolCompatibilityEngine.isMethodUnimplementedError(e)) {
+                    throw e
+                }
+            }
+        }
+
+        // 3. Upstream `LanguageServerService/GetTurnDiff` (or Companion Bridge / older host fallback)
+        //    Uses verified proto fields `conversationId` + optional `stepIndex` only (never invented keys).
         val body = buildJsonObject {
-            put("cascadeId", cascadeId)
-            put("compareMode", mode.displayTitle)
-            if (turnNumber != null) put("turnNumber", turnNumber)
+            put("conversationId", trimmedCid)
+            if (stepIndex != null && stepIndex >= 0) {
+                put("stepIndex", stepIndex)
+            }
         }
         val res = callUnaryJson(
             method = "GetTurnDiff",
             body = body,
             instanceUuidOverride = instanceUuidOverride,
+            allowCrossHostFailover = isCloud,
         )
         return V233RpcPayloadCodec.parseFilePatchDiffs(res, defaultTurn = turnNumber ?: 1, defaultScope = mode)
     }

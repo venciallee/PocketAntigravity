@@ -2437,6 +2437,30 @@ public struct AgentsSidebarDrawerPanelView: View {
             ? Color.white.opacity(0.07)
             : Color.black.opacity(0.045)
         let trailingHairlineWidth = 1.0 / max(displayScale, 1.0)
+        let shouldDeferLiveSnapshot = usesLiveData && !store.isVerificationMode && store.summaries.count > 40
+        let liveSnapshotTaskKey: Int = {
+            guard shouldDeferLiveSnapshot else { return 0 }
+            var hasher = Hasher()
+            hasher.combine(store.summaries.count)
+            hasher.combine(store.summaries.first?.cascadeId)
+            hasher.combine(store.summaries.first?.updatedAt)
+            hasher.combine(store.summaries.first?.status.rawValue)
+            hasher.combine(store.projects.count)
+            hasher.combine(store.selectedHostScope)
+            hasher.combine(store.displayOptions.groupBy)
+            hasher.combine(store.displayOptions.sortBy)
+            hasher.combine(store.displayOptions.newestFirst)
+            hasher.combine(store.displayOptions.archivedOnly)
+            hasher.combine(store.displayOptions.filterScopeLabel)
+            hasher.combine(store.displayOptions.sortProjectsOrder)
+            hasher.combine(store.activeCascadeId)
+            hasher.combine(store.activeRoute)
+            hasher.combine(searchQuery)
+            hasher.combine(lang)
+            hasher.combine(store.lastFailedSendByCascadeId.count)
+            hasher.combine(store.retryingOutboxByCascadeId.count)
+            return hasher.finalize()
+        }()
 
         VStack(alignment: .leading, spacing: 0) {
             // Drawer Top Bar
@@ -2508,30 +2532,6 @@ public struct AgentsSidebarDrawerPanelView: View {
                 .padding(.bottom, 10)
             }
 
-            let shouldDeferLiveSnapshot = usesLiveData && !store.isVerificationMode && store.summaries.count > 40
-            let liveSnapshotTaskKey: Int = {
-                guard shouldDeferLiveSnapshot else { return 0 }
-                var hasher = Hasher()
-                hasher.combine(store.summaries.count)
-                hasher.combine(store.summaries.first?.cascadeId)
-                hasher.combine(store.summaries.first?.updatedAt)
-                hasher.combine(store.summaries.first?.status.rawValue)
-                hasher.combine(store.projects.count)
-                hasher.combine(store.selectedHostScope)
-                hasher.combine(store.displayOptions.groupBy)
-                hasher.combine(store.displayOptions.sortBy)
-                hasher.combine(store.displayOptions.newestFirst)
-                hasher.combine(store.displayOptions.archivedOnly)
-                hasher.combine(store.displayOptions.filterScopeLabel)
-                hasher.combine(store.displayOptions.sortProjectsOrder)
-                hasher.combine(store.activeCascadeId)
-                hasher.combine(store.activeRoute)
-                hasher.combine(searchQuery)
-                hasher.combine(lang)
-                hasher.combine(store.lastFailedSendByCascadeId.count)
-                hasher.combine(store.retryingOutboxByCascadeId.count)
-                return hasher.finalize()
-            }()
             let sections = shouldDeferLiveSnapshot
                 ? (cachedLiveSnapshot ?? DrawerSidebarSnapshot(pinned: [], projects: [], recents: [], flat: []))
                 : computeSidebarSnapshot()
@@ -2580,6 +2580,82 @@ public struct AgentsSidebarDrawerPanelView: View {
                 recentsDisplayName: recentsDisplayName
             )
 
+            // Fixed Primary Action & Navigation Section (pinned above the scrollable conversation list
+            // so pull-to-refresh only pulls conversations beneath the divider — matching Android parity).
+            Button {
+                if let onNewConversation {
+                    onNewConversation()
+                } else {
+                    store.discardPendingDraftConversation()
+                    store.discardUnsentEmptyLocalDrafts()
+                    store.isSidebarPresented = false
+                    store.selectedTab = .agents
+                    store.activeRoute = .tabRoot
+                }
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 16, weight: .medium))
+                    Text(lang.t("New Conversation", "新建对话"))
+                        .font(.system(size: 16, weight: .medium))
+                    Spacer()
+                }
+                .foregroundStyle(AntigravityTheme.textPrimary)
+                .padding(.horizontal, 14)
+                .frame(maxWidth: .infinity, minHeight: 46)
+                .background(
+                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                        .fill(AntigravityTheme.surfaceElevated)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                        .strokeBorder(AntigravityTheme.cardBorder.opacity(0.65), lineWidth: 0.75)
+                )
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 12)
+            .padding(.top, 6)
+            .padding(.bottom, 12)
+            .accessibilityIdentifier("btn-new-conversation")
+
+            // Primary Navigation Rows (`Automations`, `Customizations`)
+            drawerPrimaryNavRow(
+                icon: "clock",
+                title: lang.t("Automations", "自动化"),
+                testId: "drawer-nav-automations"
+            ) {
+                if let onOpenAutomations {
+                    onOpenAutomations()
+                } else {
+                    store.discardPendingDraftConversation()
+                    store.discardUnsentEmptyLocalDrafts()
+                    store.isSidebarPresented = false
+                    store.selectedTab = .automations
+                    store.activeRoute = .tabRoot
+                }
+            }
+            .padding(.bottom, 6)
+
+            drawerPrimaryNavRow(
+                icon: "puzzlepiece.extension",
+                title: lang.t("Plugins", "插件"),
+                testId: "drawer-nav-customizations"
+            ) {
+                if let onOpenCustomizations {
+                    onOpenCustomizations()
+                } else {
+                    store.discardPendingDraftConversation()
+                    store.discardUnsentEmptyLocalDrafts()
+                    store.isSidebarPresented = false
+                    store.openGlobalCustomizations()
+                }
+            }
+            .padding(.bottom, 8)
+
+            Divider()
+                .overlay(AntigravityTheme.subtleDivider)
+                .padding(.horizontal, 14)
+
             // Reset scroll offset and sticky header state whenever filter/grouping changes so
             // shrinking the list (e.g., enabling Archived Only while scrolled down) never leaves
             // the LazyVStack viewport stranded on a blank offset.
@@ -2589,77 +2665,6 @@ public struct AgentsSidebarDrawerPanelView: View {
             // collapse / blank-viewport bugs while scrolling long lists. Sticky headers track per-row frames.
             ScrollView(.vertical, showsIndicators: false) {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    // `+ New Conversation` Button
-                    Button {
-                        if let onNewConversation {
-                            onNewConversation()
-                        } else {
-                            store.discardPendingDraftConversation()
-                            store.discardUnsentEmptyLocalDrafts()
-                            store.isSidebarPresented = false
-                            store.selectedTab = .agents
-                            store.activeRoute = .tabRoot
-                        }
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: "plus")
-                                .font(.system(size: 16, weight: .medium))
-                            Text(lang.t("New Conversation", "新建对话"))
-                                .font(.system(size: 16, weight: .medium))
-                            Spacer()
-                        }
-                        .foregroundStyle(AntigravityTheme.textPrimary)
-                        .padding(.horizontal, 14)
-                        .frame(maxWidth: .infinity, minHeight: 46)
-                        .background(
-                            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                                .fill(AntigravityTheme.surfaceElevated)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                                .strokeBorder(AntigravityTheme.cardBorder.opacity(0.65), lineWidth: 0.75)
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    .padding(.horizontal, 12)
-                    .padding(.top, 6)
-                    .padding(.bottom, 12)
-                    .accessibilityIdentifier("btn-new-conversation")
-
-                    // Primary Navigation Rows (`Automations`, `Customizations`)
-                    drawerPrimaryNavRow(
-                        icon: "clock",
-                        title: lang.t("Automations", "自动化"),
-                        testId: "drawer-nav-automations"
-                    ) {
-                        if let onOpenAutomations {
-                            onOpenAutomations()
-                        } else {
-                            store.discardPendingDraftConversation()
-                            store.discardUnsentEmptyLocalDrafts()
-                            store.isSidebarPresented = false
-                            store.selectedTab = .automations
-                            store.activeRoute = .tabRoot
-                        }
-                    }
-                    .padding(.bottom, 6)
-
-                    drawerPrimaryNavRow(
-                        icon: "puzzlepiece.extension",
-                        title: lang.t("Plugins", "插件"),
-                        testId: "drawer-nav-customizations"
-                    ) {
-                        if let onOpenCustomizations {
-                            onOpenCustomizations()
-                        } else {
-                            store.discardPendingDraftConversation()
-                            store.discardUnsentEmptyLocalDrafts()
-                            store.isSidebarPresented = false
-                            store.openGlobalCustomizations()
-                        }
-                    }
-                    .padding(.bottom, 6)
-
                     let stickyBoundaryIds = flatLayout.stickyIndexMap.boundaryEntryIds
                     ForEach(flatLayout.entries) { entry in
                         if stickyBoundaryIds.contains(entry.id) {

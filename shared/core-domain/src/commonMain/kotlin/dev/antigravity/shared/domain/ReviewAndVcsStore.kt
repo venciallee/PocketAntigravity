@@ -2,6 +2,7 @@ package dev.antigravity.shared.domain
 
 import dev.antigravity.shared.model.ArtifactSnapshot
 import dev.antigravity.shared.model.CascadeStep
+import dev.antigravity.shared.model.CortexStepType
 import dev.antigravity.shared.model.DiffCompareMode
 import dev.antigravity.shared.model.DiffLineComment
 import dev.antigravity.shared.model.FilePatchDiff
@@ -268,6 +269,9 @@ public class ReviewAndVcsStore(
         turnNumber: Int? = _state.value.selectedDiffTurn.takeIf { it > 0 },
         mode: DiffCompareMode = _state.value.compareMode,
         fallbackSteps: List<CascadeStep> = emptyList(),
+        instanceUuidOverride: String? = null,
+        stepIndex: Int? = null,
+        isCloudHint: Boolean = false,
     ): List<FilePatchDiff> {
         if (client == null) {
             if (_state.value.diffs.isEmpty() && fallbackSteps.isNotEmpty()) {
@@ -275,12 +279,20 @@ public class ReviewAndVcsStore(
             }
             return _state.value.diffs
         }
+        val effectiveStepIndex = stepIndex ?: if (isCloudHint) {
+            fallbackSteps.lastOrNull { it.type == CortexStepType.USER_INPUT }?.stepIndex
+        } else {
+            null
+        }
         _state.update { it.copy(isLoadingTurnDiff = true, turnDiffLoadFailure = null) }
         return try {
             val fetched = client.getTurnDiff(
                 cascadeId = cascadeId,
                 turnNumber = turnNumber,
                 mode = mode,
+                instanceUuidOverride = instanceUuidOverride,
+                stepIndex = effectiveStepIndex,
+                isCloudHint = isCloudHint,
             )
             val resolved = if (fetched.isNotEmpty()) {
                 fetched

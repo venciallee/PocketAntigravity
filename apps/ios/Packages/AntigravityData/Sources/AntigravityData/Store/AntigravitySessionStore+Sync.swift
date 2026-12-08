@@ -180,6 +180,32 @@ public enum ChatTailWindowPolicy {
         let nextStartIdx = max(0, clampedCurrent - max(1, pageSize))
         return (nextStartIdx, itemIds[nextStartIdx])
     }
+
+    /// Resolves the topmost visible content row ID to keep anchored across a timeline update
+    /// when older items are prepended above the viewport.
+    ///
+    /// Inspects ONLY the topmost visible content row (comparing content-only indices so removing a
+    /// top load-earlier sentinel does not mask a single-row prepend). If that row's content index
+    /// did not increase, any insertions occurred inside or below the viewport (for example,
+    /// expanding a `Worked for` evidence group) and MUST return `nil` so the scroll view never
+    /// jumps down to chase rows pushed below the expanded header.
+    public static func resolveTopPrependAnchorId(
+        previousContentIds: [String],
+        newContentIds: [String],
+        visibleOrderedContentIds: [String],
+        isAutoScrollPinnedToBottom: Bool
+    ) -> String? {
+        guard !isAutoScrollPinnedToBottom,
+              let topVisibleId = visibleOrderedContentIds.first else {
+            return nil
+        }
+        guard let oldContentIdx = previousContentIds.firstIndex(of: topVisibleId),
+              let newContentIdx = newContentIds.firstIndex(of: topVisibleId),
+              newContentIdx > oldContentIdx else {
+            return nil
+        }
+        return topVisibleId
+    }
 }
 
 /// Summary push streams, federated host/workspace synchronization, heartbeat, offline backoff, and step polling.

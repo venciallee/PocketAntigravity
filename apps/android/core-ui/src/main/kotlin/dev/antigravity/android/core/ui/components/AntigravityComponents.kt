@@ -49,12 +49,14 @@ import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -77,6 +79,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
@@ -108,6 +111,7 @@ import dev.antigravity.android.core.ui.theme.AntigravityDesignTokens
 import dev.antigravity.android.core.ui.theme.AntigravityExtendedColors
 import dev.antigravity.android.core.ui.theme.LocalAntigravityColors
 import dev.antigravity.android.core.ui.theme.LocalAntigravityDesignProfile
+import dev.antigravity.android.core.ui.theme.LocalAppLanguage
 import dev.antigravity.android.core.ui.theme.tr
 import kotlinx.coroutines.delay
 import androidx.compose.foundation.Image
@@ -116,6 +120,7 @@ import androidx.compose.ui.layout.ContentScale
 import dev.antigravity.shared.markdown.AntigravityMarkdownParser
 import dev.antigravity.shared.markdown.MarkdownAlertKind
 import dev.antigravity.shared.markdown.MarkdownBlock
+import dev.antigravity.shared.markdown.MarkdownDesktopOnlyLinkKind
 import dev.antigravity.shared.markdown.MarkdownEmbedKind
 import dev.antigravity.shared.markdown.MarkdownInline
 import dev.antigravity.shared.markdown.MarkdownListMarker
@@ -573,7 +578,7 @@ private object MarkdownAstLruCache {
 fun MarkdownContentView(
     markdown: String,
     modifier: Modifier = Modifier,
-    onLinkClick: (String) -> Unit = {},
+    onLinkClick: ((String) -> Unit)? = null,
 ) {
     val blocks = remember(markdown) { MarkdownAstLruCache.parseCached(markdown) }
     MarkdownContentView(
@@ -595,10 +600,14 @@ fun MarkdownContentView(
 fun MarkdownContentView(
     blocks: List<MarkdownBlock>,
     modifier: Modifier = Modifier,
-    onLinkClick: (String) -> Unit = {},
+    onLinkClick: ((String) -> Unit)? = null,
 ) {
     var inspectedArtifactUri by remember { mutableStateOf<String?>(null) }
+    var desktopOnlyLinkNotice by remember { mutableStateOf<MarkdownDesktopOnlyLinkKind?>(null) }
     val embedResolver = LocalEmbedResourceResolver.current
+    val uriHandler = LocalUriHandler.current
+    val colors = LocalAntigravityColors.current
+    val language = LocalAppLanguage.current
 
     inspectedArtifactUri?.let { uri ->
         RemoteArtifactPreviewDialog(
@@ -607,17 +616,75 @@ fun MarkdownContentView(
         )
     }
 
-    val effectiveLinkClick: (String) -> Unit = remember(onLinkClick, embedResolver) {
-        { target ->
+    desktopOnlyLinkNotice?.let { kind ->
+        AlertDialog(
+            onDismissRequest = { desktopOnlyLinkNotice = null },
+            modifier = Modifier.testTag("dialog-desktop-only-link"),
+            containerColor = colors.surfaceElevated,
+            titleContentColor = colors.inkReading,
+            textContentColor = colors.inkSecondary,
+            icon = {
+                Icon(
+                    imageVector = Icons.Rounded.Computer,
+                    contentDescription = null,
+                    tint = colors.accentPeriwinkle,
+                )
+            },
+            title = {
+                Text(
+                    text = kind.alertTitle(language),
+                    style = MaterialTheme.typography.titleMedium,
+                )
+            },
+            text = {
+                Text(
+                    text = kind.alertMessage(language),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { desktopOnlyLinkNotice = null },
+                    modifier = Modifier.testTag("btn-desktop-only-link-ok"),
+                ) {
+                    Text(tr("OK", "知道了"))
+                }
+            },
+        )
+    }
+
+    val effectiveLinkClick: (String, String?) -> Unit = remember(onLinkClick, embedResolver, uriHandler) {
+        { target, label ->
             val trimmed = target.trim()
-            if (embedResolver != null && dev.antigravity.shared.model.ResolvedEmbedResource.isPreviewableArtifactPath(trimmed)) {
+            val desktopKind = MarkdownDesktopOnlyLinkKind.detect(trimmed, label)
+            if (desktopKind != null) {
+                desktopOnlyLinkNotice = desktopKind
+            } else if (embedResolver != null && dev.antigravity.shared.model.ResolvedEmbedResource.isPreviewableArtifactPath(trimmed)) {
                 inspectedArtifactUri = trimmed
-            } else {
+            } else if (onLinkClick != null) {
                 onLinkClick(target)
+            } else {
+                val lower = trimmed.lowercase()
+                if (lower.startsWith("https://") || lower.startsWith("http://") || lower.startsWith("mailto:")) {
+                    runCatching { uriHandler.openUri(trimmed) }
+                }
             }
         }
     }
 
+    MarkdownBlockList(
+        blocks = blocks,
+        modifier = modifier,
+        onLinkClick = effectiveLinkClick,
+    )
+}
+
+@Composable
+private fun MarkdownBlockList(
+    blocks: List<MarkdownBlock>,
+    modifier: Modifier = Modifier,
+    onLinkClick: (String, String?) -> Unit,
+) {
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -625,7 +692,7 @@ fun MarkdownContentView(
         blocks.forEach { block ->
             MarkdownBlockItem(
                 block = block,
-                onLinkClick = effectiveLinkClick,
+                onLinkClick = onLinkClick,
             )
         }
     }
@@ -635,7 +702,7 @@ fun MarkdownContentView(
 @Composable
 private fun MarkdownBlockItem(
     block: MarkdownBlock,
-    onLinkClick: (String) -> Unit,
+    onLinkClick: (String, String?) -> Unit,
 ) {
     val colors = LocalAntigravityColors.current
     when (block) {
@@ -814,7 +881,7 @@ private fun MarkdownBlockItem(
                                 color = accent,
                             )
                         }
-                        MarkdownContentView(
+                        MarkdownBlockList(
                             blocks = block.blocks,
                             onLinkClick = onLinkClick,
                         )
@@ -835,7 +902,7 @@ private fun MarkdownBlockItem(
                         }
                         .padding(start = 12.dp, top = 2.dp, bottom = 2.dp),
                 ) {
-                    MarkdownContentView(
+                    MarkdownBlockList(
                         blocks = block.blocks,
                         onLinkClick = onLinkClick,
                     )
@@ -891,7 +958,7 @@ private fun MarkdownBlockItem(
                     id = "embed-${block.id}",
                     src = block.src,
                     caption = title,
-                    onFallbackClick = { onLinkClick(block.src) },
+                    onFallbackClick = { onLinkClick(block.src, title) },
                 )
             } else {
                 MarkdownAgentEmbedCard(
@@ -944,7 +1011,7 @@ private fun MarkdownBlockItem(
                 id = "md-img-${block.id}",
                 src = block.src,
                 caption = label,
-                onFallbackClick = { onLinkClick(block.src) },
+                onFallbackClick = { onLinkClick(block.src, label) },
             )
         }
 
@@ -983,7 +1050,7 @@ private fun MarkdownBlockItem(
                     if (expanded && block.blocks.isNotEmpty()) {
                         HorizontalDivider(color = colors.subtleDivider)
                         Box(modifier = Modifier.padding(12.dp)) {
-                            MarkdownContentView(
+                            MarkdownBlockList(
                                 blocks = block.blocks,
                                 onLinkClick = onLinkClick,
                             )
@@ -1007,7 +1074,7 @@ private fun MarkdownBlockItem(
                         cornerRadius = 14.dp,
                         contentPadding = PaddingValues(12.dp),
                     ) {
-                        MarkdownContentView(
+                        MarkdownBlockList(
                             blocks = slideBlocks,
                             onLinkClick = onLinkClick,
                         )
@@ -1155,7 +1222,7 @@ private fun MermaidPreviewCard(source: String) {
 @Composable
 private fun MarkdownTableCard(
     table: MarkdownBlock.Table,
-    onLinkClick: (String) -> Unit,
+    onLinkClick: (String, String?) -> Unit,
 ) {
     val colors = LocalAntigravityColors.current
     val density = LocalDensity.current
@@ -1596,7 +1663,7 @@ private fun MarkdownRichText(
 private fun buildInlineAnnotatedString(
     inlines: List<MarkdownInline>,
     colors: AntigravityExtendedColors,
-    onLinkClick: (String) -> Unit,
+    onLinkClick: (String, String?) -> Unit,
     codeFontSize: TextUnit = 13.8.sp,
 ): AnnotatedString {
     val raw = buildAnnotatedString {
@@ -1660,7 +1727,7 @@ private fun applyTightPillSpacing(raw: AnnotatedString): AnnotatedString {
 private fun AnnotatedString.Builder.appendMarkdownInlines(
     inlines: List<MarkdownInline>,
     colors: AntigravityExtendedColors,
-    onLinkClick: (String) -> Unit,
+    onLinkClick: (String, String?) -> Unit,
     inLink: Boolean = false,
     codeFontSize: TextUnit = 13.8.sp,
 ) {
@@ -1797,7 +1864,7 @@ private fun AnnotatedString.Builder.appendMarkdownInlines(
                             ),
                         ),
                         linkInteractionListener = {
-                            onLinkClick(inline.destination)
+                            onLinkClick(inline.destination, inline.plainText)
                         },
                     ),
                 ) {
