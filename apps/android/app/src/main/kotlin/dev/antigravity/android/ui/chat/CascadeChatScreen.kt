@@ -688,6 +688,16 @@ fun CascadeChatScreen(
     var approvalCommandDetailPreview by remember(activeCascadeId) {
         mutableStateOf<ApprovalCommandDetailPreview?>(null)
     }
+    var activeQuestionSheetStep by remember(activeCascadeId) {
+        mutableStateOf<CascadeStep?>(null)
+    }
+
+    LaunchedEffect(pendingWaitingStep?.waitingInteractionKey) {
+        val opened = activeQuestionSheetStep ?: return@LaunchedEffect
+        if (pendingWaitingStep?.waitingInteractionKey != opened.waitingInteractionKey) {
+            activeQuestionSheetStep = null
+        }
+    }
 
     fun dispatchWaitingInteractionDecision(
         step: CascadeStep,
@@ -1607,43 +1617,93 @@ fun CascadeChatScreen(
                     dockInteraction?.kind == RequestedInteraction.MemberKind.ELICITATION
                 val isComposerTakenOverByApproval = waitingForDock != null && dockInteraction != null && !isQuestionGate
 
-                if (waitingForDock != null && isQuestionGate) {
+                if (waitingForDock != null && dockInteraction != null && isQuestionGate) {
+                    val questionPreview = dockInteraction.askQuestion?.question?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: dockInteraction.rawSummary?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: tr("Tap to answer agent question", "点击回答 Agent 的问题")
+                    val questionSubtitle = when {
+                        !waitingForDock.subagentRole.isNullOrBlank() -> tr(
+                            "${waitingForDock.subagentRole} · Question pending",
+                            "${waitingForDock.subagentRole} · 待回答问题",
+                        )
+                        waitingForDock.isSubagentWaitingStep -> tr(
+                            "Subagent question · Step ${waitingForDock.stepIndex + 1}",
+                            "子代理提问 · 第 ${waitingForDock.stepIndex + 1} 步",
+                        )
+                        else -> tr(
+                            "Question pending · Step ${waitingForDock.stepIndex + 1}",
+                            "待回答问题 · 第 ${waitingForDock.stepIndex + 1} 步",
+                        )
+                    }
+                    val cardInteraction = remember { MutableInteractionSource() }
                     Surface(
+                        onClick = {
+                            keyboardController?.hide()
+                            focusManager.clearFocus()
+                            activeQuestionSheetStep = waitingForDock
+                        },
+                        interactionSource = cardInteraction,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 4.dp)
-                            .testTag("chat-waiting-approval-strip"),
-                        shape = RoundedCornerShape(12.dp),
+                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                            .antigravityTactilePress(cardInteraction)
+                            .testTag("card-docked-question-${waitingForDock.stepIndex}"),
+                        shape = RoundedCornerShape(18.dp),
                         color = colors.surfaceCard,
                         border = BorderStroke(1.dp, colors.cardBorder),
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(7.dp)
+                                    .size(8.dp)
                                     .clip(CircleShape)
-                                    .background(colors.accentCobaltCta),
+                                    .background(colors.accentPeriwinkle),
                             )
-                            Text(
-                                text = tr(
-                                    "Question pending · Step ${waitingForDock.stepIndex + 1}",
-                                    "待回答问题 · 第 ${waitingForDock.stepIndex + 1} 步",
-                                ),
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Medium,
-                                ),
-                                color = colors.inkReading,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                            Column(
                                 modifier = Modifier.weight(1f),
-                            )
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Text(
+                                    text = questionPreview,
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
+                                    color = colors.inkReading,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = questionSubtitle,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    ),
+                                    color = colors.inkSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(100.dp),
+                                color = colors.accentPeriwinkle,
+                            ) {
+                                Text(
+                                    text = tr("Answer", "回答"),
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
+                                    color = colors.inkOnPrimaryCta,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                                )
+                            }
                         }
                     }
                 }
@@ -3129,10 +3189,7 @@ fun CascadeChatScreen(
                                     isSupersededWaiting = CascadeStep.isSupersededWaitingStep(step, chatState.activeSteps),
                                     isDockedLiveApproval = !coordinator.isVerificationMode &&
                                         pendingWaitingStep?.stepIndex == step.stepIndex &&
-                                        step.effectiveRequestedInteraction?.let { req ->
-                                            req.kind != RequestedInteraction.MemberKind.ASK_QUESTION &&
-                                                req.kind != RequestedInteraction.MemberKind.ELICITATION
-                                        } == true,
+                                        step.effectiveRequestedInteraction != null,
                                     onRetryErrorTurn = {
                                         isAutoScrollPinnedToBottom = true
                                         userSendScrollNonce += 1
@@ -3928,6 +3985,22 @@ fun CascadeChatScreen(
             onDismiss = { approvalCommandDetailPreview = null },
         )
     }
+
+    activeQuestionSheetStep?.let { questionStep ->
+        val questionReq = questionStep.effectiveRequestedInteraction
+        if (questionReq != null) {
+            AnswerQuestionBottomSheet(
+                step = questionStep,
+                requested = questionReq,
+                structuredSteps = chatState.structuredQuestions,
+                onSubmit = { decision ->
+                    activeQuestionSheetStep = null
+                    dispatchWaitingInteractionDecision(step = questionStep, decision = decision)
+                },
+                onDismiss = { activeQuestionSheetStep = null },
+            )
+        }
+    }
     }
 }
 
@@ -3977,13 +4050,21 @@ private fun CascadeStepItemView(
     val isActiveWaiting = step.isWaitingForUser && !isSupersededWaiting
     val effectiveInteraction = if (isActiveWaiting) step.effectiveRequestedInteraction else null
     when {
-        // 0. Live active waiting step whose approval card is docked directly above the composer:
+        // 0. Live active waiting step whose approval or question card is docked directly above the composer:
         // render a calm transcript status line matching Antigravity Browser (zero duplicate cards).
         isDockedLiveApproval && isActiveWaiting && effectiveInteraction != null -> {
             val colors = LocalAntigravityColors.current
-            val activityTitle = effectiveInteraction.permission?.actionDescription?.trim()?.takeIf { it.isNotEmpty() }
-                ?: step.displayToolSummary?.trim()?.takeIf { it.isNotEmpty() }
-                ?: tr("Action pending approval", "等待操作审批")
+            val isQuestionGate = effectiveInteraction.kind == RequestedInteraction.MemberKind.ASK_QUESTION ||
+                effectiveInteraction.kind == RequestedInteraction.MemberKind.ELICITATION
+            val activityTitle = if (isQuestionGate) {
+                effectiveInteraction.askQuestion?.question?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: effectiveInteraction.rawSummary?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: tr("Agent asked a clarifying question", "Agent 提出了一个确认问题")
+            } else {
+                effectiveInteraction.permission?.actionDescription?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: step.displayToolSummary?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: tr("Action pending approval", "等待操作审批")
+            }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -4002,7 +4083,11 @@ private fun CascadeStepItemView(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = tr("Waiting for user input.", "等待你的确认。"),
+                    text = if (isQuestionGate) {
+                        tr("Waiting for your answer.", "等待你的回答。")
+                    } else {
+                        tr("Waiting for user input.", "等待你的确认。")
+                    },
                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
                     color = colors.inkMuted,
                 )
