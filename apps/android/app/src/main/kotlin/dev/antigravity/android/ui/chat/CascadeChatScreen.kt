@@ -1523,6 +1523,19 @@ fun CascadeChatScreen(
                         }
                     }
                 }
+                // Composer-Takeover Approval Card (Option A — Antigravity Browser 2.38.0 parity):
+                // In live mode, non-question approval gates take over the bottom composer dock directly
+                // (reclaiming vertical transcript space instead of double-stacking card + full composer).
+                val waitingForDock = if (!coordinator.isVerificationMode && activePendingDraft == null) {
+                    pendingWaitingStep
+                } else {
+                    null
+                }
+                val dockInteraction = waitingForDock?.effectiveRequestedInteraction
+                val isQuestionGate = dockInteraction?.kind == RequestedInteraction.MemberKind.ASK_QUESTION ||
+                    dockInteraction?.kind == RequestedInteraction.MemberKind.ELICITATION
+                val isComposerTakenOverByApproval = waitingForDock != null && dockInteraction != null && !isQuestionGate
+
                 val hideDuplicateApprovalBanner = isComposerTakenOverByApproval &&
                     waitingForDock != null &&
                     chatState.stepLoadErrorText?.startsWith("Approval failed:") == true &&
@@ -1622,18 +1635,6 @@ fun CascadeChatScreen(
                     }.joinToString(" ").ifBlank { null }
                 }
 
-                // Composer-Takeover Approval Card (Option A — Antigravity Browser 2.38.0 parity):
-                // In live mode, non-question approval gates take over the bottom composer dock directly
-                // (reclaiming vertical transcript space instead of double-stacking card + full composer).
-                val waitingForDock = if (!coordinator.isVerificationMode && activePendingDraft == null) {
-                    pendingWaitingStep
-                } else {
-                    null
-                }
-                val dockInteraction = waitingForDock?.effectiveRequestedInteraction
-                val isQuestionGate = dockInteraction?.kind == RequestedInteraction.MemberKind.ASK_QUESTION ||
-                    dockInteraction?.kind == RequestedInteraction.MemberKind.ELICITATION
-                val isComposerTakenOverByApproval = waitingForDock != null && dockInteraction != null && !isQuestionGate
 
                 if (waitingForDock != null && dockInteraction != null && isQuestionGate) {
                     val questionPreview = dockInteraction.askQuestion?.question?.trim()?.takeIf { it.isNotEmpty() }
@@ -2839,6 +2840,7 @@ fun CascadeChatScreen(
                 }
                 val hasWorkingFooter = isCascadeStreaming && !coordinator.isVerificationMode && !lastItemShowsActiveProgress
                 val hasRenderedRows = renderedRows.isNotEmpty()
+                val lastRenderedRowId = renderedRows.lastOrNull()?.id
                 val tailFollowSignature = remember(
                     chatState.activeSteps.size,
                     displayItems.size,
@@ -2850,6 +2852,8 @@ fun CascadeChatScreen(
                     lastActiveStep?.status,
                     renderedItems.lastOrNull()?.id,
                     renderedItems.size,
+                    renderedRows.size,
+                    lastRenderedRowId,
                     hasRenderedRows,
                     hiddenPrefixCount > 0,
                     subagentWaitingItemCount,
@@ -2865,6 +2869,8 @@ fun CascadeChatScreen(
                     h = h * 31 + (lastActiveStep?.status?.ordinal ?: 0)
                     h = h * 31 + (renderedItems.lastOrNull()?.id?.hashCode() ?: 0)
                     h = h * 31 + renderedItems.size
+                    h = h * 31 + renderedRows.size
+                    h = h * 31 + (lastRenderedRowId?.hashCode() ?: 0)
                     h = h * 31 + if (hasRenderedRows) 1 else 0
                     h = h * 31 + if (hiddenPrefixCount > 0) 1 else 0
                     h = h * 31 + subagentWaitingItemCount
