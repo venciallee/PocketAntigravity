@@ -2502,8 +2502,9 @@ public struct CascadeStepCellView: View {
             // while the step inside the transcript displays a calm status line with zero duplicate buttons.
             if let waitingReq = effectiveWaitingReq {
                 let isQuestionGate = (waitingReq.kind == .askQuestion || waitingReq.kind == .elicitation)
+                // In live mode, the conversation stream never renders interactive approval popups inline;
+                // active approvals are always owned by the bottom dock above the composer.
                 let isDockedLiveApproval = shouldAnimateLive
-                    && store.pendingWaitingStep?.stepIndex == step.stepIndex
                 if isDockedLiveApproval {
                     let activityTitle: String = {
                         if isQuestionGate {

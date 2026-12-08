@@ -86,6 +86,7 @@ import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.DeviceHub
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Extension
@@ -748,13 +749,8 @@ fun CascadeChatScreen(
             return
         }
 
+        if (chatState.isSubmittingApproval(activeCascadeId, step)) return
         coordinator.chatStore.clearStepLoadError()
-        coordinator.chatStore.resolveWaitingInteractionLocally(
-            cascadeId = activeCascadeId,
-            stepIndex = step.stepIndex,
-            approved = decision != InteractionDecision.Reject,
-            waitingInteractionKey = step.waitingInteractionKey,
-        )
         scope.launch {
             var approvalFailed = false
             try {
@@ -1527,7 +1523,11 @@ fun CascadeChatScreen(
                         }
                     }
                 }
-                if (displayItems.isNotEmpty() && !hasInlineFailedBubble && !chatState.stepLoadErrorText.isNullOrBlank()) {
+                val hideDuplicateApprovalBanner = isComposerTakenOverByApproval &&
+                    waitingForDock != null &&
+                    chatState.stepLoadErrorText?.startsWith("Approval failed:") == true &&
+                    chatState.approvalFailureMessage(activeCascadeId, waitingForDock) != null
+                if (displayItems.isNotEmpty() && !hasInlineFailedBubble && !hideDuplicateApprovalBanner && !chatState.stepLoadErrorText.isNullOrBlank()) {
                     val hasFailedSend = activeFailedSend != null
                     Surface(
                         modifier = Modifier
@@ -1779,6 +1779,8 @@ fun CascadeChatScreen(
                         GenericFallbackInteractionCard(
                             step = takeoverStep,
                             requested = takeoverInteraction,
+                            isSubmitting = chatState.isSubmittingApproval(activeCascadeId, takeoverStep),
+                            failureMessage = chatState.approvalFailureMessage(activeCascadeId, takeoverStep),
                             onResolve = { decision ->
                                 keyboardController?.hide()
                                 focusManager.clearFocus()
@@ -3265,7 +3267,6 @@ fun CascadeChatScreen(
                                     isVerificationMode = coordinator.isVerificationMode,
                                     isSupersededWaiting = CascadeStep.isSupersededWaitingStep(step, chatState.activeSteps),
                                     isDockedLiveApproval = !coordinator.isVerificationMode &&
-                                        pendingWaitingStep?.stepIndex == step.stepIndex &&
                                         step.effectiveRequestedInteraction != null,
                                     onRetryErrorTurn = {
                                         isAutoScrollPinnedToBottom = true
@@ -3449,15 +3450,43 @@ fun CascadeChatScreen(
                         ) { subStep ->
                             val req = subStep.effectiveRequestedInteraction
                             if (req != null) {
-                                Box(modifier = Modifier.padding(top = 8.dp)) {
-                                    GenericFallbackInteractionCard(
-                                        step = subStep,
-                                        requested = req,
-                                        onResolve = { decision ->
-                                            dispatchWaitingInteractionDecision(step = subStep, decision = decision)
-                                        },
-                                        onRefresh = { onRetryLoadSteps() },
-                                    )
+                                if (!coordinator.isVerificationMode) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 4.dp)
+                                            .testTag("row-subagent-waiting-status-${subStep.stepIndex}"),
+                                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                                    ) {
+                                        Text(
+                                            text = subStep.subagentRole?.takeIf { it.isNotBlank() }
+                                                ?: subStep.displayToolSummary?.takeIf { it.isNotBlank() }
+                                                ?: tr("Subagent action pending approval", "子代理操作等待审批"),
+                                            style = MaterialTheme.typography.bodySmall.copy(
+                                                fontSize = 13.5.sp,
+                                                fontWeight = FontWeight.Medium,
+                                            ),
+                                            color = colors.inkSecondary,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = tr("Waiting for user input.", "等待你的确认。"),
+                                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                                            color = colors.inkMuted,
+                                        )
+                                    }
+                                } else {
+                                    Box(modifier = Modifier.padding(top = 8.dp)) {
+                                        GenericFallbackInteractionCard(
+                                            step = subStep,
+                                            requested = req,
+                                            onResolve = { decision ->
+                                                dispatchWaitingInteractionDecision(step = subStep, decision = decision)
+                                            },
+                                            onRefresh = { onRetryLoadSteps() },
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -6451,6 +6480,8 @@ private fun CommandApprovalCard(
 private fun GenericFallbackInteractionCard(
     step: CascadeStep,
     requested: RequestedInteraction,
+    isSubmitting: Boolean = false,
+    failureMessage: String? = null,
     onResolve: (InteractionDecision) -> Unit,
     onRejectWithFeedback: (String) -> Unit = { onResolve(InteractionDecision.Reject) },
     onRefresh: () -> Unit = {},
@@ -6886,6 +6917,38 @@ private fun GenericFallbackInteractionCard(
                 }
             }
 
+            val trimmedFailure = failureMessage?.trim().orEmpty()
+            if (!isSubmitting && trimmedFailure.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("label-approval-failure-${step.stepIndex}"),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ErrorOutline,
+                        contentDescription = null,
+                        tint = colors.statusError,
+                        modifier = Modifier
+                            .padding(top = 1.dp)
+                            .size(14.dp),
+                    )
+                    Text(
+                        text = tr(
+                            "Submission failed: $trimmedFailure. Please try again.",
+                            "刚才提交失败：$trimmedFailure，请重试",
+                        ),
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp,
+                            fontWeight = FontWeight.Medium,
+                        ),
+                        color = colors.statusError,
+                    )
+                }
+            }
+
             if (!secondaryNote.isNullOrBlank()) {
                 if (isUnsandboxedPerm) {
                     Surface(
@@ -6979,6 +7042,7 @@ private fun GenericFallbackInteractionCard(
                             .clip(RoundedCornerShape(11.dp))
                             .selectable(
                                 selected = isSelected,
+                                enabled = !isSubmitting,
                                 role = Role.RadioButton,
                                 onClick = { selectedOption = option.key },
                             )
@@ -7059,6 +7123,7 @@ private fun GenericFallbackInteractionCard(
                     BasicTextField(
                         value = rejectReasonText,
                         onValueChange = { rejectReasonText = it },
+                        enabled = !isSubmitting,
                         maxLines = 3,
                         textStyle = MaterialTheme.typography.bodyMedium.copy(
                             fontSize = 13.5.sp,
@@ -7098,9 +7163,12 @@ private fun GenericFallbackInteractionCard(
 
                 TextButton(
                     onClick = {
-                        rejectReasonText = ""
-                        onResolve(InteractionDecision.Reject)
+                        if (!isSubmitting) {
+                            rejectReasonText = ""
+                            onResolve(InteractionDecision.Reject)
+                        }
                     },
+                    enabled = !isSubmitting,
                     modifier = Modifier
                         .defaultMinSize(minHeight = 38.dp)
                         .testTag("btn-generic-gate-deny-${step.stepIndex}"),
@@ -7112,13 +7180,14 @@ private fun GenericFallbackInteractionCard(
                             fontSize = 13.5.sp,
                             fontWeight = FontWeight.Medium,
                         ),
-                        color = colors.inkSecondary,
+                        color = if (isSubmitting) colors.inkSecondary.copy(alpha = 0.45f) else colors.inkSecondary,
                     )
                 }
 
                 val submitInteraction = remember { MutableInteractionSource() }
                 Button(
-                    onClick = { submitSelection() },
+                    onClick = { if (!isSubmitting) submitSelection() },
+                    enabled = !isSubmitting,
                     interactionSource = submitInteraction,
                     modifier = Modifier
                         .defaultMinSize(minHeight = 38.dp)
@@ -7128,22 +7197,40 @@ private fun GenericFallbackInteractionCard(
                     colors = ButtonDefaults.buttonColors(
                         containerColor = colors.accentCobaltCta,
                         contentColor = Color.White,
+                        disabledContainerColor = colors.accentCobaltCta.copy(alpha = 0.78f),
+                        disabledContentColor = Color.White,
                     ),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                 ) {
-                    Text(
-                        text = if (selectedOption == 3) tr("Send", "发送") else tr("Submit", "提交"),
-                        style = MaterialTheme.typography.labelLarge.copy(
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        ),
-                    )
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.KeyboardReturn,
-                        contentDescription = null,
-                        modifier = Modifier.size(14.dp),
-                    )
+                    if (isSubmitting) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 2.dp,
+                            color = Color.White,
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = tr("Submitting…", "提交中…"),
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                        )
+                    } else {
+                        Text(
+                            text = if (selectedOption == 3) tr("Send", "发送") else tr("Submit", "提交"),
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardReturn,
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
                 }
             }
         }
