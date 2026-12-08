@@ -7248,7 +7248,7 @@ final class AntigravityCompatibilityTests: XCTestCase {
         store.summaries[0].status = .inProgress
         XCTAssertTrue(store.isCascadeStreaming)
 
-        // 5. Display item inline progress suppression: historical group never suppresses, trailing active group does
+        // 5. Display item inline progress suppression: historical group never suppresses, trailing group (active or inter-step gap) does
         let items = CascadeDisplayItem.buildDisplayItems(from: steps)
         XCTAssertEqual(items.count, 4)
         XCTAssertFalse(items[1].isActivelyShowingInlineProgress(isTrailingItem: false, isSessionStreaming: true))
@@ -7257,6 +7257,22 @@ final class AntigravityCompatibilityTests: XCTestCase {
         let trailingActiveGroup = CascadeDisplayItem.evidenceGroup(id: "tail-g", steps: [bgCmdRunning])
         XCTAssertTrue(trailingActiveGroup.isActivelyShowingInlineProgress(isTrailingItem: true, isSessionStreaming: true))
         XCTAssertFalse(trailingActiveGroup.isActivelyShowingInlineProgress(isTrailingItem: true, isSessionStreaming: false))
+
+        let completedToolGapStep = CascadeStep(
+            cascadeId: cid,
+            stepIndex: 4,
+            type: .viewFile,
+            status: .done,
+            viewFile: ViewFilePayload(fileUri: "file:///Users/dev/demo-repo/App.swift")
+        )
+        let trailingCompletedGapGroup = CascadeDisplayItem.evidenceGroup(
+            id: "tail-gap",
+            steps: [completedToolGapStep],
+            metadata: CascadeEvidenceGroupMetadata(hasActiveWork: false)
+        )
+        XCTAssertTrue(trailingCompletedGapGroup.isActivelyShowingInlineProgress(isTrailingItem: true, isSessionStreaming: true))
+        XCTAssertFalse(trailingCompletedGapGroup.isActivelyShowingInlineProgress(isTrailingItem: true, isSessionStreaming: false))
+        XCTAssertFalse(trailingCompletedGapGroup.isActivelyShowingInlineProgress(isTrailingItem: false, isSessionStreaming: true))
     }
 
     @MainActor

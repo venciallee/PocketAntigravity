@@ -2059,57 +2059,119 @@ fun AntigravityFloatingLoadingPill(
 }
 
 /**
- * Minimal borderless shimmering `Working…` indicator aligned with Antigravity Remote Control.
+ * Leading periwinkle running-arc indicator matching iOS `AntigravityRunningArcIndicatorView`.
+ */
+@Composable
+fun AntigravityRunningArcIndicator(
+    modifier: Modifier = Modifier,
+    animated: Boolean = true,
+    size: Dp = 14.dp,
+) {
+    val colors = LocalAntigravityColors.current
+    val startAngle = if (animated) {
+        val transition = rememberInfiniteTransition(label = "antigravity-running-arc")
+        val animatedAngle by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1333, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "antigravity-running-arc-angle",
+        )
+        animatedAngle - 85f
+    } else {
+        -85f
+    }
+
+    Canvas(modifier = modifier.size(size)) {
+        val trackStrokePx = 1.8.dp.toPx()
+        val arcStrokePx = 2.0.dp.toPx()
+        val inset = arcStrokePx / 2f
+        drawCircle(
+            color = colors.ringTrack,
+            radius = (this.size.minDimension - trackStrokePx) / 2f,
+            style = Stroke(width = trackStrokePx),
+        )
+        drawArc(
+            color = colors.statusRunning,
+            startAngle = startAngle,
+            sweepAngle = 115f,
+            useCenter = false,
+            topLeft = Offset(inset, inset),
+            size = Size(this.size.width - arcStrokePx, this.size.height - arcStrokePx),
+            style = Stroke(width = arcStrokePx, cap = StrokeCap.Round),
+        )
+    }
+}
+
+/**
+ * Minimal leading-aligned shimmering `Working…` indicator paired with the periwinkle running arc,
+ * shared by standalone chat progress rows and live evidence group headers.
  */
 @Composable
 fun AntigravityWorkingIndicator(
     text: String = "Working…",
     modifier: Modifier = Modifier,
     animated: Boolean = true,
+    showsLeadingIndicator: Boolean = true,
+    fontSize: TextUnit = 13.5.sp,
 ) {
     val colors = LocalAntigravityColors.current
     val baseColor = if (colors.isDark) Color(0xFF7E8392) else Color(0xFF7A808F)
     val highlightColor = if (colors.isDark) Color(0xFFF2F4FA) else Color(0xFF141824)
 
-    if (animated) {
-        val infiniteTransition = rememberInfiniteTransition(label = "workingShimmer")
-        val progress by infiniteTransition.animateFloat(
-            initialValue = -0.35f,
-            targetValue = 1.35f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 1500, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart,
-            ),
-            label = "workingShimmerProgress",
-        )
-        val startX = (progress - 0.35f) * 240f
-        val endX = (progress + 0.35f) * 240f
-        val shimmerBrush = Brush.linearGradient(
-            colors = listOf(baseColor, highlightColor, baseColor),
-            start = Offset(startX, 0f),
-            end = Offset(endX, 0f),
-        )
-        Text(
-            text = text,
-            style = MaterialTheme.typography.bodyLarge.copy(
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Normal,
-                brush = shimmerBrush,
-            ),
-            maxLines = 1,
-            modifier = modifier,
-        )
-    } else {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.bodyLarge.copy(
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Normal,
-            ),
-            color = baseColor,
-            maxLines = 1,
-            modifier = modifier,
-        )
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (showsLeadingIndicator) {
+            AntigravityRunningArcIndicator(
+                animated = animated,
+                size = 14.dp,
+            )
+        }
+        if (animated) {
+            val infiniteTransition = rememberInfiniteTransition(label = "workingShimmer")
+            val progress by infiniteTransition.animateFloat(
+                initialValue = -0.35f,
+                targetValue = 1.35f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 1500, easing = LinearEasing),
+                    repeatMode = RepeatMode.Restart,
+                ),
+                label = "workingShimmerProgress",
+            )
+            val startX = (progress - 0.35f) * 240f
+            val endX = (progress + 0.35f) * 240f
+            val shimmerBrush = Brush.linearGradient(
+                colors = listOf(baseColor, highlightColor, baseColor),
+                start = Offset(startX, 0f),
+                end = Offset(endX, 0f),
+            )
+            Text(
+                text = text,
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontSize = fontSize,
+                    fontWeight = FontWeight.Normal,
+                    brush = shimmerBrush,
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        } else {
+            Text(
+                text = text,
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontSize = fontSize,
+                    fontWeight = FontWeight.Normal,
+                ),
+                color = baseColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 

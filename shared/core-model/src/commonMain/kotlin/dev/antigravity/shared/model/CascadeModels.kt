@@ -1778,14 +1778,18 @@ public sealed interface CascadeDisplayItem {
 
     /**
      * Returns `true` when this display item is the trailing item in the chat timeline and is
-     * already rendering an active inline progress indicator (`<focus> · Xs` or `Working · Xs…`),
-     * so the chat screen can suppress a redundant bottom `Working` footer underneath it.
+     * already rendering an active inline progress indicator (`<focus> Xs` or `Working… Xs`),
+     * so the chat screen can suppress a redundant bottom `Working…` footer underneath it.
+     *
+     * A trailing [EvidenceGroup] while the session is still streaming stays merged in its live
+     * running state across inter-step gaps (after a tool completes and before the next step or
+     * prose reply arrives), preventing a jarring `Worked for Xs ›` + separate `Working…` split.
      */
     public fun isActivelyShowingInlineProgress(
         isTrailingItem: Boolean,
         isSessionStreaming: Boolean,
     ): Boolean = when (this) {
-        is EvidenceGroup -> isTrailingItem && isSessionStreaming && isRunningWork
+        is EvidenceGroup -> isTrailingItem && isSessionStreaming
         is Single -> isTrailingItem && isSessionStreaming &&
             (step.type == CortexStepType.PLANNER_RESPONSE || step.type == CortexStepType.NOTIFY_USER) &&
             (step.status == CortexStepStatus.IN_PROGRESS || step.status == CortexStepStatus.PENDING) &&

@@ -828,8 +828,8 @@ public struct CascadeChatViewController: View {
                 title: lang.t("Working…", "处理中…"),
                 isAnimated: isAnimated
             )
-            .padding(.horizontal, 4)
-            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+            .padding(.vertical, 2)
             .padding(.top, isFirstRow ? 0 : 9)
             .accessibilityIdentifier("chat-inline-working-indicator")
         case .subagentBlockedHeader(let count):
@@ -845,6 +845,7 @@ public struct CascadeChatViewController: View {
                 .font(.system(size: 12.5, weight: .semibold))
                 .foregroundStyle(AntigravityTheme.inkSecondary)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 4)
             .padding(.top, 13)
             .accessibilityIdentifier("chat-subagent-blocked-header")
@@ -934,6 +935,7 @@ public struct CascadeChatViewController: View {
                             VStack(alignment: .leading, spacing: 9) {
                                 emptyOrLoadingSessionCard
                             }
+                            .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, 14)
                             .padding(.vertical, 8)
                             .background(
@@ -1950,7 +1952,7 @@ public struct CascadeChatViewController: View {
                     title: lang.t("Working…", "处理中…"),
                     isAnimated: shouldAnimateLive
                 )
-                .padding(.horizontal, 4)
+                .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
                 .padding(.top, 52)
                 .accessibilityIdentifier("chat-inline-working-indicator")
             } else {

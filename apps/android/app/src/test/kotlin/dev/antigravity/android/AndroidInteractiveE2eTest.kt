@@ -6445,9 +6445,9 @@ class AndroidInteractiveE2eTest {
         // Scroll to the trailing Working evidence row and expand it
         val listExists = composeRule.onAllNodesWithTag("chat-steps-list").fetchSemanticsNodes().isNotEmpty()
         if (listExists) {
-            composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasText("Working ·", substring = true))
+            composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasText("Working…", substring = true))
         }
-        composeRule.onNodeWithText("Working ·", substring = true, useUnmergedTree = true)
+        composeRule.onNodeWithText("Working…", substring = true, useUnmergedTree = true)
             .assertIsDisplayed()
             .performClick()
         composeRule.waitForIdle()
@@ -6545,14 +6545,13 @@ class AndroidInteractiveE2eTest {
         }
         composeRule.waitForIdle()
 
-        // 1. Historical IN_PROGRESS group BEFORE completed replies renders "Worked for 27s", NOT "Working · 27s…",
-        //    while the active background run shows ONLY the single bottom "Working" footer.
+        // 1. Historical IN_PROGRESS group BEFORE completed replies renders "Worked for 27s",
+        //    while the active background run shows ONLY the single bottom "Working…" footer.
         composeRule.onNodeWithText("Worked for 27s", useUnmergedTree = true).assertIsDisplayed()
-        composeRule.onNodeWithText("Working ·", substring = true, useUnmergedTree = true).assertDoesNotExist()
         composeRule.onNodeWithTag("chat-inline-working-indicator").assertIsDisplayed()
 
-        // 2. When a live tool group IS at the tail, it shows "Working ·" and suppresses the duplicate bottom footer.
-        val activeTailSteps = initialSteps + CascadeStep(
+        // 2. When a live tool group IS at the tail, it renders "Working…" inline and suppresses the duplicate bottom footer.
+        val activeTailStep = CascadeStep(
             cascadeId = cid,
             stepIndex = 4,
             type = CortexStepType.GENERIC,
@@ -6560,11 +6559,35 @@ class AndroidInteractiveE2eTest {
             createdAtEpochMs = nowMs,
             fallbackSummary = "Polling CI job status",
         )
+        val activeTailSteps = initialSteps + activeTailStep
         composeRule.runOnIdle {
             coordinator.chatStore.applyLiveSteps(cid, activeTailSteps)
         }
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Working ·", substring = true, useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Working…", substring = true, useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("chat-inline-working-indicator").assertDoesNotExist()
+
+        // 3. Inter-step gap: once the trailing tool finishes DONE while the session is still streaming,
+        //    the trailing group stays merged as "Working…" (never splits into "Worked for" + separate footer).
+        val gapTailSteps = initialSteps + activeTailStep.copy(status = CortexStepStatus.DONE)
+        composeRule.runOnIdle {
+            coordinator.chatStore.applyLiveSteps(cid, gapTailSteps)
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Working…", substring = true, useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("chat-inline-working-indicator").assertDoesNotExist()
+
+        // 4. Once the session completes, the trailing group settles cleanly into "Worked for".
+        composeRule.runOnIdle {
+            coordinator.conversationSyncStore.reconcileLiveRunStatus(
+                cascadeId = cid,
+                steps = gapTailSteps,
+                runStatus = "CASCADE_RUN_STATUS_IDLE",
+            )
+            coordinator.chatStore.applyLiveSteps(cid, gapTailSteps)
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Working…", substring = true, useUnmergedTree = true).assertDoesNotExist()
         composeRule.onNodeWithTag("chat-inline-working-indicator").assertDoesNotExist()
 
         kotlinx.coroutines.runBlocking { coordinator.close() }
