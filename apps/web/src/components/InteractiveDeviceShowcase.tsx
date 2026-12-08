@@ -623,11 +623,11 @@ export function InteractiveDeviceShowcase() {
   const phoneFrameBase =
     'overflow-hidden rounded-[2.2rem] border p-1.5 ring-1 ring-inset ring-white/[0.04]';
   const phoneFrameClass = isDarkTheme
-    ? `${phoneFrameBase} border-white/[0.15] bg-[#06080D] shadow-[0_24px_60px_-15px_rgba(0,0,0,0.85)]`
-    : `${phoneFrameBase} border-[#0B0E17]/20 bg-[#0B0E17] shadow-[0_22px_48px_-14px_rgba(11,14,23,0.28)]`;
+    ? `${phoneFrameBase} border-white/[0.11] bg-[#07080B] shadow-[0_24px_60px_-15px_rgba(0,0,0,0.88)]`
+    : `${phoneFrameBase} border-[#0B0E17]/18 bg-[#0B0E17] shadow-[0_22px_48px_-14px_rgba(11,14,23,0.26)]`;
   const centerPhoneFrameClass = isDarkTheme
-    ? `${phoneFrameBase} border-white/[0.15] md:border-[#8EB4FF]/38 bg-[#06080D] shadow-[0_24px_60px_-15px_rgba(0,0,0,0.85)] md:shadow-[0_24px_56px_-12px_rgba(37,92,230,0.22)]`
-    : `${phoneFrameBase} border-[#0B0E17]/20 md:border-[#255CE6]/38 bg-[#0B0E17] shadow-[0_22px_50px_-12px_rgba(37,92,230,0.22)]`;
+    ? `${phoneFrameBase} border-white/[0.12] md:border-white/[0.24] bg-[#07080B] shadow-[0_24px_64px_-15px_rgba(0,0,0,0.92)]`
+    : `${phoneFrameBase} border-[#0B0E17]/20 md:border-[#0B0E17]/32 bg-[#0B0E17] shadow-[0_24px_54px_-14px_rgba(11,14,23,0.32)]`;
   const phoneImgClass =
     'w-[276px] rounded-[1.75rem] md:h-[492px] md:w-auto md:rounded-[1.7rem]';
 

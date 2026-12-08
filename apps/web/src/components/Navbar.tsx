@@ -43,59 +43,48 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
     setMobileOpen(false);
   };
 
-  const themeToggleLabel =
-    theme === 'dark'
-      ? isZh
-        ? '冰川白'
-        : 'Porcelain'
-      : isZh
-        ? '曜石黑'
-        : 'Obsidian';
-
   return (
     <header
-      className="sticky top-0 z-40 border-b border-brand-border backdrop-blur-md transition-colors"
+      className="sticky top-0 z-40 border-b border-brand-border backdrop-blur-xl transition-colors"
       style={{ backgroundColor: 'var(--bg-nav)' }}
     >
-      <div className="mx-auto flex h-16 max-w-6xl items-center justify-between px-4 sm:px-6">
+      <div className="mx-auto flex h-14 max-w-5xl items-center justify-between px-4 sm:px-6">
         <button
           type="button"
           onClick={() => handleNav('/')}
-          className="flex items-center gap-2.5 text-left transition-opacity hover:opacity-90"
+          className="flex items-center gap-2 text-left transition-opacity hover:opacity-85"
         >
-          <PocketIonBrandBadge className="h-7 w-7" />
-          <PocketIonWordmark className="text-[17px]" />
+          <PocketIonBrandBadge className="h-6 w-6" />
+          <PocketIonWordmark className="text-[15px]" />
         </button>
 
-        {/* Desktop Nav */}
-        <div className="hidden items-center gap-5 md:flex">
-          <nav className="flex items-center gap-1">
-            {navItems.map((item) => {
-              const active =
-                item.path === '/'
-                  ? currentPath === '/'
-                  : currentPath === item.path ||
-                    (item.path === '/support' && currentPath === '/terms');
-              return (
-                <button
-                  key={item.path}
-                  type="button"
-                  onClick={() => handleNav(item.path)}
-                  className={`rounded-lg px-3 py-1.5 text-sm font-medium transition-colors ${
-                    active
-                      ? 'bg-brand-pillBg text-brand-pillFg shadow-sm'
-                      : 'text-brand-inkSec hover:bg-brand-elevated hover:text-brand-ink'
-                  }`}
-                >
-                  {item.label}
-                </button>
-              );
-            })}
-          </nav>
+        {/* Centered Linear-style Minimal Nav */}
+        <nav className="hidden items-center gap-1 md:flex">
+          {navItems.map((item) => {
+            const active =
+              item.path === '/'
+                ? currentPath === '/'
+                : currentPath === item.path ||
+                  (item.path === '/support' && currentPath === '/terms');
+            return (
+              <button
+                key={item.path}
+                type="button"
+                onClick={() => handleNav(item.path)}
+                className={`rounded-md px-3 py-1.5 text-[13px] font-medium transition-colors ${
+                  active
+                    ? 'text-brand-ink'
+                    : 'text-brand-inkSec hover:text-brand-ink'
+                }`}
+              >
+                {item.label}
+              </button>
+            );
+          })}
+        </nav>
 
-          <div className="h-4 w-px bg-brand-border" />
-
-          {/* Obsidian Dark / Ion Porcelain Light Theme Switcher */}
+        {/* Right Utility Controls */}
+        <div className="hidden items-center gap-2 md:flex">
           <button
             type="button"
             onClick={toggleTheme}
@@ -109,14 +98,13 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
                   ? '切换至曜石黑（主调）'
                   : 'Switch to Obsidian Dark'
             }
-            className="flex items-center gap-1.5 rounded-lg border border-brand-border bg-brand-card px-2.5 py-1.5 text-xs font-medium text-brand-inkSec transition-colors hover:border-brand-borderStrong hover:text-brand-ink"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-brand-inkSec transition-colors hover:bg-brand-elevated hover:text-brand-ink"
           >
             {theme === 'dark' ? (
-              <Sun className="h-3.5 w-3.5 text-brand-accentText" />
+              <Sun className="h-3.5 w-3.5" />
             ) : (
-              <Moon className="h-3.5 w-3.5 text-brand-accentText" />
+              <Moon className="h-3.5 w-3.5" />
             )}
-            <span>{themeToggleLabel}</span>
           </button>
 
           {/* Language Selector */}
@@ -125,10 +113,10 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
               type="button"
               onClick={() => setLangOpen((v) => !v)}
               aria-label={t.nav.languageLabel}
-              className="flex items-center gap-1.5 rounded-lg border border-brand-border bg-brand-card px-2.5 py-1.5 text-xs font-medium text-brand-inkSec transition-colors hover:border-brand-borderStrong hover:text-brand-ink"
+              className="flex h-8 items-center gap-1 rounded-lg px-2 text-xs font-medium text-brand-inkSec transition-colors hover:bg-brand-elevated hover:text-brand-ink"
             >
               <Globe className="h-3.5 w-3.5 text-brand-inkMuted" />
-              <span>{currentLocaleMeta.label}</span>
+              <span>{currentLocaleMeta.shortLabel}</span>
               <ChevronDown className="h-3 w-3 text-brand-inkMuted" />
             </button>
 
@@ -144,7 +132,7 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
                     }}
                     className={`flex w-full items-center justify-between px-3 py-2 text-left text-xs transition-colors ${
                       item.code === locale
-                        ? 'bg-brand-accentSoft font-semibold text-brand-accentText'
+                        ? 'bg-brand-elevated font-semibold text-brand-ink'
                         : 'text-brand-inkSec hover:bg-brand-elevated hover:text-brand-ink'
                     }`}
                   >
@@ -162,7 +150,7 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
             href={SITE_LINKS.githubRepo}
             target="_blank"
             rel="noreferrer"
-            className="rounded-lg border border-brand-border bg-brand-card px-3 py-1.5 text-xs font-medium text-brand-ink transition-colors hover:border-brand-borderStrong"
+            className="linear-cta inline-flex h-8 items-center rounded-lg px-3 text-xs font-semibold transition-all"
           >
             {t.nav.github}
           </a>
@@ -177,9 +165,9 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
             className="inline-flex items-center justify-center rounded-lg border border-brand-border bg-brand-card p-2 text-brand-inkSec"
           >
             {theme === 'dark' ? (
-              <Sun className="h-4 w-4 text-brand-accentText" />
+              <Sun className="h-4 w-4" />
             ) : (
-              <Moon className="h-4 w-4 text-brand-accentText" />
+              <Moon className="h-4 w-4" />
             )}
           </button>
 
@@ -205,7 +193,7 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
                 onClick={() => handleNav(item.path)}
                 className={`rounded-lg px-3 py-2 text-left text-sm font-medium ${
                   currentPath === item.path
-                    ? 'bg-brand-pillBg text-brand-pillFg'
+                    ? 'bg-brand-elevated text-brand-ink'
                     : 'text-brand-inkSec hover:bg-brand-elevated'
                 }`}
               >
@@ -232,7 +220,7 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
                 }}
                 className={`rounded-lg border px-3 py-1.5 text-xs font-medium ${
                   item.code === locale
-                    ? 'border-brand-accentBorder bg-brand-accentSoft text-brand-accentText'
+                    ? 'border-brand-borderStrong bg-brand-elevated text-brand-ink'
                     : 'border-brand-border bg-brand-card text-brand-inkSec'
                 }`}
               >
