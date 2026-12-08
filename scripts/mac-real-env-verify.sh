@@ -356,13 +356,13 @@ if [[ -z "$APP_PATH" || ! -d "$APP_PATH" ]]; then
   exit 1
 fi
 xcrun simctl install "$SIM_UDID" "$APP_PATH"
-xcrun simctl terminate "$SIM_UDID" com.thousandtimes.pocketagy >/dev/null 2>&1 || true
+xcrun simctl terminate "$SIM_UDID" com.thousandtimes.pocketion >/dev/null 2>&1 || true
 
 SIMCTL_CHILD_NO_PROXY="127.0.0.1,localhost,::1" \
 SIMCTL_CHILD_ANTIGRAVITY_BACKEND_URL="http://127.0.0.1:${BRIDGE_PORT}" \
 SIMCTL_CHILD_ANTIGRAVITY_CSRF_TOKEN="$BRIDGE_CSRF" \
 SIMCTL_CHILD_ANTIGRAVITY_HOST_NAME="$(scutil --get ComputerName 2>/dev/null || hostname)" \
-  xcrun simctl launch "$SIM_UDID" com.thousandtimes.pocketagy
+  xcrun simctl launch "$SIM_UDID" com.thousandtimes.pocketion
 
 sleep 2.5
 xcrun simctl io "$SIM_UDID" screenshot "verification/output/real-simulator/LIVE_CONNECTED_HOME.png"

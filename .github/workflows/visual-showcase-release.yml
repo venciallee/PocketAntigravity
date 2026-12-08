@@ -121,7 +121,7 @@ jobs:
           out_dir = Path("verification/output/real-simulator")
           manifest = json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))
           udid = manifest["simulatorUDID"]
-          bundle_id = "com.thousandtimes.pocketagy"
+          bundle_id = "com.thousandtimes.pocketion"
           video_path = out_dir / "ios-walkthrough.mp4"
 
           subprocess.run(["xcrun", "simctl", "boot", udid], check=False)

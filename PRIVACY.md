@@ -1,7 +1,7 @@
 # Privacy Policy — Pocket AGY (PocketAntigravity)
 
 **Effective Date:** December 4, 2026  
-**Applies to:** Pocket AGY for Android (`com.thousandtimes.pocketagy`) and Pocket AGY for iOS / watchOS (`com.thousandtimes.pocketagy`)  
+**Applies to:** Pocket AGY for Android (`com.thousandtimes.pocketagy`) and Pocket AGY for iOS / watchOS (`com.thousandtimes.pocketion`)  
 **Project Repository:** https://github.com/venciallee/PocketAntigravity
 
 ---
@@ -83,7 +83,7 @@ Material updates to this Privacy Policy will be committed directly to this docum
 # 隐私政策 — Pocket AGY（中文版）
 
 **生效日期：** 2026 年 12 月 4 日  
-**适用范围：** Pocket AGY Android 客户端（`com.thousandtimes.pocketagy`）及 iOS / watchOS 客户端
+**适用范围：** Pocket AGY Android 客户端（`com.thousandtimes.pocketagy`）及 iOS / watchOS 客户端（`com.thousandtimes.pocketion`）
 
 ### 1. 核心承诺（开发者零收集）
 - **无开发者后端服务器**：Pocket AGY 为独立开源第三方伴侣客户端，项目维护者不运营任何后端服务器，不接入任何第三方统计分析、广告或崩溃追踪 SDK。

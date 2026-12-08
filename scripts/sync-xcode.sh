@@ -381,7 +381,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-DEFAULT_BUNDLE_PREFIX = "com.thousandtimes.pocketagy"
+DEFAULT_BUNDLE_PREFIX = "com.thousandtimes.pocketion"
 TEAM_RE = re.compile(r"^[A-Z0-9]{10}$")
 BUNDLE_PREFIX_RE = re.compile(r"^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$")
 DERIVED_BUNDLE_SUFFIXES = (
@@ -1031,11 +1031,11 @@ base_xc = Path(sys.argv[1]).read_text(encoding="utf-8")
 gitignore = Path(sys.argv[2]).read_text(encoding="utf-8")
 proj_yml = Path(sys.argv[3]).read_text(encoding="utf-8")
 
-assert "ANTIGRAVITY_BUNDLE_PREFIX = com.thousandtimes.pocketagy" in base_xc, "Base LocalSigning.xcconfig missing default prefix"
+assert "ANTIGRAVITY_BUNDLE_PREFIX = com.thousandtimes.pocketion" in base_xc, "Base LocalSigning.xcconfig missing default prefix"
 assert '#include? "../../../local.signing.xcconfig"' in base_xc, "Base LocalSigning.xcconfig missing optional local include"
 assert "local.signing.xcconfig" in gitignore, ".gitignore must ignore local.signing.xcconfig"
 assert "apps/ios/Config/LocalSigning.xcconfig" in proj_yml, "project.yml must attach LocalSigning.xcconfig via configFiles"
-assert "ANTIGRAVITY_BUNDLE_PREFIX: com.thousandtimes.pocketagy" not in proj_yml, "project.yml settings.base must not shadow xcconfig ANTIGRAVITY_BUNDLE_PREFIX"
+assert "ANTIGRAVITY_BUNDLE_PREFIX: com.thousandtimes.pocketion" not in proj_yml, "project.yml settings.base must not shadow xcconfig ANTIGRAVITY_BUNDLE_PREFIX"
 PY
 
   # 9. Local signing migration from existing project.pbxproj -> local.signing.xcconfig (survives --clean)
@@ -1089,7 +1089,7 @@ txt = Path(sys.argv[1]).read_text(encoding="utf-8")
 assert "DEVELOPMENT_TEAM = ZZ99YY88XX" in txt, f"Newer Xcode GUI team not persisted: {txt}"
 assert "CUSTOM_LOCAL_FLAG = YES" in txt, "Custom user xcconfig line lost on update"
 PY
-  sync_local_signing_config "$sign_pbx" "$sign_xc" "QW12ER34TY" "com.thousandtimes.pocketagy" "0" >/dev/null
+  sync_local_signing_config "$sign_pbx" "$sign_xc" "QW12ER34TY" "com.thousandtimes.pocketion" "0" >/dev/null
   python3 - "$sign_xc" <<'PY'
 import sys
 from pathlib import Path

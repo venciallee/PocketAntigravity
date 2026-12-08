@@ -44,7 +44,7 @@ PREFERRED_IPHONES = [
 ]
 
 APP_SCHEME = "PocketAGY"
-APP_BUNDLE_ID = "com.thousandtimes.pocketagy"
+APP_BUNDLE_ID = "com.thousandtimes.pocketion"
 APP_WRAPPER = "PocketAGY.app"
 UITEST_TARGET = "PocketAGYUITests"
 UITEST_TARGET_CLASS = f"{UITEST_TARGET}/AntigravityInteractiveUITests"
@@ -511,7 +511,7 @@ def verify_local_signing_xcconfig(repo_root: Path) -> None:
         bs = default_settings.get(target)
         if not bs:
             raise RuntimeError(f"Missing target {target} in xcodebuild -showBuildSettings")
-        expected_bid = f"com.thousandtimes.pocketagy{suffix}"
+        expected_bid = f"com.thousandtimes.pocketion{suffix}"
         actual_bid = bs.get("PRODUCT_BUNDLE_IDENTIFIER", "")
         if actual_bid != expected_bid:
             raise RuntimeError(

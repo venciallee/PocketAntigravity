@@ -1,5 +1,5 @@
 // Default bundle identifier prefix (overridable via gitignored local.signing.xcconfig at repo root).
-ANTIGRAVITY_BUNDLE_PREFIX = com.thousandtimes.pocketagy
+ANTIGRAVITY_BUNDLE_PREFIX = com.thousandtimes.pocketion
 
 // Optional machine-local Xcode signing overrides (gitignored; persists across `git pull`, `xcodegen`, and `--clean`).
 // Managed automatically by `scripts/sync-xcode.sh` & `scripts/install-on-iphone.sh`, or edit `local.signing.xcconfig`:

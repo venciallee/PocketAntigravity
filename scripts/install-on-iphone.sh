@@ -170,7 +170,7 @@ if not hw_seed:
     hw_seed = f"{socket.gethostname()}:{os.path.expanduser('~')}"
 
 mac_hash = hashlib.sha256(hw_seed.encode("utf-8")).hexdigest()[:8]
-default_prefix = env_prefix or saved_prefix or f"com.thousandtimes.pocketagy.dev{mac_hash}"
+default_prefix = env_prefix or saved_prefix or f"com.thousandtimes.pocketion.dev{mac_hash}"
 
 if env_team and env_prefix:
     print(f"{env_team}|{env_prefix}|explicit TEAM_ID & BUNDLE_PREFIX")
@@ -420,10 +420,10 @@ def enqueue_team_plans(tid: str, tier_label: str):
 
 # Priority 0: Saved machine-local signing in local.signing.xcconfig (if not overridden by conflicting env TEAM_ID)
 if saved_team and (not env_team or env_team == saved_team):
-    saved_first_prefix = env_prefix or saved_prefix or "com.thousandtimes.pocketagy"
+    saved_first_prefix = env_prefix or saved_prefix or "com.thousandtimes.pocketion"
     add_plan(saved_team, saved_first_prefix, describe_team(saved_team, "Saved local.signing.xcconfig"))
-    if not env_prefix and saved_first_prefix == "com.thousandtimes.pocketagy":
-        add_plan(saved_team, f"com.thousandtimes.pocketagy.dev{mac_hash}", describe_team(saved_team, "Saved Team · per-Mac Bundle ID"))
+    if not env_prefix and saved_first_prefix == "com.thousandtimes.pocketion":
+        add_plan(saved_team, f"com.thousandtimes.pocketion.dev{mac_hash}", describe_team(saved_team, "Saved Team · per-Mac Bundle ID"))
 
 # Priority 1: Signed-in Xcode Personal Teams (auto-read from Xcode Accounts — avoids corporate Keychain collisions!)
 for tid in xcode_personal_teams:
@@ -462,7 +462,7 @@ import re
 import sys
 from pathlib import Path
 
-DEFAULT_PREFIX = "com.thousandtimes.pocketagy"
+DEFAULT_PREFIX = "com.thousandtimes.pocketion"
 xcconfig_path = Path(sys.argv[1])
 team_id = sys.argv[2].strip().upper()
 bundle_prefix = sys.argv[3].strip()

@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any
 
 ASC_API_BASE = "https://api.appstoreconnect.apple.com"
-DEFAULT_BUNDLE_ID = "com.thousandtimes.pocketagy"
+DEFAULT_BUNDLE_ID = "com.thousandtimes.pocketion"
 EDITABLE_STATES = {
     "PREPARE_FOR_SUBMISSION",
     "DEVELOPER_REJECTED",

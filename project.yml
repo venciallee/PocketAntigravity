@@ -1,6 +1,6 @@
 name: PocketAntigravity
 options:
-  bundleIdPrefix: com.thousandtimes.pocketagy
+  bundleIdPrefix: com.thousandtimes.pocketion
   deploymentTarget:
     iOS: "18.0"
     watchOS: "11.0"

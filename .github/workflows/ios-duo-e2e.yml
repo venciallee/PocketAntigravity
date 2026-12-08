@@ -113,7 +113,7 @@ jobs:
           out_dir = Path("verification/output/duo-simulator")
           out_dir.mkdir(parents=True, exist_ok=True)
           derived = Path(".build/DerivedDataDuo")
-          bundle_id = "com.thousandtimes.pocketagy"
+          bundle_id = "com.thousandtimes.pocketion"
           screens = [s.strip() for s in os.environ.get("DUO_SCREENS_CSV", "").split(",") if s.strip()]
 
           def pick_or_create_duo_simulator():
