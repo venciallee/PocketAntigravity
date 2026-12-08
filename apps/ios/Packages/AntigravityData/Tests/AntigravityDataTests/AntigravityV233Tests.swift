@@ -2759,6 +2759,56 @@ final class AntigravityV233Tests: XCTestCase {
         XCTAssertEqual(MarkdownEmbedKind.detect(from: "https://example.com/report.docx"), .webURL)
     }
 
+    func testDesktopOnlyLinkKindDetectionForSwarmAndSidecarPanels() {
+        XCTAssertEqual(
+            MarkdownDesktopOnlyLinkKind.detect(destination: "sidecar://swarm/?auto_open=false", label: "Open the Swarm UI"),
+            .swarmUI
+        )
+        XCTAssertEqual(
+            MarkdownDesktopOnlyLinkKind.detect(destination: "sidecar://native-swarm/?auto_open=false"),
+            .swarmUI
+        )
+        XCTAssertEqual(
+            MarkdownDesktopOnlyLinkKind.detect(destination: "?auto_open=false", label: "Open the Swarm UI"),
+            .swarmUI
+        )
+        XCTAssertEqual(
+            MarkdownDesktopOnlyLinkKind.detect(destination: "/?auto_open=false", label: "Open the Swarm UI"),
+            .swarmUI
+        )
+        XCTAssertEqual(
+            MarkdownDesktopOnlyLinkKind.detect(destination: "swarm://board/active"),
+            .swarmUI
+        )
+        XCTAssertEqual(
+            MarkdownDesktopOnlyLinkKind.detect(destination: "antigravity://swarm/?auto_open=false"),
+            .swarmUI
+        )
+        XCTAssertEqual(
+            MarkdownDesktopOnlyLinkKind.detect(destination: "sidecar://design-inspector/host.html?view=auxpane", label: "Design Inspector"),
+            .desktopPanel
+        )
+        XCTAssertEqual(
+            MarkdownDesktopOnlyLinkKind.detect(destination: "vscode://file/Users/dev/app/Main.swift", label: "Open in VS Code"),
+            .desktopPanel
+        )
+        XCTAssertEqual(MarkdownDesktopOnlyLinkKind.fromQueryToken("swarm_ui"), .swarmUI)
+        XCTAssertEqual(MarkdownDesktopOnlyLinkKind.fromQueryToken("desktop_panel"), .desktopPanel)
+
+        // Standard web, mail, mobile deep links, and local files must never be classified as desktop-only.
+        XCTAssertNil(MarkdownDesktopOnlyLinkKind.detect(destination: "https://docs.example.com/swarm?auto_open=false", label: "Swarm Docs"))
+        XCTAssertNil(MarkdownDesktopOnlyLinkKind.detect(destination: "http://example.com/swarm"))
+        XCTAssertNil(MarkdownDesktopOnlyLinkKind.detect(destination: "file:///Users/dev/swarm/notes.md", label: "notes.md"))
+        XCTAssertNil(MarkdownDesktopOnlyLinkKind.detect(destination: "/Users/dev/swarm/notes.md", label: "notes.md"))
+        XCTAssertNil(MarkdownDesktopOnlyLinkKind.detect(destination: "pocketagy://verify/chat", label: "Open Chat"))
+        XCTAssertNil(MarkdownDesktopOnlyLinkKind.detect(destination: "mailto:dev@example.com"))
+        XCTAssertNil(MarkdownDesktopOnlyLinkKind.detect(destination: "#overview"))
+
+        XCTAssertTrue(MarkdownDesktopOnlyLinkKind.swarmUI.alertTitle(language: .english).contains("Desktop"))
+        XCTAssertTrue(MarkdownDesktopOnlyLinkKind.swarmUI.alertTitle(language: .zhHans).contains("电脑端"))
+        XCTAssertTrue(MarkdownDesktopOnlyLinkKind.swarmUI.alertMessage(language: .zhHans).contains("电脑端"))
+    }
+
     // MARK: - Persistent Composer Drafts (Home + Per-Conversation Across Restarts)
 
     @MainActor

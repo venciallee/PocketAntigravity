@@ -156,6 +156,9 @@ import dev.antigravity.android.core.ui.theme.antigravityColors
 import dev.antigravity.android.core.ui.theme.tr
 import dev.antigravity.android.ui.chat.ComposerAttachmentsStrip
 import dev.antigravity.android.ui.chat.ComposerMorphingToolbar
+import dev.antigravity.android.ui.chat.SlashCommandHighlightVisualTransformation
+import dev.antigravity.android.ui.chat.resolvePromptCapsuleColors
+import dev.antigravity.shared.model.PromptCapsuleKind
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Public
 import dev.antigravity.android.ui.chat.AddContextSheetScreen
@@ -1739,6 +1742,8 @@ fun AgentsHomeScreen(
                                 val cleanHomeWorkflow = composerWorkflowCommand?.trim().orEmpty()
                                 if (cleanHomeWorkflow.isNotEmpty()) {
                                     val workflowName = cleanHomeWorkflow.removePrefix("/")
+                                    val workflowDisplay = "/$workflowName"
+                                    val homeSlashPalette = resolvePromptCapsuleColors(PromptCapsuleKind.SLASH_COMMAND, colors)
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         verticalAlignment = Alignment.CenterVertically,
@@ -1746,8 +1751,8 @@ fun AgentsHomeScreen(
                                         Surface(
                                             onClick = { coordinator.chatStore.setComposerWorkflowCommand(null) },
                                             shape = CircleShape,
-                                            color = colors.surfaceElevated,
-                                            border = BorderStroke(1.dp, colors.cardBorder),
+                                            color = homeSlashPalette.fill,
+                                            border = BorderStroke(0.9.dp, homeSlashPalette.border),
                                             modifier = Modifier.testTag("composer-workflow-chip"),
                                         ) {
                                             Row(
@@ -1762,21 +1767,21 @@ fun AgentsHomeScreen(
                                                         else -> Icons.Rounded.AutoAwesome
                                                     },
                                                     contentDescription = null,
-                                                    tint = colors.inkSecondary,
+                                                    tint = homeSlashPalette.iconTint,
                                                     modifier = Modifier.size(13.dp),
                                                 )
                                                 Text(
-                                                    text = workflowName,
+                                                    text = workflowDisplay,
                                                     style = MaterialTheme.typography.labelMedium.copy(
                                                         fontSize = 13.sp,
                                                         fontWeight = FontWeight.SemiBold,
                                                     ),
-                                                    color = colors.inkReading,
+                                                    color = homeSlashPalette.foreground,
                                                 )
                                                 Icon(
                                                     imageVector = Icons.Rounded.Close,
                                                     contentDescription = tr("Remove workflow", "移除工作流"),
-                                                    tint = colors.inkSecondary,
+                                                    tint = homeSlashPalette.foreground.copy(alpha = 0.75f),
                                                     modifier = Modifier.size(12.dp),
                                                 )
                                             }
@@ -1801,6 +1806,13 @@ fun AgentsHomeScreen(
                                     )
                                 }
 
+                                val homeInputSlashPalette = resolvePromptCapsuleColors(PromptCapsuleKind.SLASH_COMMAND, colors)
+                                val homeSlashVisual = remember(homeInputSlashPalette) {
+                                    SlashCommandHighlightVisualTransformation(
+                                        accentColor = homeInputSlashPalette.foreground,
+                                        chipBgColor = homeInputSlashPalette.fill,
+                                    )
+                                }
                                 BasicTextField(
                                     value = draftText,
                                     onValueChange = { updated ->
@@ -1823,6 +1835,7 @@ fun AgentsHomeScreen(
                                         lineHeight = 22.sp,
                                         color = colors.inkReading,
                                     ),
+                                    visualTransformation = homeSlashVisual,
                                     cursorBrush = SolidColor(colors.accentPeriwinkle),
                                     decorationBox = { inner ->
                                         if (draftText.isEmpty()) {

@@ -240,8 +240,10 @@ import dev.antigravity.shared.model.RemoteHostInstance
 import dev.antigravity.shared.model.RequestedInteraction
 import dev.antigravity.shared.model.RevertCodeActionType
 import dev.antigravity.shared.model.RevertPreviewResult
+import dev.antigravity.shared.model.PromptCapsuleKind
 import dev.antigravity.shared.model.SlashCommandExecutionKind
 import dev.antigravity.shared.model.SlashCommandItem
+import dev.antigravity.shared.model.UserPromptCapsuleParser
 import dev.antigravity.shared.model.StepPlanPayload
 import dev.antigravity.shared.model.StepPlanStatus
 import dev.antigravity.shared.model.SubagentPayload
@@ -1717,23 +1719,6 @@ fun CascadeChatScreen(
                                 )
                             },
                             onRefresh = { onRetryLoadSteps() },
-                            onStopTurn = {
-                                keyboardController?.hide()
-                                focusManager.clearFocus()
-                                voiceController.stopRecording()
-                                scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                                    try {
-                                        coordinator.cancelActiveTurn(
-                                            cascadeId = activeCascadeId,
-                                            instanceUuidOverride = activeSummary?.originInstanceUuid,
-                                        )
-                                    } catch (e: kotlinx.coroutines.CancellationException) {
-                                        throw e
-                                    } catch (_: Throwable) {
-                                        // Best-effort cancel; local state already transitioned to cancelled.
-                                    }
-                                }
-                            },
                             onExpandCommandDetail = { preview ->
                                 keyboardController?.hide()
                                 focusManager.clearFocus()
@@ -2692,8 +2677,7 @@ fun CascadeChatScreen(
                 }
                 val lastActiveStep = chatState.activeSteps.lastOrNull()
                 val trailingDisplayItemId = displayItems.lastOrNull()?.id
-                val shouldOffloadRowFlatten = !coordinator.isVerificationMode &&
-                    (renderedItems.size > 120 || (chatState.expandedEvidenceGroupIds.isNotEmpty() && renderedItems.size > 40))
+                val shouldOffloadRowFlatten = !coordinator.isVerificationMode && renderedItems.size > 120
                 val syncFlattenedRows = remember(
                     shouldOffloadRowFlatten,
                     renderedItems,
@@ -2739,6 +2723,7 @@ fun CascadeChatScreen(
                         isSessionStreaming = isCascadeStreaming,
                     ) == true
                 val hasWorkingFooter = isCascadeStreaming && !coordinator.isVerificationMode && !lastItemShowsActiveProgress
+                val hasRenderedRows = renderedRows.isNotEmpty()
                 val tailFollowSignature = remember(
                     chatState.activeSteps.size,
                     displayItems.size,
@@ -2750,8 +2735,7 @@ fun CascadeChatScreen(
                     lastActiveStep?.status,
                     renderedItems.lastOrNull()?.id,
                     renderedItems.size,
-                    renderedRows.lastOrNull()?.id,
-                    renderedRows.size,
+                    hasRenderedRows,
                     hiddenPrefixCount > 0,
                     hasWorkingFooter,
                     isCascadeStreaming,
@@ -2765,8 +2749,7 @@ fun CascadeChatScreen(
                     h = h * 31 + (lastActiveStep?.status?.ordinal ?: 0)
                     h = h * 31 + (renderedItems.lastOrNull()?.id?.hashCode() ?: 0)
                     h = h * 31 + renderedItems.size
-                    h = h * 31 + (renderedRows.lastOrNull()?.id?.hashCode() ?: 0)
-                    h = h * 31 + renderedRows.size
+                    h = h * 31 + if (hasRenderedRows) 1 else 0
                     h = h * 31 + if (hiddenPrefixCount > 0) 1 else 0
                     h = h * 31 + if (hasWorkingFooter) 1 else 0
                     h = h * 31 + if (isCascadeStreaming) 1 else 0
@@ -3049,7 +3032,14 @@ fun CascadeChatScreen(
                                         isTrailingItem = row.isTrailingItem,
                                         isSessionStreaming = isCascadeStreaming || coordinator.isVerificationMode,
                                         isVerificationMode = coordinator.isVerificationMode,
-                                        onToggle = { coordinator.chatStore.toggleEvidenceGroupExpanded(group.id) },
+                                        onToggle = {
+                                            if (!row.isExpanded) {
+                                                // Unpin bottom-follow when manually expanding so streaming ticks
+                                                // do not yank the viewport away if expanded rows overflow below.
+                                                isAutoScrollPinnedToBottom = false
+                                            }
+                                            coordinator.chatStore.toggleEvidenceGroupExpanded(group.id)
+                                        },
                                         onTogglePlan = { coordinator.chatStore.toggleStepPlanExpanded(group.id) },
                                     )
                                 }
@@ -4346,6 +4336,15 @@ private fun UserInputStepView(
         } else {
             null
         }
+    val parsedPrompt = remember(text, remainingMentions) {
+        UserPromptCapsuleParser.parse(
+            promptText = text,
+            attachedMentions = remainingMentions,
+        )
+    }
+    val copyableText = remember(text, parsedPrompt) {
+        if (parsedPrompt.hasInlineCapsules) parsedPrompt.accessibilityText else text
+    }
     val relativeTimeLabel = remember(step.createdAtEpochMs, lang) {
         formatChatRelativeTime(epochMs = step.createdAtEpochMs, language = lang)
     }
@@ -4463,37 +4462,27 @@ private fun UserInputStepView(
                     }
 
                     if (!text.isNullOrBlank()) {
-                        Text(
-                            text = text,
-                            style = MaterialTheme.typography.bodyLarge.copy(
-                                fontSize = 15.5.sp,
-                                lineHeight = 22.sp,
-                            ),
-                            color = colors.inkReading,
-                        )
+                        if (parsedPrompt.hasInlineCapsules) {
+                            UserPromptInlineText(parsed = parsedPrompt)
+                        } else {
+                            Text(
+                                text = text,
+                                style = MaterialTheme.typography.bodyLarge.copy(
+                                    fontSize = 15.5.sp,
+                                    lineHeight = 22.sp,
+                                ),
+                                color = colors.inkReading,
+                            )
+                        }
                     }
 
-                    if (remainingMentions.isNotEmpty()) {
+                    if (parsedPrompt.remainingChips.isNotEmpty()) {
                         Row(
                             modifier = Modifier.horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            remainingMentions.forEach { chip ->
-                                Surface(
-                                    shape = CircleShape,
-                                    color = colors.surfacePopover,
-                                ) {
-                                    Text(
-                                        text = chip,
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontSize = 12.sp,
-                                            fontFamily = if (chip.startsWith("@")) FontFamily.Monospace else FontFamily.Default,
-                                        ),
-                                        color = colors.inkLabel,
-                                        maxLines = 1,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                    )
-                                }
+                            parsedPrompt.remainingChips.forEach { chip ->
+                                PromptCapsuleChip(capsule = chip)
                             }
                         }
                     }
@@ -4671,14 +4660,14 @@ private fun UserInputStepView(
                     )
                 }
 
-                if (!text.isNullOrBlank()) {
+                if (!copyableText.isNullOrBlank()) {
                     Box(
                         modifier = Modifier
                             .size(26.dp)
                             .clip(CircleShape)
                             .clickable {
                                 val mgr = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
-                                mgr?.setPrimaryClip(android.content.ClipData.newPlainText("Message", text))
+                                mgr?.setPrimaryClip(android.content.ClipData.newPlainText("Message", copyableText))
                                 didCopy = true
                                 scope.launch {
                                     delay(1_500L)
@@ -6317,7 +6306,6 @@ private fun GenericFallbackInteractionCard(
     onResolve: (InteractionDecision) -> Unit,
     onRejectWithFeedback: (String) -> Unit = { onResolve(InteractionDecision.Reject) },
     onRefresh: () -> Unit = {},
-    onStopTurn: (() -> Unit)? = null,
     onExpandCommandDetail: ((ApprovalCommandDetailPreview) -> Unit)? = null,
 ) {
     val colors = LocalAntigravityColors.current
@@ -6958,41 +6946,6 @@ private fun GenericFallbackInteractionCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (onStopTurn != null) {
-                    val stopInteraction = remember { MutableInteractionSource() }
-                    Surface(
-                        onClick = onStopTurn,
-                        interactionSource = stopInteraction,
-                        shape = RoundedCornerShape(100.dp),
-                        color = colors.surfaceSubtleBox,
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = 38.dp)
-                            .antigravityTactilePress(stopInteraction)
-                            .testTag("btn-approval-stop-${step.stepIndex}"),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(8.5.dp)
-                                    .clip(RoundedCornerShape(2.dp))
-                                    .background(colors.composerStopIcon),
-                            )
-                            Text(
-                                text = tr("Stop", "停止"),
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Medium,
-                                ),
-                                color = colors.inkSecondary,
-                            )
-                        }
-                    }
-                }
-
                 Spacer(modifier = Modifier.weight(1f))
 
                 TextButton(
@@ -7006,7 +6959,7 @@ private fun GenericFallbackInteractionCard(
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                 ) {
                     Text(
-                        text = tr("Deny", "拒绝"),
+                        text = tr("Skip", "跳过"),
                         style = MaterialTheme.typography.labelLarge.copy(
                             fontSize = 13.5.sp,
                             fontWeight = FontWeight.Medium,
@@ -8140,10 +8093,12 @@ private fun ChatComposerCard(
                     )
                 }
 
-                // Workflow Command Pill (e.g. `⏱ automation` from Automations "Create with Prompt")
+                // Workflow Command Pill (e.g. `/automation` or `/browser`)
                 val cleanWorkflow = workflowCommand?.trim().orEmpty()
                 if (cleanWorkflow.isNotEmpty()) {
                     val workflowName = cleanWorkflow.removePrefix("/")
+                    val workflowDisplay = "/$workflowName"
+                    val slashPalette = resolvePromptCapsuleColors(PromptCapsuleKind.SLASH_COMMAND, colors)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -8151,8 +8106,8 @@ private fun ChatComposerCard(
                         Surface(
                             onClick = onRemoveWorkflowCommand,
                             shape = CircleShape,
-                            color = colors.surfaceElevated,
-                            border = BorderStroke(1.dp, colors.cardBorder),
+                            color = slashPalette.fill,
+                            border = BorderStroke(0.9.dp, slashPalette.border),
                             modifier = Modifier.testTag("composer-workflow-chip"),
                         ) {
                             Row(
@@ -8167,21 +8122,21 @@ private fun ChatComposerCard(
                                         else -> Icons.Rounded.AutoAwesome
                                     },
                                     contentDescription = null,
-                                    tint = colors.inkSecondary,
+                                    tint = slashPalette.iconTint,
                                     modifier = Modifier.size(13.dp),
                                 )
                                 Text(
-                                    text = workflowName,
+                                    text = workflowDisplay,
                                     style = MaterialTheme.typography.labelMedium.copy(
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.SemiBold,
                                     ),
-                                    color = colors.inkReading,
+                                    color = slashPalette.foreground,
                                 )
                                 Icon(
                                     imageVector = Icons.Rounded.Close,
                                     contentDescription = tr("Remove workflow", "移除工作流"),
-                                    tint = colors.inkSecondary,
+                                    tint = slashPalette.foreground.copy(alpha = 0.75f),
                                     modifier = Modifier.size(12.dp),
                                 )
                             }
@@ -8229,6 +8184,13 @@ private fun ChatComposerCard(
                             color = colors.inkMuted,
                         )
                     }
+                    val chatSlashPalette = resolvePromptCapsuleColors(PromptCapsuleKind.SLASH_COMMAND, colors)
+                    val chatSlashVisual = remember(chatSlashPalette) {
+                        SlashCommandHighlightVisualTransformation(
+                            accentColor = chatSlashPalette.foreground,
+                            chipBgColor = chatSlashPalette.fill,
+                        )
+                    }
                     BasicTextField(
                         value = draftText,
                         onValueChange = onDraftChange,
@@ -8237,6 +8199,7 @@ private fun ChatComposerCard(
                             lineHeight = 22.sp,
                             color = colors.inkReading,
                         ),
+                        visualTransformation = chatSlashVisual,
                         cursorBrush = SolidColor(colors.accentPeriwinkle),
                         maxLines = 4,
                         modifier = Modifier

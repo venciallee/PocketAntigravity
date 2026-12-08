@@ -170,7 +170,7 @@ public enum HostCapability: String, Codable, Sendable, CaseIterable, Hashable {
                 "RenewTriggerCredentials"
             ]
         case .conversationAnnotations: return ["UpdateConversationAnnotations", "DeleteCascadeTrajectory"]
-        case .turnDiff: return ["GetTurnDiff", "RevertDiffHunk", "SendDiffReviewComments"]
+        case .turnDiff: return ["GetTrajectoryFileDiffs", "GetTurnDiff", "RevertDiffHunk", "SendDiffReviewComments"]
         case .gitVcs: return ["GitStage", "GitUnstage", "GitDiscard", "GitStageFile", "GitUnstageFile", "GitDiscardFile", "GitCommit", "GitPush"]
         case .conversationOverview: return ["GetConversationOverview"]
         case .sideQuestion: return ["SendSideQuestion"]
@@ -207,7 +207,7 @@ public enum HostCapability: String, Codable, Sendable, CaseIterable, Hashable {
             return .sidecarAutomations
         case "UpdateConversationAnnotations", "DeleteCascadeTrajectory":
             return .conversationAnnotations
-        case "GetTurnDiff", "RevertDiffHunk", "SendDiffReviewComments":
+        case "GetTrajectoryFileDiffs", "GetTurnDiff", "RevertDiffHunk", "SendDiffReviewComments":
             return .turnDiff
         case "GitStage", "GitUnstage", "GitDiscard", "GitStageFile", "GitUnstageFile", "GitDiscardFile", "GitCommit", "GitPush":
             return .gitVcs

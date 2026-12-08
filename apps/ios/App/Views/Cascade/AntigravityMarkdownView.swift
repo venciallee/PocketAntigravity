@@ -63,6 +63,10 @@ private struct AntigravityOpenImagePreviewKey: EnvironmentKey {
     static let defaultValue: (@MainActor (ImagePreviewPresentation) -> Void)? = nil
 }
 
+private struct AntigravityDesktopOnlyLinkNoticeKey: EnvironmentKey {
+    static let defaultValue: (@MainActor (MarkdownDesktopOnlyLinkKind) -> Void)? = nil
+}
+
 public extension EnvironmentValues {
     /// Hoisted artifact preview handler provided by `CascadeChatViewController` so individual
     /// `AntigravityMarkdownView` / `CascadeStepCellView` cells do not attach per-cell `.sheet` hosts.
@@ -77,6 +81,13 @@ public extension EnvironmentValues {
         get { self[AntigravityOpenImagePreviewKey.self] }
         set { self[AntigravityOpenImagePreviewKey.self] = newValue }
     }
+
+    /// Hoisted Desktop-only link alert handler provided by `CascadeChatViewController` so individual
+    /// `AntigravityMarkdownView` cells do not attach per-cell `.alert` hosts.
+    var antigravityShowDesktopOnlyLinkNotice: (@MainActor (MarkdownDesktopOnlyLinkKind) -> Void)? {
+        get { self[AntigravityDesktopOnlyLinkNoticeKey.self] }
+        set { self[AntigravityDesktopOnlyLinkNoticeKey.self] = newValue }
+    }
 }
 
 public struct AntigravityMarkdownView: View {
@@ -85,10 +96,12 @@ public struct AntigravityMarkdownView: View {
     public let store: AntigravitySessionStore?
     @Environment(\.appLanguage) private var lang
     @Environment(\.antigravityInspectArtifact) private var parentInspectArtifact
+    @Environment(\.antigravityShowDesktopOnlyLinkNotice) private var parentShowDesktopOnlyLinkNotice
 
     @State private var copiedRefLabel: String? = nil
     @State private var copyGeneration: Int = 0
     @State private var inspectedArtifactURI: String? = nil
+    @State private var desktopOnlyLinkNotice: MarkdownDesktopOnlyLinkKind? = nil
 
     public init(
         markdown: String,
@@ -101,20 +114,40 @@ public struct AntigravityMarkdownView: View {
     }
 
     public var body: some View {
-        let content = markdownBody
-        if parentInspectArtifact != nil {
-            content
-        } else {
-            content
-                .sheet(
-                    isPresented: Binding(
-                        get: { inspectedArtifactURI != nil },
-                        set: { if !$0 { inspectedArtifactURI = nil } }
-                    )
-                ) {
-                    if let uri = inspectedArtifactURI {
-                        RemoteArtifactPreviewSheet(uri: uri, store: store)
+        let withSheet = Group {
+            if parentInspectArtifact != nil {
+                markdownBody
+            } else {
+                markdownBody
+                    .sheet(
+                        isPresented: Binding(
+                            get: { inspectedArtifactURI != nil },
+                            set: { if !$0 { inspectedArtifactURI = nil } }
+                        )
+                    ) {
+                        if let uri = inspectedArtifactURI {
+                            RemoteArtifactPreviewSheet(uri: uri, store: store)
+                        }
                     }
+            }
+        }
+        if parentShowDesktopOnlyLinkNotice != nil {
+            withSheet
+        } else {
+            withSheet
+                .alert(
+                    desktopOnlyLinkNotice?.alertTitle(language: lang) ?? "",
+                    isPresented: Binding(
+                        get: { desktopOnlyLinkNotice != nil },
+                        set: { if !$0 { desktopOnlyLinkNotice = nil } }
+                    ),
+                    presenting: desktopOnlyLinkNotice
+                ) { _ in
+                    Button(lang.t("OK", "知道了"), role: .cancel) {
+                        desktopOnlyLinkNotice = nil
+                    }
+                } message: { kind in
+                    Text(kind.alertMessage(language: lang))
                 }
         }
     }
@@ -156,6 +189,21 @@ public struct AntigravityMarkdownView: View {
         }
         .tint(AntigravityTheme.accentPeriwinkle)
         .environment(\.openURL, OpenURLAction { url in
+            if url.scheme == "antigravity-desktop" {
+                let kind = MarkdownLinkFormatting.extractDesktopOnlyLinkKind(from: url)
+                Task { @MainActor in
+                    #if canImport(UIKit)
+                    let generator = UINotificationFeedbackGenerator()
+                    generator.notificationOccurred(.warning)
+                    #endif
+                    if let parentShowDesktopOnlyLinkNotice {
+                        parentShowDesktopOnlyLinkNotice(kind)
+                    } else {
+                        desktopOnlyLinkNotice = kind
+                    }
+                }
+                return .handled
+            }
             if url.scheme == "antigravity-ref" {
                 let targetRef = MarkdownLinkFormatting.extractCopiedReference(from: url)
                 let shortBadge = MarkdownLinkFormatting.shortFileBadge(targetRef)
@@ -420,6 +468,7 @@ internal enum MarkdownInlineBuilder {
         var isMath: Bool = false
         var baseWeight: Font.Weight = .regular
         var linkDestination: String? = nil
+        var linkLabel: String? = nil
 
         func resolvedFont(baseSize: CGFloat) -> Font {
             if isKeyboardKey {
@@ -467,7 +516,7 @@ internal enum MarkdownInlineBuilder {
 
         var resolvedLinkURL: URL? {
             guard let dest = linkDestination else { return nil }
-            return MarkdownLinkFormatting.resolvedActionURL(for: dest)
+            return MarkdownLinkFormatting.resolvedActionURL(for: dest, label: linkLabel)
         }
     }
 
@@ -584,6 +633,7 @@ internal enum MarkdownInlineBuilder {
             case .link(let labelNodes, let destination):
                 var linkStyle = style
                 linkStyle.linkDestination = destination
+                linkStyle.linkLabel = labelNodes.map(\.plainText).joined()
                 appendNodes(labelNodes, style: linkStyle, baseSize: baseSize, defaultColor: defaultColor, into: &output)
             case .inlineMath(let latex):
                 var mathStyle = style
@@ -628,9 +678,16 @@ internal enum MarkdownInlineBuilder {
 // MARK: - Link & Clipboard Helpers
 
 internal enum MarkdownLinkFormatting {
-    static func resolvedActionURL(for rawDestination: String) -> URL? {
+    static func resolvedActionURL(for rawDestination: String, label: String? = nil) -> URL? {
         let trimmed = rawDestination.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
+        if let desktopKind = MarkdownDesktopOnlyLinkKind.detect(destination: trimmed, label: label) {
+            var comps = URLComponents()
+            comps.scheme = "antigravity-desktop"
+            comps.host = "notice"
+            comps.queryItems = [URLQueryItem(name: "kind", value: desktopKind.rawValue)]
+            return comps.url
+        }
         let lower = trimmed.lowercased()
         if lower.hasPrefix("https://") || lower.hasPrefix("http://") || lower.hasPrefix("mailto:") || lower.hasPrefix("pocketagy://") || lower.hasPrefix("antigravity://") {
             if let direct = URL(string: trimmed) {
@@ -642,6 +699,14 @@ internal enum MarkdownLinkFormatting {
         comps.host = "copy"
         comps.queryItems = [URLQueryItem(name: "ref", value: cleanDisplayPath(trimmed))]
         return comps.url
+    }
+
+    static func extractDesktopOnlyLinkKind(from url: URL) -> MarkdownDesktopOnlyLinkKind {
+        let token = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+            .queryItems?
+            .first(where: { $0.name == "kind" })?
+            .value
+        return MarkdownDesktopOnlyLinkKind.fromQueryToken(token)
     }
 
     static func extractCopiedReference(from url: URL) -> String {

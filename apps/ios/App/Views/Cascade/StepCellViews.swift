@@ -130,7 +130,10 @@ public struct UserPromptContextBubbleView: View {
     }
 
     private var copyablePromptText: String {
-        promptText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let raw = promptText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !raw.isEmpty else { return "" }
+        let parsed = UserPromptCapsuleParser.parse(promptText: raw, attachedMentions: contextChips)
+        return parsed.hasInlineCapsules ? parsed.accessibilityText : raw
     }
 
     private func queuedRetryStatusLabel(canSendNow: Bool) -> String {
@@ -265,7 +268,11 @@ public struct UserPromptContextBubbleView: View {
                         let imageMedia = attachedMedia.filter(\.isImage)
                         let nonImageMedia = attachedMedia.filter { !$0.isImage && $0.uri?.isEmpty == false }
                         let handledMediaLabelsLower = Set((imageMedia + nonImageMedia).map { $0.label.lowercased() })
-                        let remainingContextChips = contextChips.filter { !handledMediaLabelsLower.contains($0.lowercased()) }
+                        let rawRemainingContextChips = contextChips.filter { !handledMediaLabelsLower.contains($0.lowercased()) }
+                        let parsedPrompt = UserPromptCapsuleParser.parse(
+                            promptText: promptText,
+                            attachedMentions: rawRemainingContextChips
+                        )
 
                         if !imageMedia.isEmpty {
                             if imageMedia.count == 1, let only = imageMedia.first {
@@ -339,20 +346,18 @@ public struct UserPromptContextBubbleView: View {
                         }
 
                         if let promptText, !promptText.isEmpty {
-                            AntigravityMarkdownView(markdown: promptText, variant: .userBubble, store: store)
+                            if parsedPrompt.hasInlineCapsules {
+                                UserPromptInlineTextView(parsed: parsedPrompt)
+                            } else {
+                                AntigravityMarkdownView(markdown: promptText, variant: .userBubble, store: store)
+                            }
                         }
 
-                        if !remainingContextChips.isEmpty {
+                        if !parsedPrompt.remainingChips.isEmpty {
                             ScrollView(.horizontal, showsIndicators: false) {
                                 HStack(spacing: 6) {
-                                    ForEach(remainingContextChips, id: \.self) { chip in
-                                        Text(chip)
-                                            .font(.system(size: 12, weight: .medium, design: chip.hasPrefix("@") ? .monospaced : .default))
-                                            .foregroundStyle(AntigravityTheme.inkLabel)
-                                            .padding(.horizontal, 10)
-                                            .padding(.vertical, 4)
-                                            .background(AntigravityTheme.surfacePopover)
-                                            .clipShape(Capsule())
+                                    ForEach(parsedPrompt.remainingChips, id: \.self) { chip in
+                                        PromptCapsulePillView(capsule: chip)
                                     }
                                 }
                             }
@@ -1554,15 +1559,11 @@ public struct CascadeEvidenceGroupHeaderView: View, Equatable {
     }
 
     private func triggerToggleExpanded() {
-        // Skip spring layout interpolation when toggling large groups so inserting/removing
-        // dozens or hundreds of virtualized rows is instantaneous without a main-thread hitch.
-        if stepCount <= 24 && !reduceMotion {
-            withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
-                onToggleExpanded()
-            }
-        } else {
-            onToggleExpanded()
-        }
+        // Toggle directly without wrapping in a SwiftUI `withAnimation` transaction: the chat
+        // timeline is backed by UIKit `UICollectionViewDiffableDataSource` (`animatingDifferences: false`),
+        // and leaking a SwiftUI spring transaction across `UIViewControllerRepresentable` /
+        // `UIHostingConfiguration` causes cell height/chevron flicker during row insertion.
+        onToggleExpanded()
     }
 
     public var body: some View {
@@ -1587,9 +1588,7 @@ public struct CascadeEvidenceGroupHeaderView: View, Equatable {
                             groupId: groupId,
                             lang: lang
                         ) {
-                            withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-                                onTogglePlanExpanded()
-                            }
+                            onTogglePlanExpanded()
                         }
                     }
                     Spacer(minLength: 0)
@@ -1857,9 +1856,7 @@ public struct CascadeEvidenceStepRowView: View, Equatable {
         } else if let cmd = step.runCommand {
             VStack(alignment: .leading, spacing: 4) {
                 Button {
-                    withAnimation(.easeInOut(duration: 0.16)) {
-                        onToggleTerminalOutput(step.id)
-                    }
+                    onToggleTerminalOutput(step.id)
                 } label: {
                     HStack(spacing: 8) {
                         Image(systemName: "terminal")
@@ -2250,9 +2247,7 @@ public struct CascadeStepCellView: View {
                     let isExpanded = store.expandedTerminalStepIds.contains(step.id)
                     VStack(alignment: .leading, spacing: 6) {
                         Button {
-                            withAnimation(.easeInOut(duration: 0.16)) {
-                                store.toggleTerminalOutputExpanded(stepId: step.id)
-                            }
+                            store.toggleTerminalOutputExpanded(stepId: step.id)
                         } label: {
                             HStack(spacing: 8) {
                                 Image(systemName: "terminal")

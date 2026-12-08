@@ -257,4 +257,56 @@ class AntigravityMarkdownParserTest {
         assertEquals(MarkdownEmbedKind.DOCUMENT, MarkdownEmbedKind.detect("file:///Users/dev/report.docx"))
         assertEquals(MarkdownEmbedKind.WEB_URL, MarkdownEmbedKind.detect("https://example.com/report.docx"))
     }
+
+    @Test
+    fun testDesktopOnlyLinkKindDetectionForSwarmAndSidecarPanels() {
+        assertEquals(
+            MarkdownDesktopOnlyLinkKind.SWARM_UI,
+            MarkdownDesktopOnlyLinkKind.detect("sidecar://swarm/?auto_open=false", "Open the Swarm UI"),
+        )
+        assertEquals(
+            MarkdownDesktopOnlyLinkKind.SWARM_UI,
+            MarkdownDesktopOnlyLinkKind.detect("sidecar://native-swarm/?auto_open=false"),
+        )
+        assertEquals(
+            MarkdownDesktopOnlyLinkKind.SWARM_UI,
+            MarkdownDesktopOnlyLinkKind.detect("?auto_open=false", "Open the Swarm UI"),
+        )
+        assertEquals(
+            MarkdownDesktopOnlyLinkKind.SWARM_UI,
+            MarkdownDesktopOnlyLinkKind.detect("/?auto_open=false", "Open the Swarm UI"),
+        )
+        assertEquals(
+            MarkdownDesktopOnlyLinkKind.SWARM_UI,
+            MarkdownDesktopOnlyLinkKind.detect("swarm://board/active"),
+        )
+        assertEquals(
+            MarkdownDesktopOnlyLinkKind.SWARM_UI,
+            MarkdownDesktopOnlyLinkKind.detect("antigravity://swarm/?auto_open=false"),
+        )
+        assertEquals(
+            MarkdownDesktopOnlyLinkKind.DESKTOP_PANEL,
+            MarkdownDesktopOnlyLinkKind.detect("sidecar://design-inspector/host.html?view=auxpane", "Design Inspector"),
+        )
+        assertEquals(
+            MarkdownDesktopOnlyLinkKind.DESKTOP_PANEL,
+            MarkdownDesktopOnlyLinkKind.detect("vscode://file/Users/dev/app/Main.kt", "Open in VS Code"),
+        )
+        assertEquals(
+            MarkdownDesktopOnlyLinkKind.SWARM_UI,
+            MarkdownDesktopOnlyLinkKind.fromQueryToken(MarkdownDesktopOnlyLinkKind.SWARM_UI.queryToken),
+        )
+        // Standard web, mail, mobile deep links, and local files must never be classified as desktop-only.
+        assertEquals(null, MarkdownDesktopOnlyLinkKind.detect("https://docs.example.com/swarm?auto_open=false", "Swarm Docs"))
+        assertEquals(null, MarkdownDesktopOnlyLinkKind.detect("http://example.com/swarm"))
+        assertEquals(null, MarkdownDesktopOnlyLinkKind.detect("file:///Users/dev/swarm/notes.md", "notes.md"))
+        assertEquals(null, MarkdownDesktopOnlyLinkKind.detect("/Users/dev/swarm/notes.md", "notes.md"))
+        assertEquals(null, MarkdownDesktopOnlyLinkKind.detect("pocketagy://verify/chat", "Open Chat"))
+        assertEquals(null, MarkdownDesktopOnlyLinkKind.detect("mailto:dev@example.com"))
+        assertEquals(null, MarkdownDesktopOnlyLinkKind.detect("#overview"))
+
+        assertTrue(MarkdownDesktopOnlyLinkKind.SWARM_UI.alertTitle(dev.antigravity.shared.model.AppLanguage.ENGLISH).contains("Desktop"))
+        assertTrue(MarkdownDesktopOnlyLinkKind.SWARM_UI.alertTitle(dev.antigravity.shared.model.AppLanguage.ZH_HANS).contains("电脑端"))
+        assertTrue(MarkdownDesktopOnlyLinkKind.SWARM_UI.alertMessage(dev.antigravity.shared.model.AppLanguage.ZH_HANS).contains("电脑端"))
+    }
 }

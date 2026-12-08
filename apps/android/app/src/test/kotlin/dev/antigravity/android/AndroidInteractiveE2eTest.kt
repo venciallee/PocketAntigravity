@@ -7870,12 +7870,15 @@ class AndroidInteractiveE2eTest {
             composeRule.waitForIdle()
 
             // 1. Live mode renders a single composer-takeover approval card with numbered options,
-            //    Stop pill, ZERO duplicate amber approval strip, and replaces the normal composer.
+            //    PC-aligned Skip + Submit actions (no Stop pill), ZERO duplicate amber approval strip,
+            //    and replaces the normal composer.
             composeRule.onNodeWithTag("card-generic-gate-10").assertIsDisplayed()
             composeRule.onNodeWithTag("chat-waiting-approval-strip").assertDoesNotExist()
             composeRule.onNodeWithTag("btn-status-review-approval").assertDoesNotExist()
             composeRule.onNodeWithTag("composer-pill-model").assertDoesNotExist()
-            composeRule.onNodeWithTag("btn-approval-stop-10").assertIsDisplayed()
+            composeRule.onNodeWithTag("btn-approval-stop-10").assertDoesNotExist()
+            composeRule.onNodeWithTag("btn-generic-gate-deny-10").assertIsDisplayed()
+            composeRule.onNodeWithText("Skip").assertIsDisplayed()
             composeRule.onNodeWithTag("btn-approval-option-once-10").assertIsDisplayed()
             composeRule.onNodeWithTag("btn-approval-option-chat-10").assertIsDisplayed()
             composeRule.onNodeWithTag("btn-approval-option-always-10").assertIsDisplayed()
@@ -9274,5 +9277,30 @@ class AndroidInteractiveE2eTest {
             composeRule.onAllNodesWithTag("home-pending-approvals-sheet").fetchSemanticsNodes().size,
         )
         kotlinx.coroutines.runBlocking { coordinator.close() }
+    }
+
+    @Test
+    fun tappingSwarmUiMarkdownLinkShowsDesktopOnlyPromptDialog() {
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                dev.antigravity.android.core.ui.components.MarkdownContentView(
+                    markdown = "Started parallel Swarm audit.\n\n[Open the Swarm UI](sidecar://swarm/?auto_open=false)",
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("Open the Swarm UI").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("dialog-desktop-only-link").assertIsDisplayed()
+        composeRule.onNodeWithText("View Swarm UI on Desktop").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-desktop-only-link-ok").performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(
+            0,
+            composeRule.onAllNodesWithTag("dialog-desktop-only-link").fetchSemanticsNodes().size,
+        )
     }
 }
