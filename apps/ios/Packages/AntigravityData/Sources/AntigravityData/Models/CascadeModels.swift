@@ -1892,6 +1892,44 @@ public struct CascadeStep: Codable, Sendable, Equatable, Identifiable {
         })
     }
 
+    /// Returns `true` when `steps` contains at least 2 steps with strictly consecutive server
+    /// indices `base, base + 1, ..., base + count - 1` (`base >= 0`), whether starting at step 0
+    /// or a server-hydrated tail slice (`base > 0`).
+    public static func hasContiguousStepRange(in steps: [CascadeStep]) -> Bool {
+        guard steps.count >= 2,
+              let firstIdx = steps.first?.stepIndex,
+              let lastIdx = steps.last?.stepIndex,
+              firstIdx >= 0,
+              lastIdx == firstIdx + steps.count - 1 else {
+            return false
+        }
+        for i in 1..<steps.count {
+            if steps[i].stepIndex != firstIdx + i {
+                return false
+            }
+        }
+        return true
+    }
+
+    /// Returns the highest server step count covered by `steps` (`max(count, last.stepIndex + 1)`),
+    /// so tail-cached slices (`790..837`) accurately compare against `summary.stepCount` (`838`).
+    public static func coveredStepExtent(in steps: [CascadeStep]) -> Int {
+        guard let lastIdx = steps.last?.stepIndex else { return 0 }
+        return lastIdx >= 0 ? max(steps.count, lastIdx + 1) : steps.count
+    }
+
+    /// Returns `true` when `steps` is a healthy server-hydrated contiguous tail slice
+    /// (`first.stepIndex > 0`, `count >= 2`, renderable chat content, not an optimistic-only
+    /// `USER_INPUT` stub). Used to distinguish on-demand earlier history from incomplete stubs.
+    public static func isHydratedTailSlice(in steps: [CascadeStep]) -> Bool {
+        guard hasContiguousStepRange(in: steps),
+              (steps.first?.stepIndex ?? 0) > 0,
+              !steps.allSatisfy({ $0.type == .userInput }) else {
+            return false
+        }
+        return steps.contains(where: \.hasRenderableChatContent)
+    }
+
     /// Returns the genuinely active trailing step in the latest turn, if any.
     /// Buried historical steps that retained `.inProgress`/`.pending` after subsequent tool calls or
     /// completed assistant replies are ignored so stale server step statuses never hijack UI state.

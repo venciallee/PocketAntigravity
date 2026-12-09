@@ -1443,6 +1443,44 @@ public data class CascadeStep(
         }
 
         /**
+         * Returns `true` when [steps] contains at least 2 steps with strictly consecutive server
+         * indices `base, base + 1, ..., base + size - 1` (`base >= 0`), whether starting at step 0
+         * or a server-hydrated tail slice (`base > 0`).
+         */
+        public fun hasContiguousStepRange(steps: List<CascadeStep>): Boolean {
+            if (steps.size < 2) return false
+            val base = steps.first().stepIndex
+            if (base < 0) return false
+            if (steps.last().stepIndex != base + steps.size - 1) return false
+            for (i in 1 until steps.size) {
+                if (steps[i].stepIndex != base + i) return false
+            }
+            return true
+        }
+
+        /**
+         * Returns the highest server step count covered by [steps] (`max(size, last.stepIndex + 1)`),
+         * so tail-cached slices (`790..837`) accurately compare against `summary.stepCount` (`838`).
+         */
+        public fun coveredStepExtent(steps: List<CascadeStep>): Int {
+            if (steps.isEmpty()) return 0
+            val lastIdx = steps.last().stepIndex
+            return if (lastIdx >= 0) maxOf(steps.size, lastIdx + 1) else steps.size
+        }
+
+        /**
+         * Returns `true` when [steps] is a healthy server-hydrated contiguous tail slice
+         * (`first.stepIndex > 0`, `size >= 2`, renderable chat content, not an optimistic-only
+         * `USER_INPUT` stub). Used to distinguish on-demand earlier history from incomplete stubs.
+         */
+        public fun isHydratedTailSlice(steps: List<CascadeStep>): Boolean {
+            if (!hasContiguousStepRange(steps)) return false
+            if (steps.first().stepIndex <= 0) return false
+            if (steps.all { it.type == CortexStepType.USER_INPUT }) return false
+            return steps.any { it.hasRenderableChatContent }
+        }
+
+        /**
          * Returns the genuinely active trailing step in the latest turn, if any.
          *
          * Historical mid-turn steps occasionally retain `IN_PROGRESS` / `PENDING` on Desktop even

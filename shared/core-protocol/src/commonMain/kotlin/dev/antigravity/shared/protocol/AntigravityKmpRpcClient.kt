@@ -5389,22 +5389,22 @@ public class AntigravityKmpRpcClient(
         targetUuid: String?,
         allowNonCriticalRepair: Boolean = true,
     ): List<CascadeStep>? {
-        if (existingSteps.size < 2) return null
-        if (knownStepCount > 0 && knownStepCount < existingSteps.size) return null
-        if (existingSteps.first().stepIndex != 0 || existingSteps.last().stepIndex != existingSteps.size - 1) {
-            return null
-        }
+        if (!CascadeStep.hasContiguousStepRange(existingSteps)) return null
+        val baseIndex = existingSteps.first().stepIndex
+        val lastIndex = existingSteps.last().stepIndex
+        if (knownStepCount > 0 && knownStepCount < lastIndex + 1) return null
         if (isBinaryProtobufStepsUnsupported(targetUuid)) return null
         val hostKey = stateMutex.withLock { hostCapabilityKey(targetUuid) }
         val offsetIgnored = stateMutex.withLock { hostKey in stepOffsetIgnoredHosts }
         if (offsetIgnored) return null
 
-        val earliestNonTerminal = CascadeStep.earliestNonTerminalStepIndex(existingSteps)
-        val deltaOffset = if (earliestNonTerminal >= 0) {
-            minOf(existingSteps.size - 1, earliestNonTerminal)
+        val earliestNonTerminalPos = CascadeStep.earliestNonTerminalStepIndex(existingSteps)
+        val anchorPos = if (earliestNonTerminalPos >= 0) {
+            minOf(existingSteps.size - 1, earliestNonTerminalPos)
         } else {
             existingSteps.size - 1
         }
+        val deltaOffset = baseIndex + anchorPos
         val deltaSteps = try {
             fetchTrajectoryStepsProtobuf(
                 cascadeId = cascadeId,
@@ -5427,12 +5427,17 @@ public class AntigravityKmpRpcClient(
         if (deltaSteps.isEmpty()) return null
 
         val firstDelta = deltaSteps.first()
-        val anchorStep = existingSteps[deltaOffset]
+        val anchorStep = existingSteps[anchorPos]
         val matchesAnchor = isStepAnchorMatch(anchorStep, firstDelta)
-        val looksLikeFullUnfilteredResponse = deltaOffset > 0 &&
-            deltaSteps.size >= existingSteps.size &&
-            isStepAnchorMatch(existingSteps.first(), firstDelta) &&
-            (!matchesAnchor || (knownStepCount > 0 && deltaOffset + deltaSteps.size > knownStepCount + 1))
+        val looksLikeFullUnfilteredResponse = deltaOffset > 0 && (
+            (baseIndex == 0 &&
+                deltaSteps.size >= existingSteps.size &&
+                isStepAnchorMatch(existingSteps.first(), firstDelta) &&
+                (!matchesAnchor || (knownStepCount > 0 && deltaOffset + deltaSteps.size > knownStepCount + 1))) ||
+                (baseIndex > 0 &&
+                    deltaSteps.size >= lastIndex + 1 &&
+                    !matchesAnchor)
+            )
 
         if (looksLikeFullUnfilteredResponse) {
             stateMutex.withLock { stepOffsetIgnoredHosts.add(hostKey) }
@@ -5444,16 +5449,16 @@ public class AntigravityKmpRpcClient(
             return null
         }
         val chronologyRegressed = deltaSteps.size >= 2 &&
-            deltaOffset > 0 &&
-            existingSteps[deltaOffset - 1].createdAtEpochMs > 1_000_000_000_000L &&
+            anchorPos > 0 &&
+            existingSteps[anchorPos - 1].createdAtEpochMs > 1_000_000_000_000L &&
             deltaSteps[1].createdAtEpochMs > 1_000_000_000_000L &&
-            deltaSteps[1].createdAtEpochMs + 60_000L < existingSteps[deltaOffset - 1].createdAtEpochMs
+            deltaSteps[1].createdAtEpochMs + 60_000L < existingSteps[anchorPos - 1].createdAtEpochMs
         if (chronologyRegressed) {
             return null
         }
 
-        val merged = ArrayList<CascadeStep>(deltaOffset + deltaSteps.size)
-        for (i in 0 until deltaOffset) {
+        val merged = ArrayList<CascadeStep>(anchorPos + deltaSteps.size)
+        for (i in 0 until anchorPos) {
             merged.add(existingSteps[i])
         }
         merged.addAll(deltaSteps)
@@ -7450,6 +7455,7 @@ public class AntigravityKmpRpcClient(
         instanceUuidOverride: String? = null,
         existingSteps: List<CascadeStep> = emptyList(),
         isBackgroundPreload: Boolean = false,
+        preferTailOnly: Boolean = false,
         onPartialSteps: (suspend (List<CascadeStep>) -> Unit)? = null,
         onPartialStatus: (suspend (CortexStepStatus?, Int?) -> Unit)? = null,
     ): List<CascadeStep> {
@@ -7558,6 +7564,7 @@ public class AntigravityKmpRpcClient(
                     existingStepsCount = existingSteps.size,
                     isBackgroundPreload = isBackgroundPreload,
                     isPeerProbe = false,
+                    preferTailOnly = preferTailOnly,
                     onPartialSteps = onPartialSteps,
                 )
                 if (outcome.steps.isNotEmpty()) {
@@ -7621,6 +7628,7 @@ public class AntigravityKmpRpcClient(
                                 existingStepsCount = existingSteps.size,
                                 isBackgroundPreload = isBackgroundPreload,
                                 isPeerProbe = true,
+                                preferTailOnly = preferTailOnly,
                                 onPartialSteps = onPartialSteps,
                             )
                             if (peerOutcome.steps.isNotEmpty()) {
@@ -7661,6 +7669,7 @@ public class AntigravityKmpRpcClient(
                                         existingStepsCount = existingSteps.size,
                                         isBackgroundPreload = isBackgroundPreload,
                                         isPeerProbe = true,
+                                        preferTailOnly = preferTailOnly,
                                         onPartialSteps = onPartialSteps,
                                     )
                                     if (peerOutcome.steps.isNotEmpty() || (isRemoteCloud && peerOutcome.authoritativeEmpty)) {
@@ -7801,6 +7810,7 @@ public class AntigravityKmpRpcClient(
         existingStepsCount: Int = 0,
         isBackgroundPreload: Boolean = false,
         isPeerProbe: Boolean = false,
+        preferTailOnly: Boolean = false,
         onPartialSteps: (suspend (List<CascadeStep>) -> Unit)? = null,
     ): SingleInstanceFetchOutcome {
         val fetchStartMs = currentTimeMillis()
@@ -7926,13 +7936,26 @@ public class AntigravityKmpRpcClient(
             var tailHitTrajectoryNotFound = false
             var tailHitTimeout = false
 
-            // Two-phase tail-first fast paint for uncached conversations:
-            // Cloud Relay starts tail-first earlier (>= 30 steps, 24-step tail) so medium-length
-            // conversations with screenshots or large tool outputs paint immediately without
-            // waiting on full 0..N unary ProxyCommand downloads; Direct LAN keeps >= 80 steps.
-            val tailMinSteps = if (channel == RemoteConnectionChannel.CLOUD_RELAY) 30 else 80
-            val tailWindow = if (channel == RemoteConnectionChannel.CLOUD_RELAY) 24 else 48
-            if (onPartialSteps != null && existingStepsCount == 0 && knownStepCount >= tailMinSteps && !offsetIgnored) {
+            // Tail-first fast paint for uncached long conversations:
+            // Over Cloud Relay, fetching `stepOffset = 0` on a 300-900 step chat downloads 1-3+ MB
+            // gzipped (10-20s+); fetch the recent 48-step tail (~75 KB, ~1.5-2.5s) first, and when
+            // `preferTailOnly` is enabled (initial open / background preload), return immediately
+            // with on-demand earlier history rather than blocking on a multi-megabyte full download.
+            val tailMinSteps = when {
+                channel != RemoteConnectionChannel.CLOUD_RELAY -> 80
+                preferTailOnly -> 60
+                else -> 30
+            }
+            val tailWindow = when {
+                channel != RemoteConnectionChannel.CLOUD_RELAY -> 48
+                preferTailOnly -> 48
+                else -> 24
+            }
+            val shouldAttemptTailFirst = (onPartialSteps != null || (preferTailOnly && channel == RemoteConnectionChannel.CLOUD_RELAY)) &&
+                existingStepsCount == 0 &&
+                knownStepCount >= tailMinSteps &&
+                !offsetIgnored
+            if (shouldAttemptTailFirst) {
                 val tailOffset = max(0, knownStepCount - tailWindow)
                 val tailStartMs = currentTimeMillis()
                 try {
@@ -7959,7 +7982,7 @@ public class AntigravityKmpRpcClient(
                             val normalized = tailSteps.mapIndexed { idx, step ->
                                 if (step.stepIndex == idx) step else step.copy(stepIndex = idx)
                             }
-                            onPartialSteps(normalized)
+                            onPartialSteps?.invoke(normalized)
                             val repaired = repairUnrecognizedWireStepsIfNeeded(
                                 steps = normalized,
                                 cascadeId = cascadeId,
@@ -7977,7 +8000,20 @@ public class AntigravityKmpRpcClient(
                                 "StepSync Path1(tailProto) OK cid=$cidTag target=$targetTag steps=${tailSteps.size} offset=$tailOffset t=${currentTimeMillis() - tailStartMs}ms"
                             )
                         }
-                        onPartialSteps(tailSteps)
+                        onPartialSteps?.invoke(tailSteps)
+                        if (preferTailOnly &&
+                            channel == RemoteConnectionChannel.CLOUD_RELAY &&
+                            tailSteps.any { it.hasRenderableChatContent }
+                        ) {
+                            val repairedTail = repairUnrecognizedWireStepsIfNeeded(
+                                steps = tailSteps,
+                                cascadeId = cascadeId,
+                                instanceUuidOverride = targetUuid,
+                                allowCrossHostFailover = false,
+                                allowNonCriticalRepair = allowNonCriticalRepair,
+                            )
+                            return SingleInstanceFetchOutcome(repairedTail)
+                        }
                     }
                 } catch (e: AntigravityRpcError.Unauthorized) {
                     throw e

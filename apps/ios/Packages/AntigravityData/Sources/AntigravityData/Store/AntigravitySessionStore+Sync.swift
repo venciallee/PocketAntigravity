@@ -2150,17 +2150,20 @@ extension AntigravitySessionStore {
         summary: CascadeSummary?
     ) -> Bool {
         guard !cachedSteps.isEmpty, let summary else { return false }
+        let hasOriginOrHydratedTail = (cachedSteps.first?.stepIndex ?? 0) == 0
+            || CascadeStep.isHydratedTailSlice(in: cachedSteps)
         guard !CascadeStep.hasSuspiciousStepOrdering(in: cachedSteps),
-              (cachedSteps.first?.stepIndex ?? 0) == 0 else {
+              hasOriginOrHydratedTail else {
             return false
         }
         guard !hasPendingOptimisticUserTurn(for: cascadeId) else { return false }
         guard !summary.needsTitleHydration else { return false }
         guard !CascadeStep.hasUnansweredLatestUserTurn(in: cachedSteps) else { return false }
         let knownCount = summary.stepCount
+        let cachedExtent = CascadeStep.coveredStepExtent(in: cachedSteps)
         let marker = syncedStepsMarkerByCascadeId[cascadeId]
         let satisfiesKnownCountOrSyncedMarker =
-            (knownCount > 0 && cachedSteps.count >= knownCount)
+            (knownCount > 0 && cachedExtent >= knownCount)
             || (knownCount == 0 && marker != nil && marker!.updatedAt >= summary.updatedAt)
         guard satisfiesKnownCountOrSyncedMarker else { return false }
         let hasActiveSteps = CascadeStep.hasActiveTrailingStep(in: cachedSteps)
@@ -2240,11 +2243,14 @@ extension AntigravitySessionStore {
         let knownCountForSync = summaries.first(where: {
             $0.cascadeId == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, cascadeId)
         })?.stepCount ?? 0
-        let hasMissingPrefixInMemory = !existingStepsAtEntry.isEmpty && (
-            (existingStepsAtEntry.first?.stepIndex ?? 0) > 0
-                || (knownCountForSync > existingStepsAtEntry.count
-                    && existingStepsAtEntry.allSatisfy { $0.type == .userInput })
-        )
+        let existingExtentAtEntry = CascadeStep.coveredStepExtent(in: existingStepsAtEntry)
+        let hasMissingPrefixInMemory = !existingStepsAtEntry.isEmpty
+            && !CascadeStep.isHydratedTailSlice(in: existingStepsAtEntry)
+            && (
+                (existingStepsAtEntry.first?.stepIndex ?? 0) > 0
+                    || (knownCountForSync > existingExtentAtEntry
+                        && existingStepsAtEntry.allSatisfy { $0.type == .userInput })
+            )
         if !cascadeId.isEmpty,
            stepPollingTask != nil,
            activeStepSyncCascadeId == cascadeId {
@@ -2479,6 +2485,7 @@ extension AntigravitySessionStore {
 
         let initialInMemorySteps = stepsByCascadeId[cascadeId] ?? []
         let initialKnownCount = initialSummary?.stepCount ?? 0
+        let initialInMemoryExtent = CascadeStep.coveredStepExtent(in: initialInMemorySteps)
         let isActiveRunSummary = initialSummary?.status == .inProgress
             || initialSummary?.status == .pending
             || initialSummary?.status == .waiting
@@ -2486,17 +2493,18 @@ extension AntigravitySessionStore {
         let hasInitialOptimisticTurn = withinInitialOptimisticSend || hasPendingOptimisticUserTurn(for: cascadeId)
         let hasMissingHistoryPrefix = !initialInMemorySteps.isEmpty
             && !isBrandNewEmptySession
+            && !CascadeStep.isHydratedTailSlice(in: initialInMemorySteps)
             && (
                 (initialInMemorySteps.first?.stepIndex ?? 0) > 0
-                    || (initialKnownCount > initialInMemorySteps.count
+                    || (initialKnownCount > initialInMemoryExtent
                         && initialInMemorySteps.allSatisfy { $0.type == .userInput })
             )
         let hasInitialUnansweredUserTurn = CascadeStep.hasUnansweredLatestUserTurn(in: initialInMemorySteps)
         let needsHistoryBackfill = !isBrandNewEmptySession && (
             hasMissingHistoryPrefix
-                || (forceRefresh && (initialInMemorySteps.isEmpty || (!isActiveRunSummary && !hasInitialOptimisticTurn)))
+                || (forceRefresh && !showLatestSyncIndicator && (initialInMemorySteps.isEmpty || (!isActiveRunSummary && !hasInitialOptimisticTurn)))
                 || (!initialInMemorySteps.isEmpty
-                    && (initialKnownCount > initialInMemorySteps.count || hasInitialUnansweredUserTurn)
+                    && (initialKnownCount > initialInMemoryExtent || hasInitialUnansweredUserTurn)
                     && !isActiveRunSummary
                     && !hasInitialOptimisticTurn)
         )
@@ -2552,12 +2560,16 @@ extension AntigravitySessionStore {
             }
             let currentForDisk = self?.stepsByCascadeId[cascadeId] ?? []
             let needsDiskHydration = currentForDisk.isEmpty
-                || ((currentForDisk.first?.stepIndex ?? 0) > 0 && initialKnownCount > currentForDisk.count)
+                || ((currentForDisk.first?.stepIndex ?? 0) > 0
+                    && !CascadeStep.isHydratedTailSlice(in: currentForDisk)
+                    && initialKnownCount > currentForDisk.count)
             if needsDiskHydration {
                 let cached = await storeRef.loadProjectedSteps(cascadeId: cascadeId)
                 if !cached.isEmpty, let self {
                     let latestNow = self.stepsByCascadeId[cascadeId] ?? []
-                    if latestNow.isEmpty || cached.count > latestNow.count {
+                    let cachedCoversMore = cached.count > latestNow.count
+                        || ((cached.first?.stepIndex ?? Int.max) < (latestNow.first?.stepIndex ?? Int.max))
+                    if latestNow.isEmpty || cachedCoversMore {
                         if self.confirmedServerStepsByCascadeId[cascadeId] == nil {
                             self.confirmedServerStepsByCascadeId[cascadeId] = cached.filter { !$0.isQueuedInOutbox }
                         }
@@ -2568,8 +2580,9 @@ extension AntigravitySessionStore {
                         self.stepsByCascadeId[cascadeId] = mergedCached
                         self.harvestEmbedResources(from: mergedCached)
                         self.applyHydratedMetadataIfNeeded(cascadeId: cascadeId, steps: mergedCached, persist: false)
-                        let cachedNeedsMore = (forceRefresh && !hasInitialOptimisticTurn)
-                            || ((initialKnownCount > mergedCached.count || CascadeStep.hasUnansweredLatestUserTurn(in: mergedCached))
+                        let mergedCachedExtent = CascadeStep.coveredStepExtent(in: mergedCached)
+                        let cachedNeedsMore = (forceRefresh && !showLatestSyncIndicator && !hasInitialOptimisticTurn)
+                            || ((initialKnownCount > mergedCachedExtent || CascadeStep.hasUnansweredLatestUserTurn(in: mergedCached))
                                 && !isActiveRunSummary
                                 && !hasInitialOptimisticTurn)
                         if !cachedNeedsMore && self.stepSyncGeneration == generation && self.activeCascadeId == cascadeId {
@@ -2595,7 +2608,7 @@ extension AntigravitySessionStore {
                    ) {
                     if let currentSummary {
                         self.syncedStepsMarkerByCascadeId[cascadeId] = (
-                            stepCount: max(currentSummary.stepCount, cachedNow.count),
+                            stepCount: max(currentSummary.stepCount, CascadeStep.coveredStepExtent(in: cachedNow)),
                             updatedAt: currentSummary.updatedAt
                         )
                     }
@@ -2682,7 +2695,7 @@ extension AntigravitySessionStore {
                         }
                         if let refreshedSummary {
                             self.syncedStepsMarkerByCascadeId[cascadeId] = (
-                                stepCount: max(refreshedSummary.stepCount, preloadedSteps.count),
+                                stepCount: max(refreshedSummary.stepCount, CascadeStep.coveredStepExtent(in: preloadedSteps)),
                                 updatedAt: refreshedSummary.updatedAt
                             )
                         }
@@ -2732,8 +2745,9 @@ extension AntigravitySessionStore {
                 var didFailFetch = false
                 do {
                     let remoteSteps: [CascadeStep]
+                    let allowIncrementalDelta = !useForceOnThisAttempt || showLatestSyncIndicator
                     if let engine = self.kmpEngine {
-                        if !useForceOnThisAttempt,
+                        if allowIncrementalDelta,
                            !summaryIsCloud,
                            let deltaMerged = try await self.tryFetchKmpIncrementalBinaryDelta(
                                engine: engine,
@@ -2764,7 +2778,8 @@ extension AntigravitySessionStore {
                             knownStepCount: knownCount,
                             isCloud: summaryIsCloud,
                             instanceUuidOverride: originUuid,
-                            existingSteps: useForceOnThisAttempt ? [] : confirmedStepsSnapshot,
+                            existingSteps: (useForceOnThisAttempt && !showLatestSyncIndicator) ? [] : confirmedStepsSnapshot,
+                            preferTailOnly: !useForceOnThisAttempt || showLatestSyncIndicator,
                             onPartialSteps: { [weak self] partial in
                                 await MainActor.run {
                                     guard let self, self.stepSyncGeneration == generation else { return }
@@ -3256,9 +3271,22 @@ extension AntigravitySessionStore {
         }
     }
 
+    /// Explicitly loads full conversation history (`stepOffset = 0`) for a tail-hydrated
+    /// conversation when the user taps "Load earlier messages".
+    public func loadFullHistoryForCascade(_ cascadeId: String) {
+        guard !cascadeId.isEmpty else { return }
+        syncStepsForCascade(
+            cascadeId,
+            pollUntilIdle: true,
+            forceRefresh: true,
+            cancelInFlight: true,
+            showLatestSyncIndicator: false
+        )
+    }
+
     /// Fetches only newly added tail steps via KMP `fetchBinaryStepDelta` when Swift already has
-    /// contiguous disk/memory-cached steps, eliminating cold-start full-history re-downloads and
-    /// cross-bridge conversion of hundreds of unchanged steps.
+    /// contiguous disk/memory-cached steps (full `0..N` or hydrated tail slice `base..N`),
+    /// eliminating cold-start and notification-tap full-history re-downloads.
     internal func tryFetchKmpIncrementalBinaryDelta(
         engine: any AntigravityKmpEnginePort,
         cascadeId: String,
@@ -3266,16 +3294,18 @@ extension AntigravitySessionStore {
         knownStepCount: Int,
         instanceUuidOverride: String?
     ) async throws -> [CascadeStep]? {
-        guard existingSteps.count >= 2 else { return nil }
-        if knownStepCount > 0 && knownStepCount < existingSteps.count { return nil }
-        guard existingSteps.first?.stepIndex == 0,
-              existingSteps.last?.stepIndex == existingSteps.count - 1 else {
+        guard CascadeStep.hasContiguousStepRange(in: existingSteps),
+              let baseIndex = existingSteps.first?.stepIndex,
+              let lastIndex = existingSteps.last?.stepIndex else {
             return nil
         }
+        if knownStepCount > 0 && knownStepCount < lastIndex + 1 { return nil }
         let hostKey = instanceUuidOverride?.isEmpty == false ? instanceUuidOverride! : activeHost.instanceId
         guard !kmpDeltaOffsetIgnoredHosts.contains(hostKey) else { return nil }
 
-        let deltaOffset = existingSteps.count - 1
+        let earliestNonTerminalPos = CascadeStep.earliestNonTerminalStepIndex(in: existingSteps)
+        let anchorPos = min(existingSteps.count - 1, earliestNonTerminalPos ?? (existingSteps.count - 1))
+        let deltaOffset = baseIndex + anchorPos
         let deltaSteps: [CascadeStep]
         do {
             deltaSteps = try await engine.fetchBinaryStepDelta(
@@ -3293,11 +3323,17 @@ extension AntigravitySessionStore {
         }
         guard let firstDelta = deltaSteps.first else { return nil }
 
-        let anchorStep = existingSteps[deltaOffset]
+        let anchorStep = existingSteps[anchorPos]
         let matchesAnchor = Self.isStepAnchorMatch(cached: anchorStep, remote: firstDelta)
-        let looksLikeFullUnfiltered = deltaOffset > 0
-            && deltaSteps.count >= existingSteps.count
-            && Self.isStepAnchorMatch(cached: existingSteps[0], remote: firstDelta)
+        let looksLikeFullUnfiltered = deltaOffset > 0 && (
+            (baseIndex == 0
+                && deltaSteps.count >= existingSteps.count
+                && Self.isStepAnchorMatch(cached: existingSteps[0], remote: firstDelta)
+                && (!matchesAnchor || (knownStepCount > 0 && deltaOffset + deltaSteps.count > knownStepCount + 1)))
+            || (baseIndex > 0
+                && deltaSteps.count >= lastIndex + 1
+                && !matchesAnchor)
+        )
 
         if looksLikeFullUnfiltered {
             kmpDeltaOffsetIgnoredHosts.insert(hostKey)
@@ -3310,15 +3346,15 @@ extension AntigravitySessionStore {
         }
         guard matchesAnchor else { return nil }
         if deltaSteps.count >= 2,
-           deltaOffset > 0,
-           existingSteps[deltaOffset - 1].createdAt.timeIntervalSince1970 > 1_000_000_000,
+           anchorPos > 0,
+           existingSteps[anchorPos - 1].createdAt.timeIntervalSince1970 > 1_000_000_000,
            deltaSteps[1].createdAt.timeIntervalSince1970 > 1_000_000_000,
-           deltaSteps[1].createdAt.timeIntervalSince1970 + 60.0 < existingSteps[deltaOffset - 1].createdAt.timeIntervalSince1970 {
+           deltaSteps[1].createdAt.timeIntervalSince1970 + 60.0 < existingSteps[anchorPos - 1].createdAt.timeIntervalSince1970 {
             return nil
         }
 
-        var merged = Array(existingSteps[0..<deltaOffset])
-        merged.reserveCapacity(deltaOffset + deltaSteps.count)
+        var merged = Array(existingSteps[0..<anchorPos])
+        merged.reserveCapacity(anchorPos + deltaSteps.count)
         merged.append(contentsOf: deltaSteps)
         return CascadeStep.canonicalizeSteps(merged)
     }
@@ -3435,7 +3471,7 @@ extension AntigravitySessionStore {
     ) {
         guard let sumIdx = summaries.firstIndex(where: { $0.cascadeId == cascadeId }) else { return }
         var changed = false
-        let nextStepCount = max(summaries[sumIdx].stepCount, steps.count)
+        let nextStepCount = max(summaries[sumIdx].stepCount, CascadeStep.coveredStepExtent(in: steps))
         if nextStepCount != summaries[sumIdx].stepCount {
             summaries[sumIdx].stepCount = nextStepCount
             summaries[sumIdx].currentStepIndex = max(1, nextStepCount)
@@ -3443,6 +3479,7 @@ extension AntigravitySessionStore {
             changed = true
         }
         if summaries[sumIdx].needsTitleHydration,
+           (steps.first?.stepIndex ?? 0) == 0,
            let derivedTitle = CascadeSummaryTitleResolver.deriveTitle(from: steps) {
             summaries[sumIdx].title = derivedTitle
             summaries[sumIdx].hasResolvedTitle = true
@@ -3810,7 +3847,8 @@ extension AntigravitySessionStore {
                         isCloud: summaryIsCloud,
                         instanceUuidOverride: originUuid,
                         existingSteps: shouldMarkHydrating ? [] : baselineSteps,
-                        isBackgroundPreload: true
+                        isBackgroundPreload: true,
+                        preferTailOnly: true
                     )
                 }
             } catch {
@@ -3857,7 +3895,7 @@ extension AntigravitySessionStore {
             if let updatedSummary = summaries.first(where: { $0.cascadeId == cascadeId }) {
                 if !hasPendingOptimisticUserTurn(for: cascadeId) {
                     syncedStepsMarkerByCascadeId[cascadeId] = (
-                        stepCount: max(updatedSummary.stepCount, mergedRemote.count),
+                        stepCount: max(updatedSummary.stepCount, CascadeStep.coveredStepExtent(in: mergedRemote)),
                         updatedAt: updatedSummary.updatedAt
                     )
                 }

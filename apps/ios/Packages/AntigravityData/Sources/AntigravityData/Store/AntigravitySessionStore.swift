@@ -1779,12 +1779,12 @@ public final class AntigravitySessionStore {
                 }
             }
             if self.activeCascadeId == cid {
-                let hasUserTurnOrOrigin = (normalizedMergedSteps.first?.stepIndex ?? 0) == 0
-                    || normalizedMergedSteps.contains(where: { $0.type == .userInput })
                 let hasRenderable = normalizedMergedSteps.contains(where: \.hasRenderableChatContent)
+                let isSparseUserOnlyTail = (normalizedMergedSteps.first?.stepIndex ?? 0) > 0
+                    && normalizedMergedSteps.allSatisfy { $0.type == .userInput }
                 let isIncompletePartialSlice = !update.isSnapshotComplete
                     && (!hasRenderable
-                        || !hasUserTurnOrOrigin
+                        || isSparseUserOnlyTail
                         || CascadeStep.hasUnansweredLatestUserTurn(in: normalizedMergedSteps))
                 if !isIncompletePartialSlice {
                     if self.isLoadingSteps {

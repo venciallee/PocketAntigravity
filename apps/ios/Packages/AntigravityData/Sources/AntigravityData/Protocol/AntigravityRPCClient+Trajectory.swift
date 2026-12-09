@@ -477,18 +477,19 @@ extension AntigravityRPCClient {
         targetUuid: String?,
         allowNonCriticalRepair: Bool = true
     ) async throws -> [CascadeStep]? {
-        guard existingSteps.count >= 2 else { return nil }
-        if knownStepCount > 0 && knownStepCount < existingSteps.count { return nil }
-        guard existingSteps.first?.stepIndex == 0,
-              existingSteps.last?.stepIndex == existingSteps.count - 1 else {
+        guard CascadeStep.hasContiguousStepRange(in: existingSteps),
+              let baseIndex = existingSteps.first?.stepIndex,
+              let lastIndex = existingSteps.last?.stepIndex else {
             return nil
         }
+        if knownStepCount > 0 && knownStepCount < lastIndex + 1 { return nil }
         guard !isBinaryProtobufStepsUnsupported(for: targetUuid) else { return nil }
         let hostKey = capabilityHostKey(for: targetUuid)
         guard !stepOffsetIgnoredHosts.contains(hostKey) else { return nil }
 
-        let earliestNonTerminal = CascadeStep.earliestNonTerminalStepIndex(in: existingSteps)
-        let deltaOffset = min(existingSteps.count - 1, earliestNonTerminal ?? (existingSteps.count - 1))
+        let earliestNonTerminalPos = CascadeStep.earliestNonTerminalStepIndex(in: existingSteps)
+        let anchorPos = min(existingSteps.count - 1, earliestNonTerminalPos ?? (existingSteps.count - 1))
+        let deltaOffset = baseIndex + anchorPos
         let deltaSteps: [CascadeStep]
         do {
             deltaSteps = try await fetchTrajectoryStepsProtobuf(
@@ -511,11 +512,17 @@ extension AntigravityRPCClient {
         }
         guard let firstDelta = deltaSteps.first else { return nil }
 
-        let anchorStep = existingSteps[deltaOffset]
+        let anchorStep = existingSteps[anchorPos]
         let matchesAnchor = Self.isStepAnchorMatch(cached: anchorStep, remote: firstDelta)
-        let looksLikeFullUnfilteredResponse = deltaOffset > 0
-            && deltaSteps.count >= existingSteps.count
-            && Self.isStepAnchorMatch(cached: existingSteps[0], remote: firstDelta)
+        let looksLikeFullUnfilteredResponse = deltaOffset > 0 && (
+            (baseIndex == 0
+                && deltaSteps.count >= existingSteps.count
+                && Self.isStepAnchorMatch(cached: existingSteps[0], remote: firstDelta)
+                && (!matchesAnchor || (knownStepCount > 0 && deltaOffset + deltaSteps.count > knownStepCount + 1)))
+            || (baseIndex > 0
+                && deltaSteps.count >= lastIndex + 1
+                && !matchesAnchor)
+        )
 
         if looksLikeFullUnfilteredResponse {
             stepOffsetIgnoredHosts.insert(hostKey)
@@ -528,14 +535,14 @@ extension AntigravityRPCClient {
         }
         guard matchesAnchor else { return nil }
         if deltaSteps.count >= 2,
-           deltaOffset > 0,
-           existingSteps[deltaOffset - 1].createdAt.timeIntervalSince1970 > 1_000_000_000,
+           anchorPos > 0,
+           existingSteps[anchorPos - 1].createdAt.timeIntervalSince1970 > 1_000_000_000,
            deltaSteps[1].createdAt.timeIntervalSince1970 > 1_000_000_000,
-           deltaSteps[1].createdAt.timeIntervalSince1970 + 60.0 < existingSteps[deltaOffset - 1].createdAt.timeIntervalSince1970 {
+           deltaSteps[1].createdAt.timeIntervalSince1970 + 60.0 < existingSteps[anchorPos - 1].createdAt.timeIntervalSince1970 {
             return nil
         }
 
-        var merged = Array(existingSteps.prefix(deltaOffset))
+        var merged = Array(existingSteps.prefix(anchorPos))
         merged.append(contentsOf: deltaSteps)
         return CascadeStep.canonicalizeSteps(merged)
     }
@@ -2521,6 +2528,7 @@ extension AntigravityRPCClient {
         instanceUuidOverride: String? = nil,
         existingSteps: [CascadeStep] = [],
         isBackgroundPreload: Bool = false,
+        preferTailOnly: Bool = false,
         onPartialSteps: (@Sendable ([CascadeStep]) async -> Void)? = nil,
         onPartialStatus: (@Sendable (CortexStepStatus?, Int?) async -> Void)? = nil
     ) async throws -> [CascadeStep] {
@@ -2631,6 +2639,7 @@ extension AntigravityRPCClient {
                     existingStepsCount: existingSteps.count,
                     isBackgroundPreload: isBackgroundPreload,
                     isPeerProbe: false,
+                    preferTailOnly: preferTailOnly,
                     onPartialSteps: onPartialSteps
                 )
                 if !outcome.steps.isEmpty {
@@ -2749,6 +2758,7 @@ extension AntigravityRPCClient {
                                 existingStepsCount: existingSteps.count,
                                 isBackgroundPreload: isBackgroundPreload,
                                 isPeerProbe: true,
+                                preferTailOnly: preferTailOnly,
                                 onPartialSteps: onPartialSteps
                             )
                             if !peerOutcome.steps.isEmpty {
@@ -2788,6 +2798,7 @@ extension AntigravityRPCClient {
                                         existingStepsCount: existingSteps.count,
                                         isBackgroundPreload: isBackgroundPreload,
                                         isPeerProbe: true,
+                                        preferTailOnly: preferTailOnly,
                                         onPartialSteps: onPartialSteps
                                     )
                                     if !peerOutcome.steps.isEmpty || (isRemoteCloud && peerOutcome.authoritativeEmpty) {
@@ -2915,6 +2926,7 @@ extension AntigravityRPCClient {
         existingStepsCount: Int = 0,
         isBackgroundPreload: Bool = false,
         isPeerProbe: Bool = false,
+        preferTailOnly: Bool = false,
         onPartialSteps: (@Sendable ([CascadeStep]) async -> Void)? = nil
     ) async throws -> SingleInstanceFetchOutcome {
         let fetchStart = Date()
@@ -3031,12 +3043,13 @@ extension AntigravityRPCClient {
             let hostKey = capabilityHostKey(for: targetUuid)
             var tailFastPainted = false
 
-            let tailMinSteps = (channel == .cloudRelay) ? 50 : 80
-            let tailWindow = (channel == .cloudRelay) ? 32 : 48
-            if let onPartialSteps,
-               existingStepsCount == 0,
-               knownStepCount >= tailMinSteps,
-               !stepOffsetIgnoredHosts.contains(hostKey) {
+            let tailMinSteps = (channel == .cloudRelay) ? (preferTailOnly ? 60 : 50) : 80
+            let tailWindow = (channel == .cloudRelay) ? (preferTailOnly ? 48 : 32) : 48
+            let shouldAttemptTailFirst = (onPartialSteps != nil || (preferTailOnly && channel == .cloudRelay))
+                && existingStepsCount == 0
+                && knownStepCount >= tailMinSteps
+                && !stepOffsetIgnoredHosts.contains(hostKey)
+            if shouldAttemptTailFirst {
                 let tailOffset = max(0, knownStepCount - tailWindow)
                 let tailStart = Date()
                 do {
@@ -3064,7 +3077,9 @@ extension AntigravityRPCClient {
                                 copy.stepIndex = idx
                                 return copy
                             }
-                            await onPartialSteps(normalized)
+                            if let onPartialSteps {
+                                await onPartialSteps(normalized)
+                            }
                             let repaired = await repairUnrecognizedWireInteractionsIfNeeded(
                                 normalized,
                                 cascadeId: cascadeId,
@@ -3083,7 +3098,21 @@ extension AntigravityRPCClient {
                                 "StepSync Path1(tailProto) OK cid=\(cidTag) target=\(targetTag) steps=\(tailSteps.count) offset=\(tailOffset) t=\(tailMs)ms"
                             )
                         }
-                        await onPartialSteps(tailSteps)
+                        if let onPartialSteps {
+                            await onPartialSteps(tailSteps)
+                        }
+                        if preferTailOnly
+                            && channel == .cloudRelay
+                            && tailSteps.contains(where: \.hasRenderableChatContent) {
+                            let repairedTail = await repairUnrecognizedWireInteractionsIfNeeded(
+                                tailSteps,
+                                cascadeId: cascadeId,
+                                instanceUuidOverride: targetUuid,
+                                allowCrossHostFailover: false,
+                                allowNonCriticalRepair: allowNonCriticalRepair
+                            )
+                            return SingleInstanceFetchOutcome(steps: repairedTail)
+                        }
                     }
                 } catch let AntigravityRPCError.unauthorized(msg) {
                     throw AntigravityRPCError.unauthorized(msg)

@@ -7108,4 +7108,163 @@ class AdaptiveTrajectorySyncTest {
             assertEquals(1, getSidecarsCalls)
         }
     }
+
+    @Test
+    fun testCloudRelayPreferTailOnlySkipsFullZeroDownloadAndSupportsContiguousTailDelta() = runTest {
+        withContext(Dispatchers.Default) {
+            val instanceUuid = "a1b2c3d4-0001-4000-8000-000000000099-v2"
+            val cid = "cas-relay-tail-first-perf"
+            val mutex = Mutex()
+            val requestedOffsets = mutableListOf<Int>()
+            var serverStepCount = 120
+
+            fun decodeStepOffsetFromProto(bytes: ByteArray): Int {
+                val cursor = intArrayOf(0)
+                while (cursor[0] < bytes.size) {
+                    val tag = ProtobufStepCodec.readVarint(bytes, cursor) ?: break
+                    val fn = (tag shr 3).toInt()
+                    val wt = (tag and 0x7UL).toInt()
+                    when (wt) {
+                        0 -> {
+                            val v = ProtobufStepCodec.readVarint(bytes, cursor) ?: break
+                            if (fn == 2) return v.toInt()
+                        }
+                        2 -> {
+                            val ln = ProtobufStepCodec.readVarint(bytes, cursor)?.toInt() ?: break
+                            cursor[0] += ln
+                        }
+                        5 -> cursor[0] += 4
+                        1 -> cursor[0] += 8
+                        else -> break
+                    }
+                }
+                return 0
+            }
+
+            fun buildPlannerRangeBytes(indices: IntRange): ByteArray {
+                val out = ArrayList<Byte>()
+                for (i in indices) {
+                    // Use plannerResponse steps across the tail so even a tail with 0 USER_INPUT steps
+                    // is proven renderable and self-sufficient on initial open.
+                    val stepBytes = if (i == 0) {
+                        encodeVarintField(1, 14) +
+                            encodeVarintField(4, 3) +
+                            encodeLd(19, encodeLd(1, "Initial prompt".encodeToByteArray()))
+                    } else {
+                        encodeVarintField(1, 15) +
+                            encodeVarintField(4, 3) +
+                            encodeLd(20, encodeLd(1, "Assistant step #$i".encodeToByteArray()))
+                    }
+                    out.addAll(encodeLd(1, stepBytes).toList())
+                }
+                return out.toByteArray()
+            }
+
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                val bodyText = (request.body as? ByteArrayContent)?.bytes()?.decodeToString().orEmpty()
+                when {
+                    path.endsWith("/ListInstances") -> {
+                        respond(
+                            content = """[[["$instanceUuid","demo-mac",1,null,null,null,"2.36.0"]]]""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                        )
+                    }
+                    path.endsWith("/ProxyCommand") -> {
+                        val arr = Json.parseToJsonElement(bodyText) as kotlinx.serialization.json.JsonArray
+                        val rpcPath = (arr[1] as JsonPrimitive).content
+                        val b64Payload = (arr[2] as JsonPrimitive).content
+                        val rawReq = CloudRelayJspbCodec.decodeBase64Flexible(b64Payload) ?: ByteArray(0)
+                        if (rpcPath.endsWith("/GetCascadeTrajectorySteps")) {
+                            val offset = decodeStepOffsetFromProto(rawReq)
+                            val total = mutex.withLock {
+                                requestedOffsets.add(offset)
+                                serverStepCount
+                            }
+                            val sliceBytes = buildPlannerRangeBytes(offset until total)
+                            val b64Resp = sliceBytes.toByteString().base64()
+                            respond(
+                                content = """["$b64Resp",[["content-type","application/proto"]]]""",
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                            )
+                        } else {
+                            respond(
+                                content = encodeJspbProxyResponse("{}"),
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                            )
+                        }
+                    }
+                    else -> respond("{}", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                }
+            }
+
+            val client = AntigravityKmpRpcClient(
+                host = RemoteHostInstance(
+                    instanceId = instanceUuid,
+                    hostname = "demo-mac",
+                    channel = RemoteConnectionChannel.CLOUD_RELAY,
+                    endpointUrl = "https://antigravity.google.com/r/$instanceUuid",
+                    isOnline = true,
+                ),
+                sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                resolvedInstanceUuid = instanceUuid,
+                relayApiKey = "AI" + "zaSyTAILFIRST000000000000000000000000",
+                httpClientOverride = HttpClient(engine),
+            )
+            client.listRelayInstances()
+
+            // 1. Initial open with preferTailOnly = true must issue ONLY the 48-step tail request (offset = 72)
+            // and MUST NOT issue a blocking stepOffset = 0 full-history download.
+            val initialSteps = client.fetchAllTrajectorySteps(
+                cascadeId = cid,
+                knownStepCount = 120,
+                isCloud = false,
+                instanceUuidOverride = instanceUuid,
+                preferTailOnly = true,
+            )
+            assertEquals(48, initialSteps.size)
+            assertEquals(72, initialSteps.first().stepIndex)
+            assertEquals(119, initialSteps.last().stepIndex)
+            assertEquals(listOf(72), mutex.withLock { requestedOffsets.toList() })
+            assertTrue(CascadeStep.isHydratedTailSlice(initialSteps))
+
+            // 2. Subsequent update when 3 new steps arrive must use incremental binary delta (offset = 119),
+            // never re-downloading from stepOffset = 0.
+            mutex.withLock {
+                serverStepCount = 123
+                requestedOffsets.clear()
+            }
+            val updatedSteps = client.fetchAllTrajectorySteps(
+                cascadeId = cid,
+                knownStepCount = 123,
+                isCloud = false,
+                instanceUuidOverride = instanceUuid,
+                existingSteps = initialSteps,
+                preferTailOnly = true,
+            )
+            assertEquals(51, updatedSteps.size)
+            assertEquals(72, updatedSteps.first().stepIndex)
+            assertEquals(122, updatedSteps.last().stepIndex)
+            assertEquals("Assistant step #122", updatedSteps.last().plannerResponse?.response)
+            assertEquals(listOf(119), mutex.withLock { requestedOffsets.toList() })
+
+            // 3. Explicit full history load (preferTailOnly = false, existingSteps = empty) fetches from 0..122.
+            mutex.withLock { requestedOffsets.clear() }
+            val fullSteps = client.fetchAllTrajectorySteps(
+                cascadeId = cid,
+                knownStepCount = 123,
+                isCloud = false,
+                instanceUuidOverride = instanceUuid,
+                existingSteps = emptyList(),
+                preferTailOnly = false,
+            )
+            assertEquals(123, fullSteps.size)
+            assertEquals(0, fullSteps.first().stepIndex)
+            assertEquals(122, fullSteps.last().stepIndex)
+            assertTrue(0 in mutex.withLock { requestedOffsets.toList() })
+        }
+    }
 }

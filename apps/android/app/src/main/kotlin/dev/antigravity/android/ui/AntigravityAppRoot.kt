@@ -623,7 +623,7 @@ fun AntigravityAppRoot(
             return@LaunchedEffect
         }
         val loadedSteps = coordinator.chatState.value.stepsByCascadeId[cid].orEmpty()
-        val loadedCount = loadedSteps.size
+        val loadedCount = CascadeStep.coveredStepExtent(loadedSteps)
         val summaryIsActiveOrTerminalFailure = summary?.status == CortexStepStatus.IN_PROGRESS ||
             summary?.status == CortexStepStatus.PENDING ||
             summary?.status == CortexStepStatus.WAITING ||
