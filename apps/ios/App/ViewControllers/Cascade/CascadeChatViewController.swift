@@ -687,7 +687,6 @@ public struct CascadeChatViewController: View {
                 Spacer(minLength: 0)
                 Button {
                     guard !isLoading else { return }
-                    isAutoScrollPinnedToBottom = false
                     scrollBookkeeping.isAutoScrollPinnedSnapshot = false
                     store.isAutoScrollPinnedToBottom = false
                     store.loadFullHistoryForCascade(store.activeCascadeId)
@@ -714,7 +713,7 @@ public struct CascadeChatViewController: View {
                     .background(AntigravityTheme.surfaceElevated.opacity(0.9), in: Capsule())
                     .overlay(
                         Capsule()
-                            .stroke(AntigravityTheme.hairlineSubtle.opacity(0.65), lineWidth: 0.75)
+                            .stroke(AntigravityTheme.glassHairline.opacity(0.65), lineWidth: 0.75)
                     )
                 }
                 .buttonStyle(.plain)
