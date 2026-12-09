@@ -1202,10 +1202,15 @@ def _read_github_context(repo_root: Path) -> dict[str, Any]:
         labels = [l.get("name", "") for l in pr.get("labels", []) if isinstance(l, dict)]
         title_or_commit = pr.get("title", "") or ""
         pr_base_sha = (pr.get("base") or {}).get("sha")
+        pr_head_sha = (pr.get("head") or {}).get("sha")
         if pr_base_sha:
             diff_base = pr_base_sha
         elif base_ref:
             diff_base = f"origin/{base_ref}"
+        if pr_head_sha:
+            # Use the PR's actual head commit rather than the synthetic merge commit (`GITHUB_SHA`)
+            # so concurrent merges to `main` never pollute this PR's changed-file impact list.
+            diff_head = pr_head_sha
     elif event_name == "push":
         before = payload.get("before", "")
         if before and before != "0" * 40:
