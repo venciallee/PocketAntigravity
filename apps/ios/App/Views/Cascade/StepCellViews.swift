@@ -2148,11 +2148,7 @@ public struct CascadeStepCellView: View {
                                     if let precomputedHasWorkspace {
                                         return precomputedHasWorkspace
                                     }
-                                    let activeSummary = store.summaries.first(where: {
-                                        $0.cascadeId == store.activeCascadeId
-                                            || AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, store.activeCascadeId)
-                                    })
-                                    return !(activeSummary?.workspaceUri
+                                    return !(store.activeSummary?.workspaceUri
                                         .trimmingCharacters(in: .whitespacesAndNewlines)
                                         .isEmpty ?? true)
                                 }()

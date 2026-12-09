@@ -264,6 +264,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -469,7 +470,12 @@ fun CascadeChatScreen(
     val focusManager = LocalFocusManager.current
     val connectionState by coordinator.connectionState.collectAsStateWithLifecycle()
     val chatState by coordinator.chatState.collectAsStateWithLifecycle()
-    val syncState by coordinator.syncState.collectAsStateWithLifecycle()
+    val syncProjects by remember(coordinator) {
+        coordinator.syncState.map { it.projects }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = coordinator.syncState.value.projects)
+    val syncWorkspaces by remember(coordinator) {
+        coordinator.syncState.map { it.workspaces }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = coordinator.syncState.value.workspaces)
     val workspaceState by coordinator.workspaceStore.state.collectAsStateWithLifecycle()
     val settingsState by coordinator.settingsStore.state.collectAsStateWithLifecycle()
     val orchState by coordinator.orchestrationStore.state.collectAsStateWithLifecycle()
@@ -521,20 +527,36 @@ fun CascadeChatScreen(
         }
     }
     val isLiveOrPaired = !coordinator.isVerificationMode && (connectionState.hasPairedBackend || connectionState.isConnected)
-    val activeSummary = if (activePendingDraft != null) {
-        null
-    } else {
-        syncState.summaries.firstOrNull {
-            it.cascadeId == activeCascadeId ||
-                dev.antigravity.shared.model.AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, activeCascadeId)
-        } ?: if (isLiveOrPaired) null else syncState.summaries.firstOrNull()
-    }
+    val activeSummary by remember(coordinator, activePendingDraft, activeCascadeId, isLiveOrPaired) {
+        coordinator.syncState
+            .map { state ->
+                if (activePendingDraft != null) {
+                    null
+                } else {
+                    state.summaries.firstOrNull {
+                        it.cascadeId == activeCascadeId ||
+                            dev.antigravity.shared.model.AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, activeCascadeId)
+                    } ?: if (isLiveOrPaired) null else state.summaries.firstOrNull()
+                }
+            }
+            .distinctUntilChanged()
+    }.collectAsStateWithLifecycle(
+        initialValue = if (activePendingDraft != null) {
+            null
+        } else {
+            val initialSummaries = coordinator.syncState.value.summaries
+            initialSummaries.firstOrNull {
+                it.cascadeId == activeCascadeId ||
+                    dev.antigravity.shared.model.AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, activeCascadeId)
+            } ?: if (isLiveOrPaired) null else initialSummaries.firstOrNull()
+        },
+    )
     val resolvedIsCloud = remember(
         activePendingDraft,
         activeCascadeId,
         activeSummary,
         workspaceState.projects,
-        syncState.projects,
+        syncProjects,
         connectionState.selectedHostScope,
     ) {
         activePendingDraft?.isCloud ?: coordinator.isSummaryCloudRuntime(activeCascadeId, activeSummary)
@@ -569,7 +591,7 @@ fun CascadeChatScreen(
     val draftSelectableProjects = remember(
         activePendingDraft,
         workspaceState.projects,
-        syncState.projects,
+        syncProjects,
         pairedLocalHosts,
         connectionState.knownHosts,
         connectionState.activeHost,
@@ -579,7 +601,7 @@ fun CascadeChatScreen(
             id = draft.originInstanceUuid ?: connectionState.activeHost?.instanceId.orEmpty(),
             name = draft.originHostName ?: cleanHostLabel,
         )
-        (workspaceState.projects + syncState.projects)
+        (workspaceState.projects + syncProjects)
             .distinctBy { it.id }
             .filter { proj ->
                 proj.runtime != ProjectRuntimeTarget.CLOUD &&
@@ -608,7 +630,7 @@ fun CascadeChatScreen(
         else -> cleanHostLabel
     }
     val fallbackProjectSlug = workspaceState.projects.firstOrNull { it.id == workspaceState.selectedProjectId }?.id
-        ?: syncState.projects.firstOrNull { it.id == workspaceState.selectedProjectId }?.id
+        ?: syncProjects.firstOrNull { it.id == workspaceState.selectedProjectId }?.id
         ?: if (isLiveOrPaired) dev.antigravity.shared.model.AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME else "ledger-svc"
     val rawHeaderProject = activePendingDraft?.projectName ?: activeSummary?.projectSlug ?: fallbackProjectSlug
     val displayHeaderProject = dev.antigravity.shared.model.AntigravityCloudDetector.displayProjectLabel(
@@ -3618,8 +3640,7 @@ fun CascadeChatScreen(
                 effectiveMentionWorkspaceUri,
                 mentionHostSearchResult,
                 mentionBrowseFilter,
-                syncState.summaries,
-                syncState.workspaces,
+                syncWorkspaces,
                 settingsState.customizations,
                 workspaceState.contextCandidates,
             ) {

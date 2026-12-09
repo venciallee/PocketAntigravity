@@ -315,11 +315,9 @@ internal struct AntigravityMarkdownBlocksView: View {
         case .listItem(_, let indentLevel, let marker, let inlines):
             let clampedIndent = min(max(0, indentLevel), 5)
             let firstLineHeight = ceil(variant.baseFontSize * 1.38)
-            let usesTextKit = MarkdownInline.requiresPillLayoutManager(inlines)
             HStack(alignment: .top, spacing: 8) {
                 listMarkerView(marker: marker, indentLevel: clampedIndent)
                     .frame(height: firstLineHeight, alignment: .center)
-                    .padding(.top, usesTextKit ? 1.0 : 0.0)
                     .fixedSize()
                     .layoutPriority(1)
                 RichMarkdownInlineBlockView(

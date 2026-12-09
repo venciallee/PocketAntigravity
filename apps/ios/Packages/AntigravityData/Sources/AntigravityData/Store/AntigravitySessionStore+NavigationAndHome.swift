@@ -873,11 +873,24 @@ extension AntigravitySessionStore {
 
     // MARK: - Computed Properties for Active Chat, Question, Plan & Diff (`UE07`, `UE10`, `UE11`, `UE12`)
 
+    internal static func resolveSummary(
+        for cascadeId: String,
+        in summaries: [CascadeSummary]
+    ) -> CascadeSummary? {
+        guard !cascadeId.isEmpty else { return nil }
+        return summaries.first(where: { $0.cascadeId == cascadeId })
+            ?? summaries.first(where: { AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, cascadeId) })
+    }
+
+    internal func refreshCachedActiveSummary() {
+        let resolved = Self.resolveSummary(for: activeCascadeId, in: summaries)
+        if cachedActiveSummary != resolved {
+            cachedActiveSummary = resolved
+        }
+    }
+
     public var activeSummary: CascadeSummary? {
-        summaries.first(where: { $0.cascadeId == activeCascadeId })
-            ?? (!activeCascadeId.isEmpty
-                ? summaries.first(where: { AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, activeCascadeId) })
-                : nil)
+        cachedActiveSummary
     }
 
     public var contextMenuTargetSummary: CascadeSummary? {
@@ -954,9 +967,14 @@ extension AntigravitySessionStore {
         var out: [CascadeStep] = []
         var seen = Set<String>()
         let fromMap = pendingSubagentWaitingStepsByCascadeId[cascadeId] ?? []
-        let fromSummary = summaries.first(where: {
-            $0.cascadeId == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, cascadeId)
-        })?.pendingWaitingSteps ?? []
+        let fromSummary: [CascadeStep]
+        if cascadeId == activeCascadeId {
+            fromSummary = cachedActiveSummary?.pendingWaitingSteps ?? []
+        } else {
+            fromSummary = summaries.first(where: {
+                $0.cascadeId == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, cascadeId)
+            })?.pendingWaitingSteps ?? []
+        }
         for ws in (fromMap + fromSummary) where ws.isWaitingForUser {
             guard ws.isSubagentWaitingStep || !mainKeys.contains(ws.waitingInteractionKey) else { continue }
             if seen.insert(ws.waitingInteractionKey).inserted {
