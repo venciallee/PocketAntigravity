@@ -771,14 +771,19 @@ extension AntigravitySessionStore {
         lastRelayTopologyProbeAt = Date()
         let previousActiveId = activeHost.instanceId
         let previousActiveHostname = activeHost.hostname
-        availableRelayInstances = relayInstances
+        if availableRelayInstances != relayInstances {
+            availableRelayInstances = relayInstances
+        }
 
         let parsedTarget = RemoteHostInstance.parseRemoteControlTarget(activeHost.endpointURL.absoluteString)
         let originPrefix = parsedTarget?.relayOrigin ?? SAPISIDHashGenerator.defaultOrigin
         let effectiveLatency = latencyMs ?? lastPingLatencyMs ?? activeHost.latencyMs
         let seenIds = Set(relayInstances.map(\.uuid))
 
-        hosts.removeAll { $0.instanceId == "unpaired" }
+        // Batch all `hosts` mutations in a local array and commit at most once so heartbeat ticks
+        // never fire per-instance `@Observable` invalidation storms on Home/Drawer views.
+        var updatedHosts = hosts
+        updatedHosts.removeAll { $0.instanceId == "unpaired" }
 
         for inst in relayInstances {
             let instURL = URL(string: "\(originPrefix)/r/\(inst.uuid)") ?? activeHost.endpointURL
@@ -791,23 +796,24 @@ extension AntigravitySessionStore {
                 isOnline: inst.status.isReachable,
                 latencyMs: effectiveLatency
             )
-            if let idx = hosts.firstIndex(where: { $0.instanceId == inst.uuid }) {
-                hosts[idx] = peerHost
-                hosts.removeAll {
+            if let idx = updatedHosts.firstIndex(where: { $0.instanceId == inst.uuid }) {
+                updatedHosts[idx] = peerHost
+                updatedHosts.removeAll {
                     $0.channel == .cloudRelay && $0.instanceId != inst.uuid && $0.instanceId == inst.name
                 }
-            } else if let slugIdx = hosts.firstIndex(where: { $0.channel == .cloudRelay && $0.instanceId == inst.name }) {
-                hosts[slugIdx] = peerHost
+            } else if let slugIdx = updatedHosts.firstIndex(where: { $0.channel == .cloudRelay && $0.instanceId == inst.name }) {
+                updatedHosts[slugIdx] = peerHost
             } else {
-                hosts.append(peerHost)
+                updatedHosts.append(peerHost)
             }
         }
 
         // Any previously cached Cloud Relay device absent from the latest ListInstances snapshot is no longer online
-        for idx in hosts.indices where hosts[idx].channel == .cloudRelay && !seenIds.contains(hosts[idx].instanceId) {
-            hosts[idx].isOnline = false
+        for idx in updatedHosts.indices where updatedHosts[idx].channel == .cloudRelay && !seenIds.contains(updatedHosts[idx].instanceId) {
+            updatedHosts[idx].isOnline = false
         }
 
+        var nextActiveHost = activeHost
         if let activeInst = preferredActiveInstance {
             let nextURL = URL(string: "\(originPrefix)/r/\(activeInst.uuid)") ?? activeHost.endpointURL
             let refreshedHost = RemoteHostInstance(
@@ -819,38 +825,48 @@ extension AntigravitySessionStore {
                 isOnline: activeInst.status.isReachable,
                 latencyMs: effectiveLatency
             )
-            activeHost = refreshedHost
-            if let idx = hosts.firstIndex(where: { $0.instanceId == refreshedHost.instanceId }) {
-                hosts[idx] = refreshedHost
+            nextActiveHost = refreshedHost
+            if let idx = updatedHosts.firstIndex(where: { $0.instanceId == refreshedHost.instanceId }) {
+                updatedHosts[idx] = refreshedHost
             } else {
-                hosts.insert(refreshedHost, at: 0)
+                updatedHosts.insert(refreshedHost, at: 0)
             }
-        } else if activeHost.channel == .cloudRelay {
-            if let matchedActive = relayInstances.first(where: { $0.uuid == activeHost.instanceId }) {
-                var updatedActive = activeHost
-                updatedActive.hostname = matchedActive.name
-                updatedActive.version = matchedActive.version
-                updatedActive.isOnline = matchedActive.status.isReachable
-                updatedActive.latencyMs = effectiveLatency
-                activeHost = updatedActive
-            } else if activeHost.instanceId != "unpaired" && !activeHost.instanceId.isEmpty {
+        } else if nextActiveHost.channel == .cloudRelay {
+            if let matchedActive = relayInstances.first(where: { $0.uuid == nextActiveHost.instanceId }) {
+                nextActiveHost.hostname = matchedActive.name
+                nextActiveHost.version = matchedActive.version
+                nextActiveHost.isOnline = matchedActive.status.isReachable
+                nextActiveHost.latencyMs = effectiveLatency
+            } else if nextActiveHost.instanceId != "unpaired" && !nextActiveHost.instanceId.isEmpty {
                 // Active Cloud Relay device disappeared from authoritative ListInstances roster -> mark offline cleanly.
-                var offlineActive = activeHost
-                offlineActive.isOnline = false
-                activeHost = offlineActive
+                nextActiveHost.isOnline = false
             }
         }
-        if activeHost.channel == .cloudRelay && !activeHost.isOnline {
+
+        if updatedHosts != hosts {
+            hosts = updatedHosts
+        }
+        if nextActiveHost != activeHost {
+            activeHost = nextActiveHost
+        }
+        if activeHost.channel == .cloudRelay && !activeHost.isOnline && isLiveBackendConnected {
             isLiveBackendConnected = false
         }
         if isLiveBackendConnected && activeHost.isOnline {
+            let nextStatusText: String
             if let pingMs = latencyMs ?? lastPingLatencyMs {
-                connectionStatusText = "Connected · \(activeHost.hostname) · \(pingMs)ms"
+                nextStatusText = "Connected · \(activeHost.hostname) · \(pingMs)ms"
             } else {
-                connectionStatusText = "Connected · \(activeHost.hostname)"
+                nextStatusText = "Connected · \(activeHost.hostname)"
+            }
+            if connectionStatusText != nextStatusText {
+                connectionStatusText = nextStatusText
             }
         } else if hasPairedBackend && !activeHost.isOnline {
-            connectionStatusText = "Offline · \(activeHost.hostname)"
+            let nextStatusText = "Offline · \(activeHost.hostname)"
+            if connectionStatusText != nextStatusText {
+                connectionStatusText = nextStatusText
+            }
         }
 
         var newNameByUuid: [String: String] = [:]
@@ -880,78 +896,99 @@ extension AntigravitySessionStore {
         let activeNameChanged = previousActiveHostname != activeHost.hostname
         let previousNameStillPresent = newNameByUuid.values.contains(previousActiveHostname)
 
-        for idx in workspaces.indices where !workspaces[idx].isCloud {
-            if let u = workspaces[idx].originInstanceUuid {
+        var updatedWorkspaces = workspaces
+        var workspacesChanged = false
+        for idx in updatedWorkspaces.indices where !updatedWorkspaces[idx].isCloud {
+            if let u = updatedWorkspaces[idx].originInstanceUuid {
                 if let replacement = reachableReplacementByOfflineUuid[u] {
-                    workspaces[idx].originInstanceUuid = replacement.uuid
-                    workspaces[idx].originHostName = replacement.name
+                    if updatedWorkspaces[idx].originInstanceUuid != replacement.uuid || updatedWorkspaces[idx].originHostName != replacement.name {
+                        updatedWorkspaces[idx].originInstanceUuid = replacement.uuid
+                        updatedWorkspaces[idx].originHostName = replacement.name
+                        workspacesChanged = true
+                    }
                 } else if activeUuidRotated && u == previousActiveId {
-                    workspaces[idx].originInstanceUuid = activeHost.instanceId
-                    workspaces[idx].originHostName = activeHost.hostname
-                } else if let freshName = newNameByUuid[u] {
-                    workspaces[idx].originHostName = freshName
+                    if updatedWorkspaces[idx].originInstanceUuid != activeHost.instanceId || updatedWorkspaces[idx].originHostName != activeHost.hostname {
+                        updatedWorkspaces[idx].originInstanceUuid = activeHost.instanceId
+                        updatedWorkspaces[idx].originHostName = activeHost.hostname
+                        workspacesChanged = true
+                    }
+                } else if let freshName = newNameByUuid[u], updatedWorkspaces[idx].originHostName != freshName {
+                    updatedWorkspaces[idx].originHostName = freshName
+                    workspacesChanged = true
                 }
-            } else if activeNameChanged && !previousNameStillPresent && workspaces[idx].originHostName == previousActiveHostname {
-                workspaces[idx].originHostName = activeHost.hostname
+            } else if activeNameChanged && !previousNameStillPresent && updatedWorkspaces[idx].originHostName == previousActiveHostname {
+                updatedWorkspaces[idx].originHostName = activeHost.hostname
+                workspacesChanged = true
             }
         }
+        if workspacesChanged {
+            workspaces = updatedWorkspaces
+        }
 
+        var updatedSummaries = summaries
         var summariesChanged = false
-        for idx in summaries.indices where !summaries[idx].isCloud {
-            if let u = summaries[idx].originInstanceUuid {
+        for idx in updatedSummaries.indices where !updatedSummaries[idx].isCloud {
+            if let u = updatedSummaries[idx].originInstanceUuid {
                 if let replacement = reachableReplacementByOfflineUuid[u] {
-                    summaries[idx].originInstanceUuid = replacement.uuid
-                    summaries[idx].originHostName = replacement.name
+                    updatedSummaries[idx].originInstanceUuid = replacement.uuid
+                    updatedSummaries[idx].originHostName = replacement.name
                     summariesChanged = true
                 } else if activeUuidRotated && u == previousActiveId {
-                    summaries[idx].originInstanceUuid = activeHost.instanceId
-                    summaries[idx].originHostName = activeHost.hostname
+                    updatedSummaries[idx].originInstanceUuid = activeHost.instanceId
+                    updatedSummaries[idx].originHostName = activeHost.hostname
                     summariesChanged = true
                 } else if let freshName = newNameByUuid[u] {
-                    if summaries[idx].originHostName != freshName {
-                        summaries[idx].originHostName = freshName
+                    if updatedSummaries[idx].originHostName != freshName {
+                        updatedSummaries[idx].originHostName = freshName
                         summariesChanged = true
                     }
                 }
-            } else if activeNameChanged && !previousNameStillPresent && summaries[idx].originHostName == previousActiveHostname {
-                summaries[idx].originHostName = activeHost.hostname
+            } else if activeNameChanged && !previousNameStillPresent && updatedSummaries[idx].originHostName == previousActiveHostname {
+                updatedSummaries[idx].originHostName = activeHost.hostname
                 summariesChanged = true
             }
         }
+        if summariesChanged {
+            summaries = updatedSummaries
+        }
 
+        var updatedProjects = projects
         var projectsChanged = false
-        for idx in projects.indices where projects[idx].runtime != .cloud {
-            if let u = projects[idx].originInstanceUuid {
+        for idx in updatedProjects.indices where updatedProjects[idx].runtime != .cloud {
+            if let u = updatedProjects[idx].originInstanceUuid {
                 if let replacement = reachableReplacementByOfflineUuid[u] {
-                    projects[idx].originInstanceUuid = replacement.uuid
-                    projects[idx].hostName = replacement.name
-                    if projects[idx].isNoProject {
-                        projects[idx].pathDisplay = "Unassigned · \(replacement.name)"
+                    updatedProjects[idx].originInstanceUuid = replacement.uuid
+                    updatedProjects[idx].hostName = replacement.name
+                    if updatedProjects[idx].isNoProject {
+                        updatedProjects[idx].pathDisplay = "Unassigned · \(replacement.name)"
                     }
                     projectsChanged = true
                 } else if activeUuidRotated && u == previousActiveId {
-                    projects[idx].originInstanceUuid = activeHost.instanceId
-                    projects[idx].hostName = activeHost.hostname
-                    if projects[idx].isNoProject {
-                        projects[idx].pathDisplay = "Unassigned · \(activeHost.hostname)"
+                    updatedProjects[idx].originInstanceUuid = activeHost.instanceId
+                    updatedProjects[idx].hostName = activeHost.hostname
+                    if updatedProjects[idx].isNoProject {
+                        updatedProjects[idx].pathDisplay = "Unassigned · \(activeHost.hostname)"
                     }
                     projectsChanged = true
                 } else if let freshName = newNameByUuid[u] {
-                    if projects[idx].hostName != freshName {
-                        projects[idx].hostName = freshName
-                        if projects[idx].isNoProject {
-                            projects[idx].pathDisplay = "Unassigned · \(freshName)"
+                    if updatedProjects[idx].hostName != freshName {
+                        updatedProjects[idx].hostName = freshName
+                        if updatedProjects[idx].isNoProject {
+                            updatedProjects[idx].pathDisplay = "Unassigned · \(freshName)"
                         }
                         projectsChanged = true
                     }
                 }
-            } else if activeNameChanged && !previousNameStillPresent && projects[idx].hostName == previousActiveHostname {
-                projects[idx].hostName = activeHost.hostname
-                if projects[idx].isNoProject {
-                    projects[idx].pathDisplay = "Unassigned · \(activeHost.hostname)"
+            } else if activeNameChanged && !previousNameStillPresent && updatedProjects[idx].hostName == previousActiveHostname {
+                updatedProjects[idx].hostName = activeHost.hostname
+                if updatedProjects[idx].isNoProject {
+                    updatedProjects[idx].pathDisplay = "Unassigned · \(activeHost.hostname)"
                 }
                 projectsChanged = true
             }
+        }
+        if projectsChanged {
+            projects = updatedProjects
         }
 
         // Reconcile any active unsent pending draft's target host UUID/name when a host rotates after restart.

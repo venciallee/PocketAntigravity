@@ -211,8 +211,6 @@ public struct AntigravityRootContainerView: View {
     @State private var settingsScannerTriggered: Bool = false
     @State private var drawerMotion = SidebarDrawerMotionState()
     @State private var shellWidth: CGFloat = 393.0
-    @State private var drawerAnimationGeneration: Int = 0
-    @State private var drawerDragSignpost: AntigravityPerfSignpost.IntervalState?
     #if canImport(UIKit)
     @State private var popGestureHandler = InteractivePopGestureHandler()
     @State private var sidebarGestureHandler = SidebarDrawerGestureHandler()
@@ -355,10 +353,10 @@ public struct AntigravityRootContainerView: View {
     }
 
     @ViewBuilder
-    private func sidebarPanelView(isDocked: Bool) -> some View {
+    private func sidebarPanelView(isDocked: Bool, isVisible: Bool = true) -> some View {
         AgentsSidebarDrawerPanelView(
             store: store,
-            isVisible: true,
+            isVisible: isVisible,
             onClose: {
                 if isDocked {
                     withAnimation(AntigravityMotion.disclosure(reduceMotion: reduceMotion)) {
@@ -470,12 +468,13 @@ public struct AntigravityRootContainerView: View {
                             )
                         )
 
-                    // Slide-over Left Sidebar Drawer (`UE01B`) — progress is isolated inside leaf
-                    // views/modifiers so 60–120Hz interactive drags never re-evaluate the root shell,
-                    // NavigationStack, or AgentsSidebarDrawerPanelView list body.
+                    // Slide-over Left Sidebar Drawer (`UE01B`) — progress and `isSidebarPresented`
+                    // are isolated inside leaf views/modifiers so 60–120Hz interactive drags and
+                    // open/close toggles never re-evaluate the root shell, NavigationStack, or
+                    // home screen composer.
                     SidebarDrawerOverlayMountHost(
+                        store: store,
                         motion: drawerMotion,
-                        isSidebarPresented: store.isSidebarPresented,
                         drawerWidth: drawerWidth,
                         layoutDirection: layoutDirection,
                         colorScheme: colorScheme,
@@ -483,8 +482,8 @@ public struct AntigravityRootContainerView: View {
                         onTapScrim: {
                             closeSidebarDrawer()
                         }
-                    ) {
-                        sidebarPanelView(isDocked: false)
+                    ) { isPanelVisible in
+                        sidebarPanelView(isDocked: false, isVisible: isPanelVisible)
                     }
                     .zIndex(50)
                 }
@@ -498,11 +497,22 @@ public struct AntigravityRootContainerView: View {
             }
         }
         .background {
+            SidebarDrawerPresentationObserverView(store: store) { isPresented in
+                guard !drawerMotion.isDragging else { return }
+                guard drawerMotion.targetPresented != isPresented else { return }
+                dismissKeyboard()
+                if isPresented {
+                    animateDrawerOpen(fromCurrentProgress: drawerMotion.isMounted)
+                } else {
+                    animateDrawerClosed()
+                }
+            }
             #if canImport(UIKit)
-            SidebarDrawerGestureInstaller(
+            SidebarDrawerGestureHostView(
+                store: store,
                 handler: sidebarGestureHandler,
-                isDrawerOpen: !isExpandedWorkbench && store.isSidebarPresented,
-                canOpenBySwipe: !isExpandedWorkbench && canOpenSidebarBySwipe,
+                isExpandedWorkbench: isExpandedWorkbench,
+                canOpenBySwipe: canOpenSidebarBySwipe,
                 currentProgress: { drawerMotion.isMounted ? drawerMotion.progress : 0.0 },
                 onDragBegan: { startProgress in
                     handleSidebarDragBegan(startProgress)
@@ -510,53 +520,22 @@ public struct AntigravityRootContainerView: View {
                 onDragChanged: { progress in
                     handleSidebarDragChanged(progress)
                 },
-                onDragEnded: { shouldOpen, horizontalVelocityPtPerSec, drawerWidthPt in
+                onDragEnded: { shouldOpen, horizontalVelocityPtPerSec, drawerWidthPt, releaseProgress in
                     handleSidebarDragEnded(
                         shouldOpen: shouldOpen,
                         horizontalVelocityPtPerSec: horizontalVelocityPtPerSec,
-                        drawerWidthPt: drawerWidthPt
+                        drawerWidthPt: drawerWidthPt,
+                        releaseProgress: releaseProgress
                     )
                 }
             )
-            .frame(width: 0, height: 0)
             #endif
         }
         .overlay(alignment: .top) {
-            let trimmedNotice = store.compatibilityNoticeText?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            let visibleNotice = (!store.isVerificationMode && !store.isSidebarPresented && trimmedNotice?.isEmpty == false)
-                ? trimmedNotice
-                : nil
-
-            ZStack(alignment: .top) {
-                if let notice = visibleNotice {
-                    AntigravityTopNoticeBanner(
-                        message: notice,
-                        revision: store.compatibilityNoticeRevision,
-                        dismissAccessibilityLabel: lang.t("Dismiss notice", "关闭提示"),
-                        onDismiss: {
-                            withAnimation(AntigravityMotion.disclosure(reduceMotion: reduceMotion)) {
-                                store.dismissCompatibilityNotice()
-                            }
-                        },
-                        onAutoDismiss: { finishedRevision in
-                            withAnimation(AntigravityMotion.disclosure(reduceMotion: reduceMotion)) {
-                                store.dismissCompatibilityNotice(matchingRevision: finishedRevision)
-                            }
-                        }
-                    )
-                    .padding(.horizontal, 14)
-                    .padding(.top, AntigravityTopNoticeBanner.defaultTopBarClearancePt)
-                    .transition(
-                        reduceMotion
-                            ? .opacity
-                            : .move(edge: .top).combined(with: .opacity)
-                    )
-                }
-            }
-            .animation(
-                AntigravityMotion.disclosure(reduceMotion: reduceMotion),
-                value: visibleNotice != nil
+            ShellCompatibilityNoticeOverlay(
+                store: store,
+                lang: lang,
+                reduceMotion: reduceMotion
             )
         }
         .onAppear {
@@ -568,18 +547,14 @@ public struct AntigravityRootContainerView: View {
                 drawerMotion.isAnimatingClose = false
                 if store.isSidebarPresented {
                     drawerMotion.progress = 1.0
+                    drawerMotion.isSettledClosed = false
                     drawerMotion.isMounted = true
+                } else {
+                    drawerMotion.isSettledClosed = true
                 }
             }
-        }
-        .onChange(of: store.isSidebarPresented) { _, isPresented in
-            guard !drawerMotion.isDragging else { return }
-            guard drawerMotion.targetPresented != isPresented else { return }
-            dismissKeyboard()
-            if isPresented {
-                animateDrawerOpen(fromCurrentProgress: drawerMotion.isMounted)
-            } else {
-                animateDrawerClosed()
+            if !store.isSidebarPresented {
+                scheduleIdleDrawerPrewarmIfNeeded()
             }
         }
         .onChange(of: navigationPath) { oldPath, newPath in
@@ -597,7 +572,7 @@ public struct AntigravityRootContainerView: View {
         .onChange(of: horizontalSizeClass) { _, newClass in
             let nowExpanded = (newClass == .regular && !store.isVerificationMode)
             if nowExpanded {
-                closeSidebarDrawer(immediate: true)
+                closeSidebarDrawer(immediate: true, unmount: true)
                 if navigationPath.last == .planReview {
                     navigationPath.removeLast()
                     activeInspectorDestination = .planReview
@@ -605,17 +580,22 @@ public struct AntigravityRootContainerView: View {
                     navigationPath.removeLast()
                     activeInspectorDestination = .turnDiffReview
                 }
-            } else if let pendingInspector = activeInspectorDestination {
-                activeInspectorDestination = nil
-                switch pendingInspector {
-                case .planReview:
-                    if navigationPath.last != .planReview {
-                        navigationPath.append(.planReview)
+            } else {
+                if let pendingInspector = activeInspectorDestination {
+                    activeInspectorDestination = nil
+                    switch pendingInspector {
+                    case .planReview:
+                        if navigationPath.last != .planReview {
+                            navigationPath.append(.planReview)
+                        }
+                    case .turnDiffReview:
+                        if navigationPath.last != .turnDiffReview {
+                            navigationPath.append(.turnDiffReview)
+                        }
                     }
-                case .turnDiffReview:
-                    if navigationPath.last != .turnDiffReview {
-                        navigationPath.append(.turnDiffReview)
-                    }
+                }
+                if !store.isSidebarPresented {
+                    scheduleIdleDrawerPrewarmIfNeeded()
                 }
             }
         }
@@ -792,6 +772,31 @@ public struct AntigravityRootContainerView: View {
         #endif
     }
 
+    private func scheduleIdleDrawerPrewarmIfNeeded() {
+        guard !isExpandedWorkbench, !store.isVerificationMode, !drawerMotion.isMounted else { return }
+        guard drawerMotion.idlePrewarmTask == nil else { return }
+        drawerMotion.idlePrewarmTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(450))
+            guard !Task.isCancelled,
+                  !isExpandedWorkbench,
+                  !store.isVerificationMode,
+                  !drawerMotion.isMounted,
+                  !store.isSidebarPresented,
+                  !drawerMotion.isDragging else {
+                drawerMotion.idlePrewarmTask = nil
+                return
+            }
+            var prewarmTransaction = Transaction()
+            prewarmTransaction.disablesAnimations = true
+            withTransaction(prewarmTransaction) {
+                drawerMotion.progress = 0.0
+                drawerMotion.isSettledClosed = true
+                drawerMotion.isMounted = true
+            }
+            drawerMotion.idlePrewarmTask = nil
+        }
+    }
+
     private func openSidebarDrawer() {
         dismissKeyboard()
         if isExpandedWorkbench {
@@ -807,20 +812,25 @@ public struct AntigravityRootContainerView: View {
         animateDrawerOpen(fromCurrentProgress: drawerMotion.isMounted)
     }
 
-    private func closeSidebarDrawer(immediate: Bool = false) {
+    private func closeSidebarDrawer(immediate: Bool = false, unmount: Bool = false) {
         dismissKeyboard()
         drawerMotion.targetPresented = false
         if store.isSidebarPresented {
             store.isSidebarPresented = false
         }
         if immediate {
-            drawerAnimationGeneration &+= 1
+            drawerMotion.idlePrewarmTask?.cancel()
+            drawerMotion.idlePrewarmTask = nil
+            drawerMotion.animationGeneration &+= 1
             drawerMotion.isAnimatingClose = false
-            var unmountTransaction = Transaction()
-            unmountTransaction.disablesAnimations = true
-            withTransaction(unmountTransaction) {
-                drawerMotion.isMounted = false
+            var resetTransaction = Transaction()
+            resetTransaction.disablesAnimations = true
+            withTransaction(resetTransaction) {
                 drawerMotion.progress = 0.0
+                drawerMotion.isSettledClosed = true
+                if unmount {
+                    drawerMotion.isMounted = false
+                }
             }
         } else {
             animateDrawerClosed()
@@ -831,8 +841,10 @@ public struct AntigravityRootContainerView: View {
         fromCurrentProgress: Bool,
         initialVelocity: CGFloat = 0.0
     ) {
-        drawerAnimationGeneration &+= 1
-        let gen = drawerAnimationGeneration
+        drawerMotion.idlePrewarmTask?.cancel()
+        drawerMotion.idlePrewarmTask = nil
+        drawerMotion.animationGeneration &+= 1
+        let gen = drawerMotion.animationGeneration
         drawerMotion.targetPresented = true
         drawerMotion.isAnimatingClose = false
         if !drawerMotion.isMounted {
@@ -840,26 +852,36 @@ public struct AntigravityRootContainerView: View {
             mountTransaction.disablesAnimations = true
             withTransaction(mountTransaction) {
                 drawerMotion.progress = 0.0
+                drawerMotion.isSettledClosed = false
                 drawerMotion.isMounted = true
             }
             Task { @MainActor in
-                guard drawerAnimationGeneration == gen,
+                guard drawerMotion.animationGeneration == gen,
                       store.isSidebarPresented,
                       !drawerMotion.isDragging else { return }
                 withAnimation(AntigravityMotion.drawerOpen(reduceMotion: reduceMotion)) {
                     drawerMotion.progress = 1.0
                 }
             }
-        } else if fromCurrentProgress || drawerMotion.progress < 0.999 {
-            let animation = abs(initialVelocity) > 0.05
-                ? AntigravityMotion.drawerSettle(
-                    initialVelocity: initialVelocity,
-                    isClosing: false,
-                    reduceMotion: reduceMotion
-                )
-                : AntigravityMotion.drawerOpen(reduceMotion: reduceMotion)
-            withAnimation(animation) {
-                drawerMotion.progress = 1.0
+        } else {
+            if drawerMotion.isSettledClosed {
+                var revealTransaction = Transaction()
+                revealTransaction.disablesAnimations = true
+                withTransaction(revealTransaction) {
+                    drawerMotion.isSettledClosed = false
+                }
+            }
+            if fromCurrentProgress || drawerMotion.progress < 0.999 {
+                let animation = abs(initialVelocity) > 0.05
+                    ? AntigravityMotion.drawerSettle(
+                        initialVelocity: initialVelocity,
+                        isClosing: false,
+                        reduceMotion: reduceMotion
+                    )
+                    : AntigravityMotion.drawerOpen(reduceMotion: reduceMotion)
+                withAnimation(animation) {
+                    drawerMotion.progress = 1.0
+                }
             }
         }
     }
@@ -868,21 +890,22 @@ public struct AntigravityRootContainerView: View {
         drawerMotion.targetPresented = false
         guard drawerMotion.isMounted else {
             drawerMotion.isAnimatingClose = false
+            drawerMotion.isSettledClosed = true
             return
         }
         // Never clip an already-running close animation if a redundant close signal arrives.
         if drawerMotion.isAnimatingClose && drawerMotion.progress <= 0.001 {
             return
         }
-        drawerAnimationGeneration &+= 1
-        let gen = drawerAnimationGeneration
+        drawerMotion.animationGeneration &+= 1
+        let gen = drawerMotion.animationGeneration
         if drawerMotion.progress <= 0.001 {
             drawerMotion.isAnimatingClose = false
-            var unmountTransaction = Transaction()
-            unmountTransaction.disablesAnimations = true
-            withTransaction(unmountTransaction) {
-                drawerMotion.isMounted = false
+            var settleTransaction = Transaction()
+            settleTransaction.disablesAnimations = true
+            withTransaction(settleTransaction) {
                 drawerMotion.progress = 0.0
+                drawerMotion.isSettledClosed = true
             }
             return
         }
@@ -897,48 +920,54 @@ public struct AntigravityRootContainerView: View {
         withAnimation(animation) {
             drawerMotion.progress = 0.0
         } completion: {
-            if drawerAnimationGeneration == gen
+            if drawerMotion.animationGeneration == gen
                 && !store.isSidebarPresented
                 && !drawerMotion.isDragging
                 && drawerMotion.progress <= 0.001 {
                 drawerMotion.isAnimatingClose = false
-                var unmountTransaction = Transaction()
-                unmountTransaction.disablesAnimations = true
-                withTransaction(unmountTransaction) {
-                    drawerMotion.isMounted = false
+                var settleTransaction = Transaction()
+                settleTransaction.disablesAnimations = true
+                withTransaction(settleTransaction) {
                     drawerMotion.progress = 0.0
+                    drawerMotion.isSettledClosed = true
                 }
             }
         }
-        // Generous safety fallback unmount only after the spring has fully settled so it never clips motion.
+        // Generous safety fallback settle only after the spring has fully settled so it never clips motion.
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(520))
-            guard drawerAnimationGeneration == gen,
+            guard drawerMotion.animationGeneration == gen,
                   !store.isSidebarPresented,
                   !drawerMotion.isDragging,
-                  drawerMotion.isMounted else { return }
+                  drawerMotion.isMounted,
+                  !drawerMotion.isSettledClosed else { return }
             drawerMotion.isAnimatingClose = false
-            var unmountTransaction = Transaction()
-            unmountTransaction.disablesAnimations = true
-            withTransaction(unmountTransaction) {
-                drawerMotion.isMounted = false
+            var settleTransaction = Transaction()
+            settleTransaction.disablesAnimations = true
+            withTransaction(settleTransaction) {
                 drawerMotion.progress = 0.0
+                drawerMotion.isSettledClosed = true
             }
         }
     }
 
     private func handleSidebarDragBegan(_ startProgress: CGFloat) {
-        if drawerDragSignpost == nil {
-            drawerDragSignpost = AntigravityPerfSignpost.begin(AntigravityPerfSignpost.drawerDragSession)
+        drawerMotion.idlePrewarmTask?.cancel()
+        drawerMotion.idlePrewarmTask = nil
+        if drawerMotion.dragSignpost == nil {
+            drawerMotion.dragSignpost = AntigravityPerfSignpost.begin(AntigravityPerfSignpost.drawerDragSession)
         }
         dismissKeyboard()
-        drawerAnimationGeneration &+= 1
+        drawerMotion.animationGeneration &+= 1
         drawerMotion.isAnimatingClose = false
         drawerMotion.isDragging = true
-        if !drawerMotion.isMounted {
-            var mountTransaction = Transaction()
-            mountTransaction.disablesAnimations = true
-            withTransaction(mountTransaction) {
+        var beginTransaction = Transaction()
+        beginTransaction.disablesAnimations = true
+        withTransaction(beginTransaction) {
+            if drawerMotion.isSettledClosed {
+                drawerMotion.isSettledClosed = false
+            }
+            if !drawerMotion.isMounted {
                 drawerMotion.progress = startProgress
                 drawerMotion.isMounted = true
             }
@@ -957,13 +986,14 @@ public struct AntigravityRootContainerView: View {
     private func handleSidebarDragEnded(
         shouldOpen: Bool,
         horizontalVelocityPtPerSec: CGFloat,
-        drawerWidthPt: CGFloat
+        drawerWidthPt: CGFloat,
+        releaseProgress: CGFloat
     ) {
-        if let activeSignpost = drawerDragSignpost {
+        if let activeSignpost = drawerMotion.dragSignpost {
             AntigravityPerfSignpost.end(AntigravityPerfSignpost.drawerDragSession, activeSignpost)
-            drawerDragSignpost = nil
+            drawerMotion.dragSignpost = nil
         }
-        let currentProgress = min(max(drawerMotion.progress, 0.0), 1.0)
+        let currentProgress = min(max(releaseProgress, 0.0), 1.0)
         let targetProgress: CGFloat = shouldOpen ? 1.0 : 0.0
         let springVelocity = AntigravityMotion.normalizedDrawerSpringVelocity(
             horizontalVelocityPtPerSec: horizontalVelocityPtPerSec,
@@ -1440,8 +1470,33 @@ private final class SidebarDrawerMotionState {
     var progress: CGFloat = 0.0
     var isMounted: Bool = false
     var isDragging: Bool = false
+    /// True once the kept-alive drawer has finished closing (or during idle prewarm) so the
+    /// offscreen subtree is hidden from rendering, hit-testing, and accessibility without unmounting.
+    var isSettledClosed: Bool = true
     @ObservationIgnored var targetPresented: Bool = false
     @ObservationIgnored var isAnimatingClose: Bool = false
+    @ObservationIgnored var animationGeneration: UInt64 = 0
+    @ObservationIgnored var dragSignpost: AntigravityPerfSignpost.IntervalState? = nil
+    @ObservationIgnored var idlePrewarmTask: Task<Void, Never>? = nil
+}
+
+/// GPU-only horizontal translation modifier that preserves SwiftUI spring interpolation
+/// via `Animatable` without mutating layout geometry or triggering descendant `GeometryReader`,
+/// `onGeometryChange`, or `UINavigationController.__viewWillLayoutSubviews` passes at 120Hz.
+private struct VisualHorizontalSlideModifier: ViewModifier, Animatable {
+    var offsetX: CGFloat
+
+    var animatableData: CGFloat {
+        get { offsetX }
+        set { offsetX = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        let currentOffsetX = offsetX
+        content.visualEffect { effect, _ in
+            effect.offset(x: currentOffsetX)
+        }
+    }
 }
 
 private struct SidebarDrawerParallaxModifier: ViewModifier {
@@ -1454,33 +1509,34 @@ private struct SidebarDrawerParallaxModifier: ViewModifier {
         let xOffset: CGFloat = motion.isMounted
             ? (layoutDirection == .rightToLeft ? -1.0 : 1.0) * clamped * parallaxPt
             : 0.0
-        content.offset(x: xOffset)
+        content.modifier(VisualHorizontalSlideModifier(offsetX: xOffset))
     }
 }
 
 private struct SidebarDrawerOverlayMountHost<PanelContent: View>: View {
+    let store: AntigravitySessionStore
     let motion: SidebarDrawerMotionState
-    let isSidebarPresented: Bool
     let drawerWidth: CGFloat
     let layoutDirection: LayoutDirection
     let colorScheme: ColorScheme
     let designProfile: AntigravityDesignProfile
     let onTapScrim: () -> Void
-    @ViewBuilder let panelContent: () -> PanelContent
+    @ViewBuilder let panelContent: (Bool) -> PanelContent
 
     var body: some View {
         if motion.isMounted {
+            let isPanelVisible = store.isSidebarPresented || motion.isDragging
             ZStack(alignment: .leading) {
                 SidebarDrawerScrimView(
+                    store: store,
                     motion: motion,
-                    isSidebarPresented: isSidebarPresented,
                     colorScheme: colorScheme,
                     designProfile: designProfile,
                     onTapScrim: onTapScrim
                 )
                 .zIndex(49)
 
-                panelContent()
+                panelContent(isPanelVisible)
                     .frame(width: drawerWidth)
                     .frame(maxHeight: .infinity)
                     .background {
@@ -1494,8 +1550,8 @@ private struct SidebarDrawerOverlayMountHost<PanelContent: View>: View {
                     .ignoresSafeArea(.keyboard, edges: .bottom)
                     .modifier(
                         SidebarDrawerPanelSlideModifier(
+                            store: store,
                             motion: motion,
-                            isSidebarPresented: isSidebarPresented,
                             drawerWidth: drawerWidth,
                             layoutDirection: layoutDirection
                         )
@@ -1509,19 +1565,23 @@ private struct SidebarDrawerOverlayMountHost<PanelContent: View>: View {
 }
 
 private struct SidebarDrawerScrimView: View {
+    let store: AntigravitySessionStore
     let motion: SidebarDrawerMotionState
-    let isSidebarPresented: Bool
     let colorScheme: ColorScheme
     let designProfile: AntigravityDesignProfile
     let onTapScrim: () -> Void
 
     var body: some View {
         let clampedProgress = min(max(motion.progress, 0.0), 1.0)
+        let isInteractive = !motion.isSettledClosed
+            && (store.isSidebarPresented || motion.isDragging)
+            && clampedProgress > 0.01
         Color.black.opacity(designProfile.drawerScrimOpacity(for: colorScheme))
             .ignoresSafeArea()
-            .opacity(clampedProgress)
+            .opacity(motion.isSettledClosed ? 0.0 : clampedProgress)
             .contentShape(Rectangle())
-            .allowsHitTesting((isSidebarPresented || motion.isDragging) && clampedProgress > 0.01)
+            .allowsHitTesting(isInteractive)
+            .accessibilityHidden(motion.isSettledClosed)
             .onTapGesture(perform: onTapScrim)
             .accessibilityIdentifier("sidebar-drawer-scrim")
     }
@@ -1556,14 +1616,14 @@ private struct SidebarDrawerShadowBackdropView: View {
                 .offset(x: isRTL ? -24 : 24)
                 .ignoresSafeArea(edges: .vertical)
             }
-            .opacity(clampedProgress)
+            .opacity(motion.isSettledClosed ? 0.0 : clampedProgress)
             .allowsHitTesting(false)
     }
 }
 
 private struct SidebarDrawerPanelSlideModifier: ViewModifier {
+    let store: AntigravitySessionStore
     let motion: SidebarDrawerMotionState
-    let isSidebarPresented: Bool
     let drawerWidth: CGFloat
     let layoutDirection: LayoutDirection
 
@@ -1571,9 +1631,77 @@ private struct SidebarDrawerPanelSlideModifier: ViewModifier {
         let clampedProgress = min(max(motion.progress, 0.0), 1.0)
         let slideOriginX: CGFloat = (layoutDirection == .rightToLeft ? drawerWidth : -drawerWidth)
         let dragOffsetX: CGFloat = slideOriginX * (1.0 - clampedProgress)
+        let isInteractive = !motion.isSettledClosed
+            && (store.isSidebarPresented || motion.isDragging)
+            && clampedProgress > 0.01
         content
-            .offset(x: dragOffsetX)
-            .allowsHitTesting((isSidebarPresented || motion.isDragging) && clampedProgress > 0.01)
+            .modifier(VisualHorizontalSlideModifier(offsetX: dragOffsetX))
+            .opacity(motion.isSettledClosed ? 0.0 : 1.0)
+            .allowsHitTesting(isInteractive)
+            .accessibilityHidden(motion.isSettledClosed)
+    }
+}
+
+/// Zero-size leaf observer that isolates `store.isSidebarPresented` tracking from
+/// `AntigravityRootContainerView.pairedShellView` so toggling the drawer never re-evaluates
+/// `AgentsHomeViewController`, `ChatComposerView`, or `TextViewAdaptor`.
+private struct SidebarDrawerPresentationObserverView: View {
+    let store: AntigravitySessionStore
+    let onPresentedChanged: (Bool) -> Void
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .onChange(of: store.isSidebarPresented) { _, isPresented in
+                onPresentedChanged(isPresented)
+            }
+    }
+}
+
+/// Isolated top notice overlay so `store.isSidebarPresented` and `store.compatibilityNoticeText`
+/// changes only invalidate the banner overlay instead of the root shell container.
+private struct ShellCompatibilityNoticeOverlay: View {
+    let store: AntigravitySessionStore
+    let lang: AppLanguage
+    let reduceMotion: Bool
+
+    var body: some View {
+        let trimmedNotice = store.compatibilityNoticeText?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let visibleNotice = (!store.isVerificationMode && !store.isSidebarPresented && trimmedNotice?.isEmpty == false)
+            ? trimmedNotice
+            : nil
+
+        ZStack(alignment: .top) {
+            if let notice = visibleNotice {
+                AntigravityTopNoticeBanner(
+                    message: notice,
+                    revision: store.compatibilityNoticeRevision,
+                    dismissAccessibilityLabel: lang.t("Dismiss notice", "关闭提示"),
+                    onDismiss: {
+                        withAnimation(AntigravityMotion.disclosure(reduceMotion: reduceMotion)) {
+                            store.dismissCompatibilityNotice()
+                        }
+                    },
+                    onAutoDismiss: { finishedRevision in
+                        withAnimation(AntigravityMotion.disclosure(reduceMotion: reduceMotion)) {
+                            store.dismissCompatibilityNotice(matchingRevision: finishedRevision)
+                        }
+                    }
+                )
+                .padding(.horizontal, 14)
+                .padding(.top, AntigravityTopNoticeBanner.defaultTopBarClearancePt)
+                .transition(
+                    reduceMotion
+                        ? .opacity
+                        : .move(edge: .top).combined(with: .opacity)
+                )
+            }
+        }
+        .animation(
+            AntigravityMotion.disclosure(reduceMotion: reduceMotion),
+            value: visibleNotice != nil
+        )
     }
 }
 
@@ -1643,7 +1771,7 @@ private final class SidebarDrawerGestureHandler: NSObject, UIGestureRecognizerDe
     var currentProgress: (@MainActor () -> CGFloat)?
     var onDragBegan: (@MainActor (CGFloat) -> Void)?
     var onDragChanged: (@MainActor (CGFloat) -> Void)?
-    var onDragEnded: (@MainActor (Bool, CGFloat, CGFloat) -> Void)?
+    var onDragEnded: (@MainActor (Bool, CGFloat, CGFloat, CGFloat) -> Void)?
 
     override init() {
         super.init()
@@ -1711,7 +1839,6 @@ private final class SidebarDrawerGestureHandler: NSObject, UIGestureRecognizerDe
                     drawerWidth: Double(drawerWidth)
                 )
             )
-            onDragChanged?(progress)
             let shouldOpen = SidebarDrawerGestureMath.shouldOpenAfterRelease(
                 startProgress: Double(dragStartProgress),
                 currentProgress: Double(progress),
@@ -1719,11 +1846,12 @@ private final class SidebarDrawerGestureHandler: NSObject, UIGestureRecognizerDe
                 velocityX: Double(vx)
             )
             trackedScrollPans.removeAll()
-            onDragEnded?(shouldOpen, vx, drawerWidth)
+            onDragEnded?(shouldOpen, vx, drawerWidth, progress)
 
         case .cancelled, .failed:
+            let fallbackProgress = currentProgress?() ?? dragStartProgress
             trackedScrollPans.removeAll()
-            onDragEnded?(dragStartProgress >= 0.5, 0.0, drawerWidth)
+            onDragEnded?(dragStartProgress >= 0.5, 0.0, drawerWidth, fallbackProgress)
 
         default:
             break
@@ -1916,6 +2044,32 @@ private final class SidebarDrawerGestureHandler: NSObject, UIGestureRecognizerDe
     }
 }
 
+/// Leaf wrapper isolating `store.isSidebarPresented` reads from `pairedShellView`
+/// when synchronizing `SidebarDrawerGestureInstaller`.
+private struct SidebarDrawerGestureHostView: View {
+    let store: AntigravitySessionStore
+    let handler: SidebarDrawerGestureHandler
+    let isExpandedWorkbench: Bool
+    let canOpenBySwipe: Bool
+    let currentProgress: @MainActor () -> CGFloat
+    let onDragBegan: @MainActor (CGFloat) -> Void
+    let onDragChanged: @MainActor (CGFloat) -> Void
+    let onDragEnded: @MainActor (Bool, CGFloat, CGFloat, CGFloat) -> Void
+
+    var body: some View {
+        SidebarDrawerGestureInstaller(
+            handler: handler,
+            isDrawerOpen: !isExpandedWorkbench && store.isSidebarPresented,
+            canOpenBySwipe: !isExpandedWorkbench && canOpenBySwipe,
+            currentProgress: currentProgress,
+            onDragBegan: onDragBegan,
+            onDragChanged: onDragChanged,
+            onDragEnded: onDragEnded
+        )
+        .frame(width: 0, height: 0)
+    }
+}
+
 private struct SidebarDrawerGestureInstaller: UIViewControllerRepresentable {
     let handler: SidebarDrawerGestureHandler
     let isDrawerOpen: Bool
@@ -1923,7 +2077,7 @@ private struct SidebarDrawerGestureInstaller: UIViewControllerRepresentable {
     let currentProgress: @MainActor () -> CGFloat
     let onDragBegan: @MainActor (CGFloat) -> Void
     let onDragChanged: @MainActor (CGFloat) -> Void
-    let onDragEnded: @MainActor (Bool, CGFloat, CGFloat) -> Void
+    let onDragEnded: @MainActor (Bool, CGFloat, CGFloat, CGFloat) -> Void
 
     func makeUIViewController(context: Context) -> SidebarDrawerGestureAnchorViewController {
         syncHandler()

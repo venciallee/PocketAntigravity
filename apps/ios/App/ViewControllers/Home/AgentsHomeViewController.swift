@@ -1787,10 +1787,9 @@ public struct AgentsSidebarDrawerPanelView: View {
     @State private var renameDraftTitle: String = ""
     @State private var deleteTargetRow: DrawerConversationRow? = nil
     @State private var copiedFeedbackMessage: String? = nil
-    @State private var copiedFeedbackTask: Task<Void, Never>? = nil
     @State private var stickyTracker = DrawerStickyTracker()
     @State private var preloadCoalescer = DrawerScrollPreloadCoalescer()
-    @State private var drawerOpenSideEffectTask: Task<Void, Never>? = nil
+    @State private var sideEffectState = DrawerPanelSideEffectState()
     @State private var cachedLiveSnapshot: DrawerSidebarSnapshot? = nil
 
     private static let drawerContentCoordinateSpace = "drawer-scroll-content"
@@ -2451,11 +2450,11 @@ public struct AgentsSidebarDrawerPanelView: View {
         #if canImport(UIKit)
         UIPasteboard.general.string = trimmed
         #endif
-        copiedFeedbackTask?.cancel()
+        sideEffectState.copiedFeedbackTask?.cancel()
         withAnimation(.easeOut(duration: 0.16)) {
             copiedFeedbackMessage = lang.t("Copied \(label)", "已复制\(label)")
         }
-        copiedFeedbackTask = Task { @MainActor in
+        sideEffectState.copiedFeedbackTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(1600))
             guard !Task.isCancelled else { return }
             withAnimation(.easeIn(duration: 0.18)) {
@@ -2469,9 +2468,12 @@ public struct AgentsSidebarDrawerPanelView: View {
             ? Color.white.opacity(0.07)
             : Color.black.opacity(0.045)
         let trailingHairlineWidth = 1.0 / max(displayScale, 1.0)
-        let shouldDeferLiveSnapshot = usesLiveData && !store.isVerificationMode && store.summaries.count > 40
+        // While the keep-alive drawer is hidden offscreen, pause live snapshot observation so
+        // background sync ticks never recompute drawer list sections until the drawer becomes visible.
+        let pauseSnapshotUpdates = !isVisible && usesLiveData && !store.isVerificationMode
+        let shouldDeferLiveSnapshot = !pauseSnapshotUpdates && usesLiveData && !store.isVerificationMode && store.summaries.count > 40
         let liveSnapshotTaskKey: Int = {
-            guard shouldDeferLiveSnapshot else { return 0 }
+            guard !pauseSnapshotUpdates && shouldDeferLiveSnapshot else { return 0 }
             var hasher = Hasher()
             hasher.combine(store.summaries.count)
             hasher.combine(store.summaries.first?.cascadeId)
@@ -2564,9 +2566,21 @@ public struct AgentsSidebarDrawerPanelView: View {
                 .padding(.bottom, 10)
             }
 
-            let sections = shouldDeferLiveSnapshot
-                ? (cachedLiveSnapshot ?? DrawerSidebarSnapshot(pinned: [], projects: [], recents: [], flat: []))
-                : computeSidebarSnapshot()
+            let sections: DrawerSidebarSnapshot = {
+                if pauseSnapshotUpdates {
+                    return cachedLiveSnapshot
+                        ?? sideEffectState.lastRenderedSnapshot
+                        ?? DrawerSidebarSnapshot(pinned: [], projects: [], recents: [], flat: [])
+                }
+                if shouldDeferLiveSnapshot {
+                    return cachedLiveSnapshot
+                        ?? sideEffectState.lastRenderedSnapshot
+                        ?? DrawerSidebarSnapshot(pinned: [], projects: [], recents: [], flat: [])
+                }
+                let snapshot = computeSidebarSnapshot()
+                sideEffectState.lastRenderedSnapshot = snapshot
+                return snapshot
+            }()
             let pinnedRows = sections.pinned
             let groupBy = store.displayOptions.groupBy
             let pinnedProjectGroups = (store.displayOptions.archivedOnly || groupBy == .none)
@@ -2968,28 +2982,47 @@ public struct AgentsSidebarDrawerPanelView: View {
         .onAppear {
             if isVisible {
                 scheduleDrawerOpenSideEffects(includeOfflineRecovery: store.isSidebarPresented)
+            } else if usesLiveData && !store.isVerificationMode && cachedLiveSnapshot == nil {
+                // Idle keep-alive prewarm: populate the initial snapshot once offscreen so the
+                // very first drawer open renders rows immediately without firing network refreshes.
+                sideEffectState.prewarmSnapshotTask?.cancel()
+                sideEffectState.prewarmSnapshotTask = Task { @MainActor in
+                    await Task.yield()
+                    guard !Task.isCancelled, cachedLiveSnapshot == nil else { return }
+                    let snapshot = computeSidebarSnapshot()
+                    sideEffectState.lastRenderedSnapshot = snapshot
+                    cachedLiveSnapshot = snapshot
+                }
             }
         }
-        .onChange(of: store.isSidebarPresented) { _, presented in
-            if presented {
+        .onChange(of: isVisible) { _, visible in
+            if visible {
+                sideEffectState.prewarmSnapshotTask?.cancel()
+                sideEffectState.prewarmSnapshotTask = nil
                 scheduleDrawerOpenSideEffects(includeOfflineRecovery: true)
             } else {
-                drawerOpenSideEffectTask?.cancel()
-                drawerOpenSideEffectTask = nil
+                sideEffectState.openSideEffectTask?.cancel()
+                sideEffectState.openSideEffectTask = nil
                 preloadCoalescer.reset()
                 stickyTracker.reset()
             }
         }
         .onDisappear {
-            drawerOpenSideEffectTask?.cancel()
-            drawerOpenSideEffectTask = nil
+            sideEffectState.openSideEffectTask?.cancel()
+            sideEffectState.openSideEffectTask = nil
+            sideEffectState.copiedFeedbackTask?.cancel()
+            sideEffectState.copiedFeedbackTask = nil
+            sideEffectState.prewarmSnapshotTask?.cancel()
+            sideEffectState.prewarmSnapshotTask = nil
             preloadCoalescer.reset()
         }
         .onChange(of: searchQuery) { _, _ in
             stickyTracker.reset()
         }
         .task(id: liveSnapshotTaskKey) { @MainActor in
-            guard shouldDeferLiveSnapshot else { return }
+            guard shouldDeferLiveSnapshot,
+                  liveSnapshotTaskKey != 0,
+                  sideEffectState.lastComputedSnapshotKey != liveSnapshotTaskKey else { return }
             if !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 try? await Task.sleep(for: .milliseconds(100))
                 guard !Task.isCancelled else { return }
@@ -2998,7 +3031,10 @@ public struct AgentsSidebarDrawerPanelView: View {
                 await Task.yield()
                 guard !Task.isCancelled else { return }
             }
-            cachedLiveSnapshot = computeSidebarSnapshot()
+            let snapshot = computeSidebarSnapshot()
+            sideEffectState.lastRenderedSnapshot = snapshot
+            sideEffectState.lastComputedSnapshotKey = liveSnapshotTaskKey
+            cachedLiveSnapshot = snapshot
         }
     }
 
@@ -3711,13 +3747,13 @@ public struct AgentsSidebarDrawerPanelView: View {
     /// so interactive swipe frames never compete with `scheduleConversationPreload()` or redundant
     /// full-list refreshes when the summary push stream is already healthy.
     private func scheduleDrawerOpenSideEffects(includeOfflineRecovery: Bool) {
-        drawerOpenSideEffectTask?.cancel()
+        sideEffectState.openSideEffectTask?.cancel()
         if store.isVerificationMode {
             store.scheduleConversationPreload()
             if includeOfflineRecovery {
                 store.triggerPassiveOfflineRecoveryIfNeeded()
             }
-            drawerOpenSideEffectTask = Task { @MainActor in
+            sideEffectState.openSideEffectTask = Task { @MainActor in
                 await store.refreshAvailableRelayHostsIfStale(minIntervalSeconds: 5.0, verifyEndToEnd: false)
                 guard !Task.isCancelled else { return }
                 _ = await store.refreshConversationsForDrawerIfNeeded(minIntervalSeconds: 8.0)
@@ -3725,7 +3761,7 @@ public struct AgentsSidebarDrawerPanelView: View {
             return
         }
         preloadCoalescer.setPresentationSettling(true) { _ in }
-        drawerOpenSideEffectTask = Task { @MainActor in
+        sideEffectState.openSideEffectTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(450))
             guard !Task.isCancelled, store.isSidebarPresented else { return }
             preloadCoalescer.setPresentationSettling(false) { ids in
@@ -3754,6 +3790,17 @@ public struct AgentsSidebarDrawerPanelView: View {
             }
         }
     }
+}
+
+/// Non-observed reference container for drawer panel background tasks and snapshot bookkeeping
+/// so cancelling/replacing tasks never triggers redundant SwiftUI transactions.
+@MainActor
+private final class DrawerPanelSideEffectState {
+    var openSideEffectTask: Task<Void, Never>?
+    var copiedFeedbackTask: Task<Void, Never>?
+    var prewarmSnapshotTask: Task<Void, Never>?
+    var lastComputedSnapshotKey: Int?
+    var lastRenderedSnapshot: DrawerSidebarSnapshot?
 }
 
 /// Leaf badge isolating `store.isDrawerSyncing` so sync-start/finish toggles never
