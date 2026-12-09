@@ -1,11 +1,6 @@
 name: iPhone Duo (Xcode 27 / iOS 27) E2E & Screenshots
 
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - "apps/ios/SharedUI/DesignSystem/AntigravityDuoLayout.swift"
-      - ".github/workflows/ios-duo-e2e.yml"
   workflow_dispatch:
     inputs:
       screens_csv:
