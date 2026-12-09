@@ -1,7 +1,6 @@
 package dev.antigravity.android.ui.pairing
 
 import android.Manifest
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -53,7 +52,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.FlashlightOff
 import androidx.compose.material.icons.rounded.FlashlightOn
 import androidx.compose.material.icons.rounded.PhotoLibrary
@@ -296,7 +294,7 @@ fun RemoteControlQrScannerDialog(
                         .background(colors.sheetHandle),
                 )
 
-                // Header Row: Circular Close · Concise Title · Capsule Paste
+                // Header Row: Circular Close · Concise Title
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -328,45 +326,7 @@ fun RemoteControlQrScannerDialog(
                         color = colors.inkReading,
                     )
 
-                    Surface(
-                        onClick = {
-                            val mgr = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                            val pasted = mgr?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
-                            if (pasted.isNotEmpty()) {
-                                linkText = pasted
-                                handleDetectedQr(pasted)
-                            } else {
-                                scannerErrorMessage = if (isChinese) "剪贴板为空。" else "Clipboard is empty."
-                            }
-                        },
-                        shape = CircleShape,
-                        color = colors.surfaceCard,
-                        border = BorderStroke(1.dp, colors.cardBorder),
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = 36.dp)
-                            .testTag("btn-paste-remote-link"),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.ContentPaste,
-                                contentDescription = null,
-                                tint = colors.accentPeriwinkle,
-                                modifier = Modifier.size(14.dp),
-                            )
-                            Text(
-                                text = tr("Paste", "粘贴"),
-                                style = MaterialTheme.typography.labelLarge.copy(
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                ),
-                                color = colors.accentPeriwinkle,
-                            )
-                        }
-                    }
+                    Spacer(modifier = Modifier.size(38.dp))
                 }
 
                 // Viewfinder Card (Live CameraX with Autofocus OR Clean Fallback)

@@ -4828,7 +4828,7 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("dialog-remote-control-link").assertIsDisplayed()
         composeRule.onNodeWithTag("qr-camera-viewfinder").assertIsDisplayed()
         composeRule.onNodeWithTag("btn-qr-pick-photo").assertIsDisplayed()
-        composeRule.onNodeWithTag("btn-paste-remote-link").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("btn-paste-remote-link").fetchSemanticsNodes().size)
         composeRule.onNodeWithTag("input-remote-control-link").assertIsDisplayed()
         composeRule.onNodeWithTag("btn-submit-remote-link").assertIsDisplayed()
     }

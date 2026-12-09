@@ -1483,7 +1483,7 @@ private final class SidebarDrawerMotionState {
 /// GPU-only horizontal translation modifier that preserves SwiftUI spring interpolation
 /// via `Animatable` without mutating layout geometry or triggering descendant `GeometryReader`,
 /// `onGeometryChange`, or `UINavigationController.__viewWillLayoutSubviews` passes at 120Hz.
-private struct VisualHorizontalSlideModifier: ViewModifier, Animatable {
+nonisolated private struct VisualHorizontalSlideModifier: ViewModifier, Animatable {
     var offsetX: CGFloat
 
     var animatableData: CGFloat {
@@ -1491,6 +1491,7 @@ private struct VisualHorizontalSlideModifier: ViewModifier, Animatable {
         set { offsetX = newValue }
     }
 
+    @MainActor
     func body(content: Content) -> some View {
         let currentOffsetX = offsetX
         content.visualEffect { effect, _ in

@@ -1902,6 +1902,17 @@ public struct AgentsSidebarDrawerPanelView: View {
         let flat: [DrawerConversationRow]
     }
 
+    /// Non-observed reference container for drawer panel background tasks and snapshot bookkeeping
+    /// so cancelling/replacing tasks never triggers redundant SwiftUI transactions.
+    @MainActor
+    private final class DrawerPanelSideEffectState {
+        var openSideEffectTask: Task<Void, Never>?
+        var copiedFeedbackTask: Task<Void, Never>?
+        var prewarmSnapshotTask: Task<Void, Never>?
+        var lastComputedSnapshotKey: Int?
+        var lastRenderedSnapshot: DrawerSidebarSnapshot?
+    }
+
     /// One row of the drawer's single flat `LazyVStack`. Nesting lazy stacks inside the outer one collapses
     /// SwiftUI lazy virtualization on iOS 18+ and blanks the viewport while scrolling long lists.
     private enum DrawerFlatEntry: Identifiable {
@@ -3854,17 +3865,6 @@ public struct AgentsSidebarDrawerPanelView: View {
             }
         }
     }
-}
-
-/// Non-observed reference container for drawer panel background tasks and snapshot bookkeeping
-/// so cancelling/replacing tasks never triggers redundant SwiftUI transactions.
-@MainActor
-private final class DrawerPanelSideEffectState {
-    var openSideEffectTask: Task<Void, Never>?
-    var copiedFeedbackTask: Task<Void, Never>?
-    var prewarmSnapshotTask: Task<Void, Never>?
-    var lastComputedSnapshotKey: Int?
-    var lastRenderedSnapshot: DrawerSidebarSnapshot?
 }
 
 /// Leaf badge isolating `store.isDrawerSyncing` so sync-start/finish toggles never
