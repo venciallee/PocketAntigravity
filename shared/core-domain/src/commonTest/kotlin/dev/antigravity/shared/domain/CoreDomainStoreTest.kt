@@ -10375,10 +10375,11 @@ class CoreDomainStoreTest {
             }
 
             val coordinator = AntigravityCoreCoordinator(
-                scope = this,
                 projectionStorage = InMemoryProjectionStorage(),
                 preferencesStore = InMemoryPreferencesStore(),
                 secretStore = InMemorySecretStore(),
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
                 clientFactory = { host, csrf, cookie, authUser, resolvedUuid, relayApiKey, tlsConfig ->
                     AntigravityKmpRpcClient(
                         host = host,
