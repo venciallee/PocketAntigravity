@@ -1,4 +1,5 @@
 import Observation
+import os
 import XCTest
 @testable import AntigravityData
 
@@ -13,11 +14,11 @@ final class SyncRelayHostsBatchTests: XCTestCase {
             RelayInstanceInfo(uuid: "relay-uuid-3", name: "Linux-Build", version: "v2.32.0", status: .connected)
         ]
 
-        var hostsChangeCount = 0
+        let hostsChangeCount = OSAllocatedUnfairLock(initialState: 0)
         withObservationTracking {
             _ = store.hosts
         } onChange: {
-            hostsChangeCount += 1
+            hostsChangeCount.withLock { $0 += 1 }
         }
 
         store.syncRelayInstancesToHosts(
@@ -27,31 +28,31 @@ final class SyncRelayHostsBatchTests: XCTestCase {
             persistKeychainIfChanged: false
         )
 
-        XCTAssertEqual(hostsChangeCount, 1, "Multiple relay instances should commit to `hosts` in a single batched write")
+        XCTAssertEqual(hostsChangeCount.withLock { $0 }, 1, "Multiple relay instances should commit to `hosts` in a single batched write")
         XCTAssertTrue(store.hosts.contains(where: { $0.instanceId == "relay-uuid-1" && $0.isOnline }))
         XCTAssertTrue(store.hosts.contains(where: { $0.instanceId == "relay-uuid-2" && $0.isOnline }))
         XCTAssertTrue(store.hosts.contains(where: { $0.instanceId == "relay-uuid-3" && $0.isOnline }))
         XCTAssertEqual(store.activeHost.instanceId, "relay-uuid-1")
 
         // Identical heartbeat snapshot must emit zero `@Observable` invalidations.
-        var heartbeatHostsChanged = false
-        var heartbeatActiveHostChanged = false
-        var heartbeatRelayListChanged = false
+        let heartbeatHostsChanged = OSAllocatedUnfairLock(initialState: false)
+        let heartbeatActiveHostChanged = OSAllocatedUnfairLock(initialState: false)
+        let heartbeatRelayListChanged = OSAllocatedUnfairLock(initialState: false)
 
         withObservationTracking {
             _ = store.hosts
         } onChange: {
-            heartbeatHostsChanged = true
+            heartbeatHostsChanged.withLock { $0 = true }
         }
         withObservationTracking {
             _ = store.activeHost
         } onChange: {
-            heartbeatActiveHostChanged = true
+            heartbeatActiveHostChanged.withLock { $0 = true }
         }
         withObservationTracking {
             _ = store.availableRelayInstances
         } onChange: {
-            heartbeatRelayListChanged = true
+            heartbeatRelayListChanged.withLock { $0 = true }
         }
 
         store.syncRelayInstancesToHosts(
@@ -61,16 +62,16 @@ final class SyncRelayHostsBatchTests: XCTestCase {
             persistKeychainIfChanged: false
         )
 
-        XCTAssertFalse(heartbeatHostsChanged, "Unchanged heartbeat must not invalidate `hosts`")
-        XCTAssertFalse(heartbeatActiveHostChanged, "Unchanged heartbeat must not invalidate `activeHost`")
-        XCTAssertFalse(heartbeatRelayListChanged, "Unchanged heartbeat must not invalidate `availableRelayInstances`")
+        XCTAssertFalse(heartbeatHostsChanged.withLock { $0 }, "Unchanged heartbeat must not invalidate `hosts`")
+        XCTAssertFalse(heartbeatActiveHostChanged.withLock { $0 }, "Unchanged heartbeat must not invalidate `activeHost`")
+        XCTAssertFalse(heartbeatRelayListChanged.withLock { $0 }, "Unchanged heartbeat must not invalidate `availableRelayInstances`")
 
         // Dropping a peer from the roster marks it offline in a single batched `hosts` write.
-        var offlineChangeCount = 0
+        let offlineChangeCount = OSAllocatedUnfairLock(initialState: 0)
         withObservationTracking {
             _ = store.hosts
         } onChange: {
-            offlineChangeCount += 1
+            offlineChangeCount.withLock { $0 += 1 }
         }
 
         store.syncRelayInstancesToHosts(
@@ -80,7 +81,7 @@ final class SyncRelayHostsBatchTests: XCTestCase {
             persistKeychainIfChanged: false
         )
 
-        XCTAssertEqual(offlineChangeCount, 1)
+        XCTAssertEqual(offlineChangeCount.withLock { $0 }, 1)
         XCTAssertEqual(store.hosts.first(where: { $0.instanceId == "relay-uuid-3" })?.isOnline, false)
     }
 }
