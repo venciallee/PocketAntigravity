@@ -160,14 +160,20 @@ class ProjectRenameSyncTest {
 
     @Test
     fun nonAuthoritativeWorkspaceHandshakePreservesCachedLocalProjects() = runTest {
+        val relayHost = RemoteHostInstance(
+            instanceId = "mac-relay-ws-01",
+            hostname = "MacBook-Dev",
+            channel = RemoteConnectionChannel.CLOUD_RELAY,
+            endpointUrl = "https://antigravity.google.com/r/mac-relay-ws-01",
+        )
         val store = ConversationSyncStore(
-            projectionStorage = NoopProjectionStorage(),
+            projectionStorage = InMemoryProjectionStorage(),
             scope = backgroundScope,
         )
 
         // 1. Seed two local projects (including a 0-conversation workspace) and a pinned conversation
         store.applyHandshake(
-            host = testHost,
+            host = relayHost,
             handshake = BackendHandshakeResult(
                 latencyMs = 20,
                 workspaces = listOf(
@@ -176,16 +182,16 @@ class ProjectRenameSyncTest {
                         displayName = "AlphaApp",
                         activeBranch = "main",
                         isCloud = false,
-                        originInstanceUuid = testHost.instanceId,
-                        originHostName = testHost.hostname,
+                        originInstanceUuid = relayHost.instanceId,
+                        originHostName = relayHost.hostname,
                     ),
                     WorkspaceInfo(
                         workspaceUri = "file:///Users/dev/workspace/ZeroConvRepo",
                         displayName = "ZeroConvRepo",
                         activeBranch = "main",
                         isCloud = false,
-                        originInstanceUuid = testHost.instanceId,
-                        originHostName = testHost.hostname,
+                        originInstanceUuid = relayHost.instanceId,
+                        originHostName = relayHost.hostname,
                     ),
                 ),
                 summaries = listOf(
@@ -200,15 +206,15 @@ class ProjectRenameSyncTest {
                         updatedAtEpochMs = 1_740_000_100_000L,
                         isPinned = true,
                         isCloud = false,
-                        originInstanceUuid = testHost.instanceId,
-                        originHostName = testHost.hostname,
+                        originInstanceUuid = relayHost.instanceId,
+                        originHostName = relayHost.hostname,
                         hasResolvedTitle = true,
                         hasAuthoritativeAnnotations = true,
                     ),
                 ),
-                succeededInstanceUuids = listOf(testHost.instanceId),
-                authoritativeSummaryInstanceUuids = listOf(testHost.instanceId),
-                authoritativeWorkspaceInstanceUuids = listOf(testHost.instanceId),
+                succeededInstanceUuids = listOf(relayHost.instanceId),
+                authoritativeSummaryInstanceUuids = listOf(relayHost.instanceId),
+                authoritativeWorkspaceInstanceUuids = listOf(relayHost.instanceId),
             ),
         )
         assertEquals(
@@ -220,7 +226,7 @@ class ProjectRenameSyncTest {
         //    and GetAllCascadeTrajectories failed (`authoritativeSummaryInstanceUuids = emptyList()`),
         //    while Jetbox snapshot delivered 1 active conversation.
         store.applyHandshake(
-            host = testHost,
+            host = relayHost,
             handshake = BackendHandshakeResult(
                 latencyMs = 25,
                 workspaces = emptyList(),
@@ -235,12 +241,12 @@ class ProjectRenameSyncTest {
                         stepCount = 2,
                         updatedAtEpochMs = 1_740_000_200_000L,
                         isCloud = false,
-                        originInstanceUuid = testHost.instanceId,
-                        originHostName = testHost.hostname,
+                        originInstanceUuid = relayHost.instanceId,
+                        originHostName = relayHost.hostname,
                         hasResolvedTitle = true,
                     ),
                 ),
-                succeededInstanceUuids = listOf(testHost.instanceId),
+                succeededInstanceUuids = listOf(relayHost.instanceId),
                 authoritativeSummaryInstanceUuids = emptyList(),
                 authoritativeWorkspaceInstanceUuids = emptyList(),
             ),
