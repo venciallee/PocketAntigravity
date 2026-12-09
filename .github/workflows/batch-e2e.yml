@@ -7,7 +7,7 @@ on:
     - cron: "0 2,4,6,8,10,12,14,16,18 * * *"
   push:
     branches: ["release/**"]
-    tags: ["v*", "release-*", "android-v*"]
+    tags: ["v*", "release-*"]
   release:
     types: [created, published, prereleased]
   workflow_dispatch:

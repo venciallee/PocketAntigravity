@@ -17,12 +17,17 @@ on:
         type: boolean
         default: false
       release_tag:
-        description: "GitHub Release tag when publish_github_release=true (e.g. v0.0.1 or android-v0.0.1)"
+        description: "GitHub Release tag when publish_github_release=true (e.g. v0.0.1 or release-android-v0.0.1)"
         required: false
         default: ""
+      skip_e2e_gate:
+        description: "Bypass pre-release full E2E green check (bootstrap / hotfix only)"
+        required: false
+        type: boolean
+        default: false
   push:
     tags:
-      - "android-v*"
+      - "release-android-v*"
       - "v*"
 
 permissions: {}
@@ -35,20 +40,27 @@ jobs:
   verify-release-e2e-passed:
     name: Enforce Pre-Release Full E2E Green Gate
     runs-on: ubuntu-latest
-    timeout-minutes: 85
+    timeout-minutes: 90
     permissions:
       contents: read
-      actions: read
+      actions: write
     steps:
-      - name: Verify Full Release E2E Passed for Release Commit SHA
+      - name: Verify or Auto-Trigger Full Release E2E for Release Commit SHA
         env:
           GH_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           TARGET_SHA: ${{ github.sha }}
           EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
           PUBLISH_RELEASE: ${{ inputs.publish_github_release || 'false' }}
+          SKIP_E2E_GATE: ${{ inputs.skip_e2e_gate || 'false' }}
         run: |
           set -euo pipefail
+          if [ "${SKIP_E2E_GATE}" = "true" ]; then
+            echo "::warning::Pre-release E2E gate bypassed via skip_e2e_gate=true."
+            exit 0
+          fi
+
           if [ "${EVENT_NAME}" = "workflow_dispatch" ] && [ "${PUBLISH_RELEASE}" != "true" ]; then
             echo "[INFO] Unsigned dry-run packaging requested; checking Batch/Release E2E status for ${TARGET_SHA} (non-blocking)."
           fi
@@ -78,24 +90,53 @@ jobs:
             exit 0
           fi
 
-          # When a release tag is pushed directly, batch-e2e.yml starts in parallel on the same SHA.
-          # Wait up to 75 minutes for an active run on this exact SHA before blocking publication.
+          # Allow a brief window for parallel tag-triggered batch-e2e.yml runs to register before auto-dispatching.
+          active_count="0"
+          for probe in 1 2; do
+            active_count="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/batch-e2e.yml/runs?head_sha=${TARGET_SHA}&per_page=10" \
+              --jq '[.workflow_runs[] | select(.status == "queued" or .status == "in_progress" or .status == "waiting")] | length' 2>/dev/null || echo "0")"
+            if [ "${active_count}" != "0" ]; then
+              break
+            fi
+            if [ "${probe}" -eq 1 ]; then
+              sleep 10
+            fi
+          done
+
+          DISPATCHED="false"
+          if [ "${active_count}" = "0" ]; then
+            echo "No passing or active Batch/Release Full E2E run found for ${TARGET_SHA}."
+            echo "Auto-triggering batch-e2e.yml (mode=release) on ref '${REF_NAME}'..."
+            gh workflow run batch-e2e.yml \
+              --repo "${GITHUB_REPOSITORY}" \
+              --ref "${REF_NAME}" \
+              -f mode=release
+            DISPATCHED="true"
+            sleep 15
+          fi
+
           echo "Waiting for active Adaptive Batch & Release Full E2E run on ${TARGET_SHA}..."
-          for attempt in $(seq 1 150); do
+          for attempt in $(seq 1 160); do
             if check_sha_green; then
               exit 0
             fi
             active_count="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/batch-e2e.yml/runs?head_sha=${TARGET_SHA}&per_page=10" \
               --jq '[.workflow_runs[] | select(.status == "queued" or .status == "in_progress" or .status == "waiting")] | length' 2>/dev/null || echo "0")"
             if [ "${active_count}" = "0" ]; then
-              if [ "${attempt}" -le 2 ]; then
+              if [ "${DISPATCHED}" = "true" ] && [ "${attempt}" -le 3 ]; then
                 sleep 10
                 continue
               fi
-              echo "::error::Pre-release E2E gate FAILED: no passing or in-progress Batch/Release Full E2E run found for ${TARGET_SHA}. Run 'Adaptive Batch & Release Full E2E Verification' (mode=release) and resolve any E2E gaps before publishing."
+              failed_url="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/batch-e2e.yml/runs?head_sha=${TARGET_SHA}&per_page=5" \
+                --jq '.workflow_runs[0].html_url // empty' 2>/dev/null || true)"
+              if [ -n "${failed_url}" ]; then
+                echo "::error::Pre-release E2E gate FAILED for ${TARGET_SHA}. Inspect Batch/Release Full E2E run: ${failed_url}"
+              else
+                echo "::error::Pre-release E2E gate FAILED: no passing or in-progress Batch/Release Full E2E run found for ${TARGET_SHA}."
+              fi
               exit 1
             fi
-            echo "  [${attempt}/150] Batch/Release E2E still running for ${TARGET_SHA}; sleeping 30s..."
+            echo "  [${attempt}/160] Batch/Release E2E still running for ${TARGET_SHA}; sleeping 30s..."
             sleep 30
           done
 
@@ -139,7 +180,7 @@ jobs:
         run: |
           set -euo pipefail
           VERSION_NAME="${INPUT_VERSION_NAME}"
-          if [ -z "${VERSION_NAME}" ] && [[ "${GITHUB_REF_NAME}" =~ ^(android-)?v([0-9]+\.[0-9]+\.[0-9]+.*)$ ]]; then
+          if [ -z "${VERSION_NAME}" ] && [[ "${GITHUB_REF_NAME}" =~ ^(release-android-|android-)?v([0-9]+\.[0-9]+\.[0-9]+.*)$ ]]; then
             VERSION_NAME="${BASH_REMATCH[2]}"
           fi
           if [ -z "${VERSION_NAME}" ] && [ -f VERSION ]; then
@@ -160,7 +201,7 @@ jobs:
             RELEASE_TAG="${GITHUB_REF_NAME}"
           elif [ "${INPUT_PUBLISH_RELEASE}" = "true" ]; then
             PUBLISH_GH="true"
-            RELEASE_TAG="${INPUT_RELEASE_TAG:-android-v${VERSION_NAME}}"
+            RELEASE_TAG="${INPUT_RELEASE_TAG:-release-android-v${VERSION_NAME}}"
           fi
 
           echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
