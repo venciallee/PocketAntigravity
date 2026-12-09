@@ -393,4 +393,117 @@ final class CloudRelayReauthBannerRegressionTests: XCTestCase {
         store.connectionLifecyclePhase = .offlineBackoff(attempt: 0, nextRetrySeconds: 4)
         XCTAssertFalse(store.shouldShowHomeCloudReauthBanner)
     }
+
+    func testFreshInteractiveSignInSkipsRedundantSilentRenewalAndRespectsHandshakeBudget() async throws {
+        let hostUuid = "11111111-2222-3333-4444-555555555555-v2"
+        let origin = "https://127.0.0.1:49398"
+        let relayEndpoint = "\(origin)/r/\(hostUuid)"
+
+        let mockConfig = URLSessionConfiguration.ephemeral
+        mockConfig.protocolClasses = [ReauthRelayMockURLProtocol.self]
+        let mockSession = URLSession(configuration: mockConfig)
+
+        // 1. Fresh interactive sign-in hitting 403 on ListInstances must skip headless silent renewal
+        //    (preventing a 12s+ stall into 504), record `skipRenewFresh`, and clear suppression afterward.
+        ReauthRelayMockURLProtocol.box.set { req in
+            let url = req.url ?? URL(string: relayEndpoint)!
+            let http = HTTPURLResponse(
+                url: url,
+                statusCode: 403,
+                httpVersion: "HTTP/1.1",
+                headerFields: ["Content-Type": "text/plain"]
+            )!
+            return (http, Data("PERMISSION_DENIED".utf8))
+        }
+        defer { ReauthRelayMockURLProtocol.box.set(nil) }
+
+        let renewCounter = RenewalCallCounter()
+        let host = RemoteHostInstance(
+            instanceId: hostUuid,
+            hostname: "Antigravity Desktop",
+            channel: .cloudRelay,
+            endpointURL: URL(string: relayEndpoint)!,
+            isOnline: true
+        )
+        let client = AntigravityRPCClient(
+            host: host,
+            sessionCookie: "SAPISID=fresh_sap; __Secure-1PAPISID=fresh_1p; SID=fresh_sid; __Secure-1PSID=fresh_1psid",
+            authUser: "0",
+            resolvedInstanceUuid: hostUuid,
+            relayApiKey: "AI" + "zaSyFRESHINTERACTIVE00000000000000000",
+            urlSession: mockSession,
+            onSilentSessionRenew: { _, _ in
+                await renewCounter.increment()
+                return CloudRelaySilentRenewalOutcome(
+                    cookieHeader: "SAPISID=renewed_sap; SID=renewed_sid",
+                    requiresInteractiveSignIn: false
+                )
+            }
+        )
+        await client.setSuppressSilentRenewalDuringHandshake(true)
+
+        do {
+            _ = try await client.verifyConnection(allowCrossHostFallback: true)
+            XCTFail("Expected unauthorized error on 403 ListInstances")
+        } catch AntigravityRPCError.unauthorized {
+            // Expected fast failure without headless silent renewal
+        }
+        let callsDuringFreshHandshake = await renewCounter.value()
+        XCTAssertEqual(callsDuringFreshHandshake, 0, "Fresh interactive handshake must not trigger headless silent renewal on 403")
+        XCTAssertTrue(
+            client.currentHandshakeDiagnostic().contains("skipRenewFresh"),
+            "Diagnostic must record skipRenewFresh, got: \(client.currentHandshakeDiagnostic())"
+        )
+
+        // After verifyConnection exits, suppression is cleared so later mid-session calls still renew normally.
+        _ = try? await client.listRelayInstances(authUserOverride: "0")
+        let callsAfterHandshake = await renewCounter.value()
+        XCTAssertEqual(callsAfterHandshake, 1, "Mid-session ListInstances 403 after handshake must still trigger silent renewal")
+
+        // 2. Tight handshake budget skips initial federated sync cleanly instead of blowing past the watchdog.
+        ReauthRelayMockURLProtocol.box.set { req in
+            let url = req.url ?? URL(string: relayEndpoint)!
+            if url.path.hasSuffix("/ListInstances") {
+                let body = """
+                [[["\(hostUuid)",["dev-workstation-alpha","2.36.0",true],1,[1740000000,0]]],5]
+                """
+                let http = HTTPURLResponse(
+                    url: url,
+                    statusCode: 200,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Type": "application/json+protobuf"]
+                )!
+                return (http, Data(body.utf8))
+            }
+            let http = HTTPURLResponse(
+                url: url,
+                statusCode: 200,
+                httpVersion: "HTTP/1.1",
+                headerFields: ["Content-Type": "application/json"]
+            )!
+            return (http, Data("{}".utf8))
+        }
+        let budgetClient = AntigravityRPCClient(
+            host: host,
+            sessionCookie: "SAPISID=fresh_sap; SID=fresh_sid",
+            authUser: "0",
+            resolvedInstanceUuid: hostUuid,
+            relayApiKey: "AI" + "zaSyBUDGETBOUNDED00000000000000000000",
+            urlSession: mockSession
+        )
+        await budgetClient.setHandshakeBudgetSeconds(1.0)
+        let handshake = try await budgetClient.verifyConnection(allowCrossHostFallback: true)
+        XCTAssertEqual(handshake.resolvedHostname, "dev-workstation-alpha")
+        XCTAssertFalse(handshake.initialSyncCompleted, "Tight handshake budget must defer initial sync instead of stalling")
+        XCTAssertTrue(
+            budgetClient.currentHandshakeDiagnostic().contains("sync:skipBudget"),
+            "Diagnostic must record sync:skipBudget, got: \(budgetClient.currentHandshakeDiagnostic())"
+        )
+    }
+}
+
+private actor RenewalCallCounter {
+    private var count: Int = 0
+    func increment() { count += 1 }
+    func value() -> Int { count }
 }

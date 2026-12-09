@@ -242,4 +242,48 @@ final class CloudRelaySignInUXPolicyTests: XCTestCase {
             )
         )
     }
+
+    func testCaptureGraceTimingsAndDirectWelcomeRetryPolicy() {
+        // Grace deadlines must cover mobile VPN single-RTT latency (~2.5-3.5s) while bounded key
+        // inspection retries stay strictly inside the grace ceiling.
+        XCTAssertGreaterThanOrEqual(CloudRelaySignInUXPolicy.domKeyVerifyGraceNanoseconds, 3_500_000_000)
+        XCTAssertGreaterThanOrEqual(CloudRelaySignInUXPolicy.apiKeyVerifyGraceNanoseconds, 2_000_000_000)
+        XCTAssertGreaterThanOrEqual(CloudRelaySignInUXPolicy.postLoadGraceNanoseconds, 4_000_000_000)
+        XCTAssertGreaterThan(CloudRelaySignInUXPolicy.maxKeyInspectRetries, 0)
+        XCTAssertLessThan(
+            UInt64(CloudRelaySignInUXPolicy.maxKeyInspectRetries) * CloudRelaySignInUXPolicy.keyInspectRetryIntervalNanoseconds,
+            CloudRelaySignInUXPolicy.domKeyVerifyGraceNanoseconds
+        )
+
+        // Direct one-tap retry on Welcome screen: shown for transient 504/network errors when a target URL exists
+        XCTAssertTrue(
+            CloudRelaySignInUXPolicy.shouldShowDirectRetryOnWelcome(
+                hasLastScannedRelayURL: true,
+                isSessionExpired: false,
+                errorText: "Cloud Relay error (504): Cloud Relay handshake timed out after 28s."
+            )
+        )
+        // Never shown when session is expired (must sign in again), no target URL, or no error
+        XCTAssertFalse(
+            CloudRelaySignInUXPolicy.shouldShowDirectRetryOnWelcome(
+                hasLastScannedRelayURL: true,
+                isSessionExpired: true,
+                errorText: "Google session unauthorized"
+            )
+        )
+        XCTAssertFalse(
+            CloudRelaySignInUXPolicy.shouldShowDirectRetryOnWelcome(
+                hasLastScannedRelayURL: false,
+                isSessionExpired: false,
+                errorText: "Cloud Relay error (504)"
+            )
+        )
+        XCTAssertFalse(
+            CloudRelaySignInUXPolicy.shouldShowDirectRetryOnWelcome(
+                hasLastScannedRelayURL: true,
+                isSessionExpired: false,
+                errorText: "   "
+            )
+        )
+    }
 }

@@ -2513,4 +2513,99 @@ class CloudRelayAuthAndSyncRegressionTest {
             proxyRetryClient.close()
         }
     }
+
+    @Test
+    fun testFreshSignInSkipsSilentRenewalAndHandshakeRespectsSharedDeadlineBudget() = runTest {
+        withContext(Dispatchers.Default) {
+            val hostUuid = "11111111-2222-3333-4444-555555555555-v2"
+            val host = RemoteHostInstance(
+                instanceId = hostUuid,
+                hostname = "Antigravity Desktop",
+                channel = RemoteConnectionChannel.CLOUD_RELAY,
+                endpointUrl = "https://antigravity.google.com/r/$hostUuid",
+                isOnline = true,
+            )
+            val validKey = "AI" + "zaSyKMPFRESHINTERACTIVE00000000000000"
+
+            // 1. Fresh interactive sign-in hitting 403 on ListInstances must skip headless silent renewal
+            //    and record `skipRenewFresh`, then clear suppression in finally so mid-session calls still renew.
+            val renewMutex = Mutex()
+            var silentRenewCalls = 0
+            val forbiddenEngine = MockEngine { _ ->
+                respond(
+                    content = "PERMISSION_DENIED",
+                    status = HttpStatusCode.Forbidden,
+                    headers = headersOf(HttpHeaders.ContentType, "text/plain"),
+                )
+            }
+            val freshClient = AntigravityKmpRpcClient(
+                host = host,
+                sessionCookie = "SAPISID=fresh_sap; __Secure-1PAPISID=fresh_1p; SID=fresh_sid; __Secure-1PSID=fresh_1psid",
+                authUser = "0",
+                resolvedInstanceUuid = hostUuid,
+                relayApiKey = validKey,
+                httpClientOverride = HttpClient(forbiddenEngine),
+                onSilentSessionRenew = { _, _ ->
+                    renewMutex.withLock { silentRenewCalls += 1 }
+                    dev.antigravity.shared.platform.SilentCookieRenewalResult(
+                        cookieHeader = "SAPISID=renewed_sap; SID=renewed_sid",
+                        requiresInteractiveSignIn = false,
+                    )
+                },
+            )
+            freshClient.setSuppressSilentRenewalDuringHandshake(true)
+            var thrownAuth: Throwable? = null
+            try {
+                freshClient.verifyConnection(allowCrossHostFallback = true)
+            } catch (e: Throwable) {
+                thrownAuth = e
+            }
+            assertTrue(thrownAuth is AntigravityRpcError.Unauthorized, "Fresh 403 must fail fast with Unauthorized, got: $thrownAuth")
+            assertEquals(0, renewMutex.withLock { silentRenewCalls }, "Fresh interactive handshake must skip headless silent renewal on 403")
+            assertTrue(
+                freshClient.currentHandshakeDiagnostic().contains("skipRenewFresh"),
+                "Diagnostic must record skipRenewFresh, got: ${freshClient.currentHandshakeDiagnostic()}",
+            )
+
+            // Suppression must be cleared after verifyConnection so later mid-session 403 still renews.
+            runCatching { freshClient.listRelayInstances(authUserOverride = "0") }
+            assertEquals(1, renewMutex.withLock { silentRenewCalls }, "Mid-session ListInstances 403 after handshake must trigger silent renewal")
+            freshClient.close()
+
+            // 2. Tight handshake budget must defer initial federated sync cleanly (`sync:skipBudget`)
+            //    so the resolved host returns instead of stalling into a 504 timeout.
+            val okRelayEngine = MockEngine { req ->
+                if (req.url.encodedPath.endsWith("/ListInstances")) {
+                    respond(
+                        content = """[[["$hostUuid",["dev-workstation-alpha","2.36.0",true],1,[1740000000,0]]],5]""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                    )
+                } else {
+                    respond(
+                        content = "{}",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                }
+            }
+            val budgetClient = AntigravityKmpRpcClient(
+                host = host,
+                sessionCookie = "SAPISID=fresh_sap; SID=fresh_sid",
+                authUser = "0",
+                resolvedInstanceUuid = hostUuid,
+                relayApiKey = validKey,
+                httpClientOverride = HttpClient(okRelayEngine),
+            )
+            budgetClient.handshakeBudgetMs = 1_000L
+            val handshake = budgetClient.verifyConnection(allowCrossHostFallback = true)
+            assertEquals("dev-workstation-alpha", handshake.resolvedHostname)
+            assertFalse(handshake.initialSyncCompleted, "Tight handshake budget must defer initial sync")
+            assertTrue(
+                budgetClient.currentHandshakeDiagnostic().contains("sync:skipBudget"),
+                "Diagnostic must record sync:skipBudget, got: ${budgetClient.currentHandshakeDiagnostic()}",
+            )
+            budgetClient.close()
+        }
+    }
 }

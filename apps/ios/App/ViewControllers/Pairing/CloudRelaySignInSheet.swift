@@ -851,6 +851,15 @@ private final class CloudRelayWebAuthViewController: UIViewController, WKNavigat
           }
           var allKeys = Object.keys(wiz);
           for (var j = 0; j < allKeys.length; j++) {
+            var wizKeyName = String(allKeys[j] || '').toLowerCase();
+            if (wizKeyName.indexOf('feedback') !== -1
+              || wizKeyName.indexOf('firebase') !== -1
+              || wizKeyName.indexOf('analytics') !== -1
+              || wizKeyName.indexOf('messaging') !== -1
+              || wizKeyName.indexOf('recaptcha') !== -1
+              || wizKeyName.indexOf('maps') !== -1) {
+              continue;
+            }
             var candidate = wiz[allKeys[j]];
             if (typeof candidate === 'string' && keyPattern.test(candidate.trim())) {
               return candidate.trim();
@@ -907,6 +916,7 @@ private final class CloudRelayWebAuthViewController: UIViewController, WKNavigat
     private var autoRetryGate = CloudRelaySignInUXPolicy.AutoRetryGate()
     private var pendingAutoRetryTask: Task<Void, Never>?
     private var pendingCompletionFallbackTask: Task<Void, Never>?
+    private var pendingKeyInspectRetryTask: Task<Void, Never>?
     private var pendingCookieEvaluationTask: Task<Void, Never>?
     private var pendingFallbackMode: FallbackTimerMode = .none
     #if canImport(Network)
@@ -1173,7 +1183,32 @@ private final class CloudRelayWebAuthViewController: UIViewController, WKNavigat
     private func cancelPendingFallbackTimer() {
         pendingCompletionFallbackTask?.cancel()
         pendingCompletionFallbackTask = nil
+        pendingKeyInspectRetryTask?.cancel()
+        pendingKeyInspectRetryTask = nil
         pendingFallbackMode = .none
+    }
+
+    private func scheduleBoundedKeyInspectRetriesIfNeeded() {
+        guard !didCompleteCapture, verifiedApiServiceKey == nil, pendingKeyInspectRetryTask == nil else {
+            return
+        }
+        pendingKeyInspectRetryTask = Task { @MainActor [weak self] in
+            for _ in 0..<CloudRelaySignInUXPolicy.maxKeyInspectRetries {
+                try? await Task.sleep(nanoseconds: CloudRelaySignInUXPolicy.keyInspectRetryIntervalNanoseconds)
+                guard let self, !Task.isCancelled, !self.didCompleteCapture else { return }
+                if self.didObserveApiServiceSuccess || self.verifiedApiServiceKey != nil {
+                    self.pendingKeyInspectRetryTask = nil
+                    return
+                }
+                let liveHost = self.webView.url?.host?.lowercased() ?? ""
+                guard RemoteHostInstance.isAntigravityRelayHost(liveHost) else {
+                    self.pendingKeyInspectRetryTask = nil
+                    return
+                }
+                _ = await self.extractWebApiKeyFromWebView()
+            }
+            self?.pendingKeyInspectRetryTask = nil
+        }
     }
 
     nonisolated func cookiesDidChange(in cookieStore: WKHTTPCookieStore) {
@@ -1298,8 +1333,11 @@ private final class CloudRelayWebAuthViewController: UIViewController, WKNavigat
                 await self?.evaluateSessionReadiness(autoFinishIfOnRelayHost: true)
             }
         } else if kind == "apiServiceKey" {
-            // Wait up to 800ms for the companion `apiServiceVerified` 2xx response before finishing
-            scheduleFallbackTimer(mode: .apiKeyVerifyGrace, delayNanoseconds: 800_000_000)
+            // Wait up to 2.0s for the companion `apiServiceVerified` 2xx response before finishing
+            scheduleFallbackTimer(
+                mode: .apiKeyVerifyGrace,
+                delayNanoseconds: CloudRelaySignInUXPolicy.apiKeyVerifyGraceNanoseconds
+            )
         }
     }
 
@@ -1403,7 +1441,10 @@ private final class CloudRelayWebAuthViewController: UIViewController, WKNavigat
         }
 
         if verifiedApiServiceKey != nil {
-            scheduleFallbackTimer(mode: .apiKeyVerifyGrace, delayNanoseconds: 800_000_000)
+            scheduleFallbackTimer(
+                mode: .apiKeyVerifyGrace,
+                delayNanoseconds: CloudRelaySignInUXPolicy.apiKeyVerifyGraceNanoseconds
+            )
             return
         }
 
@@ -1413,11 +1454,16 @@ private final class CloudRelayWebAuthViewController: UIViewController, WKNavigat
         }
         if fallbackRelayApiKey != nil {
             // We already have both valid Google auth cookies and a DOM-extracted Relay API key
-            // (`WIZ_global_data` / `ConfigService.API_KEY`); allow a short 1.2s window for the SPA
-            // to fire an `apiServiceVerified` RPC before completing immediately.
+            // (`WIZ_global_data` / `ConfigService.API_KEY`); allow a VPN-safe 3.8s grace window
+            // (with bounded re-inspection retries) for the SPA to fire an `apiServiceVerified` RPC
+            // before falling back to the DOM key. Fast networks still complete immediately on 2xx.
             if pendingFallbackMode != .domKeyVerifyGrace && pendingFallbackMode != .apiKeyVerifyGrace {
-                scheduleFallbackTimer(mode: .domKeyVerifyGrace, delayNanoseconds: 1_200_000_000)
+                scheduleFallbackTimer(
+                    mode: .domKeyVerifyGrace,
+                    delayNanoseconds: CloudRelaySignInUXPolicy.domKeyVerifyGraceNanoseconds
+                )
             }
+            scheduleBoundedKeyInspectRetriesIfNeeded()
             return
         }
 
@@ -1425,14 +1471,21 @@ private final class CloudRelayWebAuthViewController: UIViewController, WKNavigat
             // While the relay page / boq-jetski JS bundle is actively loading over VPN, keep an
             // 8s safety ceiling so slow non-critical subresources never stall sign-in capture.
             if pendingFallbackMode == .none {
-                scheduleFallbackTimer(mode: .loadingCeiling, delayNanoseconds: 8_000_000_000)
+                scheduleFallbackTimer(
+                    mode: .loadingCeiling,
+                    delayNanoseconds: CloudRelaySignInUXPolicy.loadingCeilingNanoseconds
+                )
             }
         } else {
-            // Page finished loading on the relay host without an API key yet: allow 2.5s for the
-            // SPA bootstrap to fire ApiService/ListInstances before falling back.
+            // Page finished loading on the relay host without an API key yet: allow 4.0s (with
+            // bounded DOM/JS re-inspection retries) for SPA bootstrap to fire ApiService/ListInstances.
             if pendingFallbackMode != .postLoadGrace {
-                scheduleFallbackTimer(mode: .postLoadGrace, delayNanoseconds: 2_500_000_000)
+                scheduleFallbackTimer(
+                    mode: .postLoadGrace,
+                    delayNanoseconds: CloudRelaySignInUXPolicy.postLoadGraceNanoseconds
+                )
             }
+            scheduleBoundedKeyInspectRetriesIfNeeded()
         }
     }
 }

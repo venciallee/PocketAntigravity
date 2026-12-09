@@ -50,7 +50,12 @@ public actor AntigravityRPCClient {
     internal var didRunOriginApiKeyDiscovery: Bool = false
     internal var didForceRefreshInvalidApiKey: Bool = false
     internal var inFlightApiKeyDiscoveryTask: Task<[String], Never>? = nil
+    internal var inFlightApiKeyDiscoveryWaiters: Set<UUID> = []
+    internal var inFlightSilentRenewalWaiters: Set<UUID> = []
     internal var apiKeyDiscoveryTimeoutSeconds: TimeInterval = 10.0
+    internal var handshakeBudgetSeconds: TimeInterval = 24.0
+    internal var activeHandshakeDeadline: Date? = nil
+    internal var suppressSilentRenewalForHandshake: Bool = false
     internal var preferredCloudInstanceUuid: String? = nil
     internal static let endToEndFreshnessWindowSeconds: TimeInterval = 120.0
     internal static let livenessProbeTimeoutSeconds: TimeInterval = 10.0
@@ -163,10 +168,63 @@ public actor AntigravityRPCClient {
         return true
     }
 
+    public func setSuppressSilentRenewalDuringHandshake(_ suppress: Bool) {
+        suppressSilentRenewalForHandshake = suppress
+    }
+
+    internal func setHandshakeBudgetSeconds(_ seconds: TimeInterval) {
+        handshakeBudgetSeconds = max(0.5, seconds)
+    }
+
+    internal func hasHandshakeBudgetAtLeast(_ minSeconds: TimeInterval) -> Bool {
+        guard let deadline = activeHandshakeDeadline else { return true }
+        return deadline.timeIntervalSinceNow >= minSeconds
+    }
+
+    internal func remainingHandshakeBudget(min minSeconds: TimeInterval, max maxSeconds: TimeInterval) -> TimeInterval {
+        let safeMax = Swift.max(0.05, maxSeconds)
+        let safeMin = Swift.min(Swift.max(0.05, minSeconds), safeMax)
+        guard let deadline = activeHandshakeDeadline else { return safeMax }
+        let remaining = deadline.timeIntervalSinceNow
+        return Swift.min(safeMax, Swift.max(safeMin, remaining))
+    }
+
+    private func cancelSilentRenewalWaiter(_ waiterId: UUID, task: Task<Bool, Never>) {
+        inFlightSilentRenewalWaiters.remove(waiterId)
+        if inFlightSilentRenewalWaiters.isEmpty && inFlightSilentRenewalTask == task {
+            task.cancel()
+        }
+    }
+
+    private func cancelApiKeyDiscoveryWaiter(_ waiterId: UUID, task: Task<[String], Never>) {
+        inFlightApiKeyDiscoveryWaiters.remove(waiterId)
+        if inFlightApiKeyDiscoveryWaiters.isEmpty && inFlightApiKeyDiscoveryTask == task {
+            task.cancel()
+        }
+    }
+
     internal func attemptSilentSessionRenewal(reason: String, force: Bool = false) async -> Bool {
         guard channel == .cloudRelay, let renewer = onSilentSessionRenew else { return false }
+        if !force && suppressSilentRenewalForHandshake {
+            handshakeDiagBox.record("silentRenew:skipFresh")
+            return false
+        }
+        if !force && activeHandshakeDeadline != nil && !hasHandshakeBudgetAtLeast(4.0) {
+            handshakeDiagBox.record("silentRenew:skipBudget")
+            return false
+        }
         if let existing = inFlightSilentRenewalTask {
-            return await existing.value
+            let waiterId = UUID()
+            inFlightSilentRenewalWaiters.insert(waiterId)
+            let ok = await withTaskCancellationHandler {
+                await existing.value
+            } onCancel: {
+                Task { [weak self] in
+                    await self?.cancelSilentRenewalWaiter(waiterId, task: existing)
+                }
+            }
+            inFlightSilentRenewalWaiters.remove(waiterId)
+            return ok
         }
         let now = Date()
         if !force && now.timeIntervalSince(lastSilentRenewalAttemptAt) < silentRenewalCooldownSeconds {
@@ -176,9 +234,11 @@ public actor AntigravityRPCClient {
         let originString = SAPISIDHashGenerator.normalizeOrigin(relayOriginURL.absoluteString)
         handshakeDiagBox.record("silentRenew:\(reason)")
         let task = Task<Bool, Never> {
+            guard !Task.isCancelled else { return false }
             guard let outcome = await renewer(originString, reason) else {
                 return false
             }
+            guard !Task.isCancelled else { return false }
             guard !outcome.requiresInteractiveSignIn,
                   let freshCookie = outcome.cookieHeader,
                   !freshCookie.isEmpty else {
@@ -192,7 +252,16 @@ public actor AntigravityRPCClient {
             )
         }
         inFlightSilentRenewalTask = task
-        let ok = await task.value
+        let waiterId = UUID()
+        inFlightSilentRenewalWaiters.insert(waiterId)
+        let ok = await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            Task { [weak self] in
+                await self?.cancelSilentRenewalWaiter(waiterId, task: task)
+            }
+        }
+        inFlightSilentRenewalWaiters.remove(waiterId)
         if inFlightSilentRenewalTask == task {
             inFlightSilentRenewalTask = nil
         }
@@ -1139,10 +1208,32 @@ public actor AntigravityRPCClient {
     ) async -> [String] {
         // Single-flight coalescing across Swift actor re-entrancy: never run two overlapping crawls.
         if let existingTask = inFlightApiKeyDiscoveryTask {
-            return await existingTask.value
+            let waiterId = UUID()
+            inFlightApiKeyDiscoveryWaiters.insert(waiterId)
+            let result = await withTaskCancellationHandler {
+                await existingTask.value
+            } onCancel: {
+                Task { [weak self] in
+                    await self?.cancelApiKeyDiscoveryWaiter(waiterId, task: existingTask)
+                }
+            }
+            inFlightApiKeyDiscoveryWaiters.remove(waiterId)
+            return result
         }
         if !forceRefresh && didRunOriginApiKeyDiscovery {
             return discoveredRelayApiKeyCandidates
+        }
+
+        let configuredBudgetSeconds = max(0.2, apiKeyDiscoveryTimeoutSeconds)
+        let totalBudgetSeconds: TimeInterval
+        if activeHandshakeDeadline != nil {
+            if !hasHandshakeBudgetAtLeast(0.5) {
+                handshakeDiagBox.record("discoverKey:skipBudget")
+                return []
+            }
+            totalBudgetSeconds = remainingHandshakeBudget(min: 0.2, max: min(configuredBudgetSeconds, 8.0))
+        } else {
+            totalBudgetSeconds = configuredBudgetSeconds
         }
 
         let originHost = relayOriginURL.host?.lowercased()
@@ -1158,7 +1249,6 @@ public actor AntigravityRPCClient {
         let session = urlSession
         let diagBox = handshakeDiagBox
         let originURLForCookies = relayOriginURL
-        let totalBudgetSeconds = max(0.2, apiKeyDiscoveryTimeoutSeconds)
         let page0BudgetSeconds = min(4.5, max(0.15, totalBudgetSeconds * 0.45))
         let page1BudgetSeconds = min(3.0, max(0.15, totalBudgetSeconds * 0.30))
         let page1CutoffSeconds = min(5.5, totalBudgetSeconds * 0.55)
@@ -1192,6 +1282,9 @@ public actor AntigravityRPCClient {
             diagBox.record("discoverKey:start")
 
             for (pageIdx, entry) in prebuiltPageRequests.enumerated() {
+                if Task.isCancelled {
+                    break
+                }
                 let elapsed = Date().timeIntervalSince(discoveryStart)
                 if elapsed >= totalBudgetSeconds {
                     break
@@ -1252,7 +1345,7 @@ public actor AntigravityRPCClient {
             diagBox.record("discoverKey:html(s=\(scriptURLsToInspect.count),k=\(collectedKeys.count))")
 
             let elapsedBeforeScripts = Date().timeIntervalSince(discoveryStart)
-            if collectedKeys.count < 2 && !scriptURLsToInspect.isEmpty && elapsedBeforeScripts < scriptCutoffSeconds {
+            if !Task.isCancelled && collectedKeys.count < 2 && !scriptURLsToInspect.isEmpty && elapsedBeforeScripts < scriptCutoffSeconds {
                 let remainingScriptTimeout = min(
                     scriptCapSeconds,
                     max(0.1, (totalBudgetSeconds - 0.2) - elapsedBeforeScripts)
@@ -1318,10 +1411,23 @@ public actor AntigravityRPCClient {
         }
 
         inFlightApiKeyDiscoveryTask = discoveryTask
-        let collectedKeys = await discoveryTask.value
-        inFlightApiKeyDiscoveryTask = nil
+        let waiterId = UUID()
+        inFlightApiKeyDiscoveryWaiters.insert(waiterId)
+        let collectedKeys = await withTaskCancellationHandler {
+            await discoveryTask.value
+        } onCancel: {
+            Task { [weak self] in
+                await self?.cancelApiKeyDiscoveryWaiter(waiterId, task: discoveryTask)
+            }
+        }
+        inFlightApiKeyDiscoveryWaiters.remove(waiterId)
+        if inFlightApiKeyDiscoveryTask == discoveryTask {
+            inFlightApiKeyDiscoveryTask = nil
+        }
 
-        didRunOriginApiKeyDiscovery = true
+        if !Task.isCancelled || !collectedKeys.isEmpty {
+            didRunOriginApiKeyDiscovery = true
+        }
         if !collectedKeys.isEmpty {
             discoveredRelayApiKeyCandidates = collectedKeys
             if relayApiKey == nil {
