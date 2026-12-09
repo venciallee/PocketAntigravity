@@ -281,10 +281,22 @@ public struct CascadeChatViewController: View {
         guard store.hasPairedBackend || store.isLiveBackendConnected else { return false }
         let steps = store.activeSteps
         let knownCount = store.activeSummary?.stepCount ?? 0
-        guard knownCount > steps.count else { return false }
+        guard knownCount > CascadeStep.coveredStepExtent(in: steps) || (steps.first?.stepIndex ?? 0) > 0 else {
+            return false
+        }
         if steps.isEmpty { return true }
+        if CascadeStep.isHydratedTailSlice(in: steps) {
+            return false
+        }
         return (steps.first?.stepIndex ?? 0) > 0
             || steps.allSatisfy { $0.type == .userInput }
+    }
+
+    private var hasUnloadedServerHistoryPrefix: Bool {
+        guard !isStaticESDDFixtureView, activePendingDraft == nil else { return false }
+        guard store.hasPairedBackend || store.isLiveBackendConnected else { return false }
+        guard !store.isUnsentLocalNewConversation(store.activeCascadeId) else { return false }
+        return CascadeStep.isHydratedTailSlice(in: store.activeSteps)
     }
 
     private var isActivelyConnectingForChat: Bool {
@@ -670,6 +682,49 @@ public struct CascadeChatViewController: View {
             .buttonStyle(.plain)
             .accessibilityLabel(lang.t("Load earlier messages", "加载更早消息"))
             .accessibilityIdentifier("btn-load-earlier-messages")
+        case .loadEarlierServerHistory(_, let isLoading):
+            HStack {
+                Spacer(minLength: 0)
+                Button {
+                    guard !isLoading else { return }
+                    isAutoScrollPinnedToBottom = false
+                    scrollBookkeeping.isAutoScrollPinnedSnapshot = false
+                    store.isAutoScrollPinnedToBottom = false
+                    store.loadFullHistoryForCascade(store.activeCascadeId)
+                } label: {
+                    HStack(spacing: 6) {
+                        if isLoading {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .tint(AntigravityTheme.textSecondary)
+                        } else {
+                            Image(systemName: "clock.arrow.circlepath")
+                                .font(.system(size: 12, weight: .medium))
+                        }
+                        Text(
+                            isLoading
+                                ? lang.t("Loading earlier messages...", "正在加载更早消息...")
+                                : lang.t("Load earlier messages", "加载更早消息")
+                        )
+                        .font(.system(size: 12.5, weight: .medium))
+                    }
+                    .foregroundStyle(AntigravityTheme.textSecondary)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(AntigravityTheme.surfaceElevated.opacity(0.9), in: Capsule())
+                    .overlay(
+                        Capsule()
+                            .stroke(AntigravityTheme.hairlineSubtle.opacity(0.65), lineWidth: 0.75)
+                    )
+                }
+                .buttonStyle(.plain)
+                .disabled(isLoading)
+                .accessibilityLabel(lang.t("Load earlier messages", "加载更早消息"))
+                .accessibilityIdentifier("btn-load-earlier-server-history")
+                Spacer(minLength: 0)
+            }
+            .padding(.top, 4)
+            .padding(.bottom, 8)
         case .singleStep(
             let step,
             let isTrailingItem,
@@ -985,6 +1040,15 @@ public struct CascadeChatViewController: View {
                                     entries.reserveCapacity(renderedRows.count + inlineSubagentWaitings.count + 3)
                                     if hiddenPrefixCount > 0 {
                                         entries.append(.loadEarlier(hiddenCount: hiddenPrefixCount))
+                                    } else if hasUnloadedServerHistoryPrefix,
+                                              let firstStepIdx = store.activeSteps.first?.stepIndex,
+                                              firstStepIdx > 0 {
+                                        entries.append(
+                                            .loadEarlierServerHistory(
+                                                earlierCount: firstStepIdx,
+                                                isLoading: store.isLoadingSteps
+                                            )
+                                        )
                                     }
                                     for row in renderedRows {
                                         let isFirstRow = (row.id == firstRenderedRowId)
@@ -1053,6 +1117,8 @@ public struct CascadeChatViewController: View {
                                     hasher.combine(store.timelineInteractionRevision)
                                     hasher.combine(allDisplayItems.count)
                                     hasher.combine(hiddenPrefixCount)
+                                    hasher.combine(hasUnloadedServerHistoryPrefix)
+                                    hasher.combine(hasUnloadedServerHistoryPrefix && store.isLoadingSteps)
                                     hasher.combine(renderedRows.count)
                                     hasher.combine(store.isCascadeStreaming)
                                     hasher.combine(isCurrentTargetHostOnline)
@@ -3787,6 +3853,7 @@ private struct ChatScrollViewPullToRefreshBridge: UIViewRepresentable {
 /// fields prevents expanded historical tool-call cards from reconfiguring on every streaming tick.
 private enum ChatTimelineEntry: Identifiable, Equatable {
     case loadEarlier(hiddenCount: Int)
+    case loadEarlierServerHistory(earlierCount: Int, isLoading: Bool)
     case singleStep(
         step: CascadeStep,
         isTrailingItem: Bool,
@@ -3824,6 +3891,8 @@ private enum ChatTimelineEntry: Identifiable, Equatable {
         switch self {
         case .loadEarlier:
             return "btn-load-earlier-messages"
+        case .loadEarlierServerHistory:
+            return "btn-load-earlier-server-history"
         case .singleStep(let step, _, _, _, _, _, _, _, _, _):
             return "\(step.id)-\(step.type.rawValue)"
         case .evidenceGroupHeader(let groupId, _, _, _, _, _, _, _, _):
@@ -3841,6 +3910,7 @@ private enum ChatTimelineEntry: Identifiable, Equatable {
 
     var isContentRow: Bool {
         if case .loadEarlier = self { return false }
+        if case .loadEarlierServerHistory = self { return false }
         return true
     }
 }

@@ -23,6 +23,30 @@ public enum CloudRelaySignInUXPolicy {
     public static let minAutoRetryIntervalSeconds: TimeInterval = 1.5
     public static let autoRetrySettleDelayNanoseconds: UInt64 = 350_000_000
 
+    /// WebView capture grace deadlines tuned for high-latency mobile VPNs (~2.5-3.5s RTT) while
+    /// still completing immediately the instant `apiServiceVerified` (HTTP 2xx) is observed.
+    public static let apiKeyVerifyGraceNanoseconds: UInt64 = 2_000_000_000
+    public static let domKeyVerifyGraceNanoseconds: UInt64 = 3_800_000_000
+    public static let postLoadGraceNanoseconds: UInt64 = 4_000_000_000
+    public static let loadingCeilingNanoseconds: UInt64 = 8_000_000_000
+
+    /// Bounded DOM / JS key re-inspection retry cadence while waiting inside a grace window.
+    public static let keyInspectRetryIntervalNanoseconds: UInt64 = 900_000_000
+    public static let maxKeyInspectRetries: Int = 3
+
+    /// Shows a one-tap direct "Retry" action on the Welcome error card when a Cloud Relay QR/login
+    /// handshake failed with a transient error (e.g. 504 timeout / network blip) while Google cookies
+    /// are still valid, avoiding an unnecessary re-scan or interactive re-sign-in.
+    public static func shouldShowDirectRetryOnWelcome(
+        hasLastScannedRelayURL: Bool,
+        isSessionExpired: Bool,
+        errorText: String?
+    ) -> Bool {
+        guard hasLastScannedRelayURL, !isSessionExpired else { return false }
+        let trimmed = errorText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return !trimmed.isEmpty
+    }
+
     /// Benign navigation interruption codes emitted during OAuth redirects that should never
     /// surface a failure banner.
     public static func shouldIgnoreNavigationError(domain: String, code: Int) -> Bool {
@@ -119,8 +143,9 @@ public enum CloudRelaySignInUXPolicy {
     }
 
     /// Computes the localized transient status hint for `evaluateSessionReadiness`, returning `nil`
-    /// when a load error is active and no Google session cookies exist (preventing async cookie-store
-    /// callbacks from overwriting the error state with a misleading "Complete Google Sign-In..." spinner).
+    /// whenever Google session cookies are not yet present (e.g. while the user is actively typing
+    /// credentials / 2FA on `accounts.google.com` or when a load error is active) so the bottom
+    /// progress spinner never spins perpetually over an idle sign-in form.
     public static func resolveReadinessStatusHint(
         isLoading: Bool,
         hasCookies: Bool,
@@ -129,21 +154,8 @@ public enum CloudRelaySignInUXPolicy {
         loadErrorText: String?,
         language: AppLanguage
     ) -> String? {
-        if !isLoading && !hasCookies,
-           let err = loadErrorText?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !err.isEmpty {
+        guard hasCookies else {
             return nil
-        }
-        if !hasCookies {
-            return isOnRelayHost
-                ? language.t(
-                    "Sign in with your Google account to pair Remote Control.",
-                    "请登录 Google 账号以完成远程控制配对。"
-                )
-                : language.t(
-                    "Complete Google Sign-In — you will return to PocketIon automatically.",
-                    "请完成 Google 登录 — 完成后将自动返回 PocketIon。"
-                )
         }
         if !isOnRelayHost {
             return language.t(

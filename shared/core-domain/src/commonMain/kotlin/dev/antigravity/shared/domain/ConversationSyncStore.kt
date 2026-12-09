@@ -1149,7 +1149,12 @@ public class ConversationSyncStore(
         defaultWorkspaceUri: String = "",
     ): Boolean {
         if (cascadeId.isEmpty()) return false
-        val derivedTitle = CascadeSummaryTitleResolver.deriveTitleFromSteps(steps)
+        val derivedTitle = if ((steps.firstOrNull()?.stepIndex ?: 0) == 0) {
+            CascadeSummaryTitleResolver.deriveTitleFromSteps(steps)
+        } else {
+            null
+        }
+        val coveredStepCount = CascadeStep.coveredStepExtent(steps)
         val terminalTurnStatus = CascadeStep.latestTurnTerminalStatus(steps)
         val lastUserIdx = steps.indexOfLast { it.type == CortexStepType.USER_INPUT }
         val turnTail = if (lastUserIdx >= 0) steps.subList(lastUserIdx + 1, steps.size) else steps
@@ -1202,11 +1207,11 @@ public class ConversationSyncStore(
                     projectSlug = synthSlug,
                     workspaceUri = defaultWorkspaceUri,
                     status = CortexStepStatus.DONE,
-                    stepCount = steps.size,
-                    currentStepIndex = maxOf(1, steps.size),
-                    totalSteps = maxOf(1, steps.size),
+                    stepCount = coveredStepCount,
+                    currentStepIndex = maxOf(1, coveredStepCount),
+                    totalSteps = maxOf(1, coveredStepCount),
                     updatedAtEpochMs = steps.lastOrNull()?.createdAtEpochMs?.takeIf { it > 0L } ?: currentTimeMillis(),
-                    statusSubtitle = "${steps.size} steps",
+                    statusSubtitle = "$coveredStepCount steps",
                     isCloud = resolvedCloud,
                     originInstanceUuid = if (resolvedCloud) null else host?.instanceId,
                     originHostName = if (resolvedCloud) "Antigravity" else host?.hostname,
@@ -1222,7 +1227,7 @@ public class ConversationSyncStore(
             }
             val current = prev.summaries[idx]
             val canonicalId = AntigravityCloudDetector.preferCanonicalCascadeId(current.cascadeId, cascadeId)
-            val nextStepCount = maxOf(current.stepCount, steps.size)
+            val nextStepCount = maxOf(current.stepCount, coveredStepCount)
             val shouldUpdateTitle = current.needsTitleHydration && !derivedTitle.isNullOrBlank()
             val nextStatus = when {
                 waitingStep != null -> CortexStepStatus.WAITING

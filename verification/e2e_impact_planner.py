@@ -168,6 +168,11 @@ def classify_file(path: str) -> dict[str, Any]:
         "scripts/audit-release-e2e-gaps.py",
         ".github/workflows/macos-xcode-verify.yml",
         ".github/workflows/batch-e2e.yml",
+        ".github/workflows/ios-duo-e2e.yml",
+        ".github/workflows/history-guard.yml",
+        ".github/workflows/ios-appstore-ops.yml",
+        ".github/workflows/ios-release.yml",
+        ".github/workflows/release.yml",
     }:
         res = _empty_impact("ci-planner-workflow", "CI impact planner, batch gatekeeper, E2E gap auditor, or workflow orchestration changed (verified via Ubuntu fast gates & self-tests)")
         res["esdd_stages"] = [1]
@@ -1197,10 +1202,15 @@ def _read_github_context(repo_root: Path) -> dict[str, Any]:
         labels = [l.get("name", "") for l in pr.get("labels", []) if isinstance(l, dict)]
         title_or_commit = pr.get("title", "") or ""
         pr_base_sha = (pr.get("base") or {}).get("sha")
+        pr_head_sha = (pr.get("head") or {}).get("sha")
         if pr_base_sha:
             diff_base = pr_base_sha
         elif base_ref:
             diff_base = f"origin/{base_ref}"
+        if pr_head_sha:
+            # Use the PR's actual head commit rather than the synthetic merge commit (`GITHUB_SHA`)
+            # so concurrent merges to `main` never pollute this PR's changed-file impact list.
+            diff_head = pr_head_sha
     elif event_name == "push":
         before = payload.get("before", "")
         if before and before != "0" * 40:
@@ -1588,7 +1598,21 @@ def run_self_tests() -> None:
     assert p21["mode"] == "scoped" and not p21["isRelease"]
     assert p21["gates"]["iosSimulatorMode"] == "scoped"
 
-    print("✓ e2e_impact_planner self-test PASSED (21/21 scenarios + PR-fast lane + Watch/Android scoping + 8/8 release triggers + compat-guardrails scoping + XCUITest parity verified)")
+    # 22. Dedicated iPhone Duo / release / history-guard workflow YAML edits never hijack macos-26 runner slots
+    p22 = build_verification_plan(
+        changed_files=[
+            ".github/workflows/ios-duo-e2e.yml",
+            ".github/workflows/history-guard.yml",
+            ".github/workflows/ios-release.yml",
+            ".github/workflows/ios-appstore-ops.yml",
+            ".github/workflows/release.yml",
+        ],
+        pr_fast=True,
+    )
+    assert not p22["gates"]["needsMacOS"]
+    assert p22["gates"]["iosSimulatorMode"] == "skip"
+
+    print("✓ e2e_impact_planner self-test PASSED (22/22 scenarios + PR-fast lane + Watch/Android scoping + 8/8 release triggers + compat-guardrails scoping + XCUITest parity verified)")
 
 
 def main() -> int:

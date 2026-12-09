@@ -47,15 +47,22 @@ extension AntigravityRPCClient {
 
         var activeApiKey = await resolveRelayApiKey()
         var triedKeys = Set<String>([activeApiKey ?? ""])
+        let effectivePrimaryTimeout = remainingHandshakeBudget(min: 1.5, max: primaryTimeout)
         handshakeDiagBox.record("list(u=\(activeAuthUser)):req")
         var (data, http): (Data, HTTPURLResponse)
         do {
-            (data, http) = try await performRequest(apiKey: activeApiKey)
+            (data, http) = try await performRequest(apiKey: activeApiKey, attemptTimeout: effectivePrimaryTimeout)
         } catch is CancellationError {
             throw CancellationError()
         } catch let urlErr as URLError where urlErr.code != .cancelled {
             // Self-heal half-open 5G/CG-NAT sockets on client-side transport drop/timeout by
-            // resetting ONLY the unary pool and retrying once on a fresh TCP connection.
+            // resetting ONLY the unary pool and retrying once on a fresh TCP connection,
+            // bounded by the shared handshake deadline so retries never blow past the hard watchdog.
+            guard hasHandshakeBudgetAtLeast(2.5) else {
+                handshakeDiagBox.record("list(u=\(activeAuthUser)):err_noBudget(\(urlErr.code.rawValue))")
+                throw urlErr
+            }
+            let retryTimeout = remainingHandshakeBudget(min: 1.5, max: primaryTimeout)
             handshakeDiagBox.record("list(u=\(activeAuthUser)):err_retry(\(urlErr.code.rawValue))")
             self.resetTransportConnectionPool(
                 reason: "list_instances_transport_retry",
@@ -66,7 +73,7 @@ extension AntigravityRPCClient {
                 try? await Task.sleep(nanoseconds: 250_000_000)
             }
             do {
-                (data, http) = try await performRequest(apiKey: activeApiKey)
+                (data, http) = try await performRequest(apiKey: activeApiKey, attemptTimeout: retryTimeout)
             } catch {
                 handshakeDiagBox.record("list(u=\(activeAuthUser)):err")
                 throw error
@@ -109,12 +116,14 @@ extension AntigravityRPCClient {
                 for candidateKey in candidates {
                     if rotationAttempts >= 2 { break }
                     if rotationAttempts > 0 && Date().timeIntervalSince(listStart) >= 16.0 { break }
+                    if activeHandshakeDeadline != nil && !hasHandshakeBudgetAtLeast(1.5) { break }
                     guard !candidateKey.isEmpty,
                           !rejectedRelayApiKeys.contains(candidateKey),
                           triedKeys.insert(candidateKey).inserted else { continue }
                     rotationAttempts += 1
                     handshakeDiagBox.record("list(u=\(activeAuthUser)):rot\(rotationAttempts)")
-                    let retry = try await performRequest(apiKey: candidateKey, attemptTimeout: min(primaryTimeout, 4.5))
+                    let rotTimeout = remainingHandshakeBudget(min: 1.5, max: min(primaryTimeout, 4.5))
+                    let retry = try await performRequest(apiKey: candidateKey, attemptTimeout: rotTimeout)
                     data = retry.0
                     http = retry.1
                     activeApiKey = candidateKey
@@ -146,14 +155,20 @@ extension AntigravityRPCClient {
             }
         }
 
-        if (http.statusCode == 401 || http.statusCode == 403),
-           await self.attemptSilentSessionRenewal(reason: "http-\(http.statusCode)-ListInstances") {
-            let renewedKey = self.relayApiKey ?? activeApiKey
-            let retry = try await performRequest(apiKey: renewedKey)
-            data = retry.0
-            http = retry.1
-            activeApiKey = renewedKey
-            handshakeDiagBox.record("list(u=\(activeAuthUser)):renew_http\(http.statusCode)")
+        if http.statusCode == 401 || http.statusCode == 403 {
+            if suppressSilentRenewalForHandshake {
+                handshakeDiagBox.record("list(u=\(activeAuthUser)):skipRenewFresh")
+            } else if !hasHandshakeBudgetAtLeast(4.0) {
+                handshakeDiagBox.record("list(u=\(activeAuthUser)):skipRenewBudget")
+            } else if await self.attemptSilentSessionRenewal(reason: "http-\(http.statusCode)-ListInstances") {
+                let renewedKey = self.relayApiKey ?? activeApiKey
+                let renewRetryTimeout = remainingHandshakeBudget(min: 2.0, max: primaryTimeout)
+                let retry = try await performRequest(apiKey: renewedKey, attemptTimeout: renewRetryTimeout)
+                data = retry.0
+                http = retry.1
+                activeApiKey = renewedKey
+                handshakeDiagBox.record("list(u=\(activeAuthUser)):renew_http\(http.statusCode)")
+            }
         }
 
         if http.statusCode == 401 || http.statusCode == 403 {
@@ -385,10 +400,15 @@ extension AntigravityRPCClient {
             handshakeDiagBox.record("resolve:fallback(\(fallbackUsers.joined(separator: ",")))")
             let fallbackTimeout = min(timeoutInterval ?? 3.5, 3.5)
             for candidateUser in fallbackUsers {
+                if activeHandshakeDeadline != nil && !hasHandshakeBudgetAtLeast(1.5) {
+                    handshakeDiagBox.record("resolve:fallbackSkipBudget")
+                    break
+                }
+                let boundedFallbackTimeout = remainingHandshakeBudget(min: 1.2, max: fallbackTimeout)
                 do {
                     let instances = try await listRelayInstances(
                         authUserOverride: candidateUser,
-                        timeoutInterval: fallbackTimeout
+                        timeoutInterval: boundedFallbackTimeout
                     )
                     if let matched = evaluateCandidate(candidateUser: candidateUser, instances: instances) {
                         handshakeDiagBox.record("resolve:ok(u=\(candidateUser),n=\(instances.count))")
@@ -736,6 +756,13 @@ extension AntigravityRPCClient {
         handshakeDiagBox.reset()
         handshakeDiagBox.record("verify:start")
         let start = Date()
+        if channel == .cloudRelay {
+            activeHandshakeDeadline = start.addingTimeInterval(max(1.0, handshakeBudgetSeconds))
+        }
+        defer {
+            activeHandshakeDeadline = nil
+            suppressSilentRenewalForHandshake = false
+        }
         let effectiveTimeout = (channel == .cloudRelay) ? max(timeoutInterval, 7.0) : timeoutInterval
         var resolvedName: String? = nil
         var selectedUuid: String? = resolvedInstanceUuid
@@ -852,12 +879,16 @@ extension AntigravityRPCClient {
         )
         if channel == .cloudRelay {
             let resolveElapsed = max(0.0, Date().timeIntervalSince(start))
-            let initialSyncBudget = min(4.5, max(2.5, 9.0 - resolveElapsed))
+            let remainingForSync = activeHandshakeDeadline?.timeIntervalSinceNow ?? 9.0
+            let rawSyncBudget = min(4.5, max(2.5, 9.0 - resolveElapsed))
+            let skipInitialSyncForBudget = activeHandshakeDeadline != nil && remainingForSync < 1.5
+            let initialSyncBudget: TimeInterval = activeHandshakeDeadline != nil
+                ? min(rawSyncBudget, max(1.0, remainingForSync - 0.5))
+                : rawSyncBudget
             let capturedInstances = allRelayInstances
             let capturedPrewarmTask = prewarmedCloudTask
             let targetUuidForSync = (!allowCrossHostFallback && isSelectedHostOnline) ? selectedUuid : nil
             let includeLocalForSync = isSelectedHostOnline || allowCrossHostFallback
-            handshakeDiagBox.record("sync:start(\(Int(initialSyncBudget * 1000))ms)")
             enum SoftSyncOutcome: Sendable {
                 case completed((
                     workspaces: [WorkspaceInfo],
@@ -872,39 +903,47 @@ extension AntigravityRPCClient {
                 case unregistered
                 case deferred
             }
-            let softOutcome = try await withThrowingTaskGroup(of: SoftSyncOutcome.self) { group in
-                group.addTask {
-                    do {
-                        let res = try await self.fetchFederatedWorkspacesAndSummaries(
-                            timeoutInterval: initialSyncBudget,
-                            skipRelayListRefresh: !capturedInstances.isEmpty,
-                            targetInstanceUuid: targetUuidForSync,
-                            includeLocal: includeLocalForSync,
-                            includeCloud: true,
-                            includeJetboxSnapshot: false,
-                            prewarmedCloudTask: capturedPrewarmTask,
-                            isInitialHandshake: true
-                        )
-                        return .completed(res)
-                    } catch let err as AntigravityRPCError {
-                        if case .unauthorized = err { throw err }
-                        if ProtocolCompatibilityEngine.isInstanceNotRegisteredError(err) {
-                            return .unregistered
+            let softOutcome: SoftSyncOutcome
+            if skipInitialSyncForBudget {
+                handshakeDiagBox.record("sync:skipBudget")
+                softOutcome = .deferred
+            } else {
+                handshakeDiagBox.record("sync:start(\(Int(initialSyncBudget * 1000))ms)")
+                softOutcome = try await withThrowingTaskGroup(of: SoftSyncOutcome.self) { group in
+                    group.addTask {
+                        do {
+                            let res = try await self.fetchFederatedWorkspacesAndSummaries(
+                                timeoutInterval: initialSyncBudget,
+                                skipRelayListRefresh: !capturedInstances.isEmpty,
+                                targetInstanceUuid: targetUuidForSync,
+                                includeLocal: includeLocalForSync,
+                                includeCloud: true,
+                                includeJetboxSnapshot: false,
+                                prewarmedCloudTask: capturedPrewarmTask,
+                                isInitialHandshake: true
+                            )
+                            return .completed(res)
+                        } catch let err as AntigravityRPCError {
+                            if case .unauthorized = err { throw err }
+                            if ProtocolCompatibilityEngine.isInstanceNotRegisteredError(err) {
+                                return .unregistered
+                            }
+                            return .deferred
+                        } catch is CancellationError {
+                            throw CancellationError()
+                        } catch {
+                            return .deferred
                         }
-                        return .deferred
-                    } catch is CancellationError {
-                        throw CancellationError()
-                    } catch {
+                    }
+                    group.addTask {
+                        try await Task.sleep(nanoseconds: UInt64((initialSyncBudget + 0.75) * 1_000_000_000))
+                        capturedPrewarmTask?.cancel()
                         return .deferred
                     }
+                    let first = try await group.next() ?? .deferred
+                    group.cancelAll()
+                    return first
                 }
-                group.addTask {
-                    try await Task.sleep(nanoseconds: UInt64((initialSyncBudget + 0.75) * 1_000_000_000))
-                    return .deferred
-                }
-                let first = try await group.next() ?? .deferred
-                group.cancelAll()
-                return first
             }
             switch softOutcome {
             case .completed(let softResult):
@@ -1025,9 +1064,11 @@ extension AntigravityRPCClient {
                 || isDirectCloudRecentlyVerified()
                 || isSelectedHostOnline
                 || latestInstances.contains(where: \.status.isReachable)
-            if !cloudOk {
+            if !cloudOk && hasHandshakeBudgetAtLeast(1.2) {
                 do {
-                    cloudOk = try await probeDirectOnePlatformCloudLiveness(timeoutInterval: 6.0)
+                    cloudOk = try await probeDirectOnePlatformCloudLiveness(
+                        timeoutInterval: remainingHandshakeBudget(min: 1.0, max: 6.0)
+                    )
                 } catch is CancellationError {
                     throw CancellationError()
                 } catch let err as AntigravityRPCError {

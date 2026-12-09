@@ -994,6 +994,9 @@ public class ConnectionDomainStore(
             }
         } else {
             clearDirectCloudAccountNegativeCache(originPrefix, effectiveAuth)
+            if (hasFreshExplicitAuthCookies) {
+                candidate.setSuppressSilentRenewalDuringHandshake(true)
+            }
         }
 
         return try {

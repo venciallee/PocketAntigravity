@@ -38,6 +38,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -253,6 +254,7 @@ fun AntigravityAppRoot(
     }
 
     val startsWithSidebarOpen = initialVerifyScene == EsddVerifySceneCase.SIDEBAR_DRAWER
+    var lastCloudRelayTargetUrl by rememberSaveable { mutableStateOf<String?>(null) }
     val defaultStartRoute = remember(initialVerifyScene, initialShowcaseScene, connectionState.hasPairedBackend, syncState.summaries.isEmpty()) {
         if (initialVerifyScene != null) {
             routeForVerifyScene(initialVerifyScene)
@@ -621,7 +623,7 @@ fun AntigravityAppRoot(
             return@LaunchedEffect
         }
         val loadedSteps = coordinator.chatState.value.stepsByCascadeId[cid].orEmpty()
-        val loadedCount = loadedSteps.size
+        val loadedCount = CascadeStep.coveredStepExtent(loadedSteps)
         val summaryIsActiveOrTerminalFailure = summary?.status == CortexStepStatus.IN_PROGRESS ||
             summary?.status == CortexStepStatus.PENDING ||
             summary?.status == CortexStepStatus.WAITING ||
@@ -1494,12 +1496,17 @@ fun AntigravityAppRoot(
                             connectionState.statusText.contains("Expired", ignoreCase = true) ||
                             (connectionState.errorText?.contains("unauthorized", ignoreCase = true) == true) ||
                             (connectionState.errorText?.contains("expired", ignoreCase = true) == true)
+                        val retryTargetUrl = lastCloudRelayTargetUrl
+                            ?.takeIf { it.isNotBlank() }
+                            ?: connectionState.activeHost?.endpointUrl?.takeIf { it.startsWith("https://") }
+                        val canDirectRetry = !isWelcomeSessionExpired &&
+                            !connectionState.errorText.isNullOrBlank() &&
+                            !retryTargetUrl.isNullOrBlank()
                         WelcomeAndPairingScreen(
                             onScanQr = { showRemoteLinkDialog = true },
                             onCloudRelaySignIn = {
-                                val relayUrl = connectionState.activeHost?.endpointUrl
-                                    ?.takeIf { it.startsWith("https://") }
-                                    ?: SapisidHashGenerator.DEFAULT_ORIGIN
+                                val relayUrl = retryTargetUrl ?: SapisidHashGenerator.DEFAULT_ORIGIN
+                                lastCloudRelayTargetUrl = relayUrl
                                 navigateTo(AppRoute.CloudRelaySignIn(relayUrl))
                             },
                             onOpenSettings = { navigateTo(AppRoute.Settings) },
@@ -1513,6 +1520,51 @@ fun AntigravityAppRoot(
                             errorText = connectionState.errorText,
                             isSessionExpired = isWelcomeSessionExpired,
                             onCancelConnecting = { coordinator.cancelPendingConnectionAttempt() },
+                            onRetryConnection = if (canDirectRetry) {
+                                {
+                                    val targetStr = retryTargetUrl!!
+                                    val parsedTarget = RemoteHostInstance.parseRemoteControlTarget(targetStr)
+                                    val canonicalUrl = parsedTarget?.canonicalRelayUrlString ?: targetStr
+                                    val relayHost = (parsedTarget?.relayOrigin ?: SapisidHashGenerator.DEFAULT_ORIGIN)
+                                        .removePrefix("https://")
+                                        .removePrefix("http://")
+                                    scope.launch {
+                                        val existingCookie = withContext(Dispatchers.IO) {
+                                            CloudRelayCookieBridge.extractSessionCookieHeaderForHost(relayHost)
+                                        }
+                                        if (existingCookie.isNullOrBlank()) {
+                                            navigateTo(AppRoute.CloudRelaySignIn(canonicalUrl))
+                                        } else {
+                                            coordinator.beginOptimisticConnectingSession(
+                                                hostName = parsedTarget?.instanceId.orEmpty(),
+                                                channel = dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY,
+                                                endpointUrlString = canonicalUrl,
+                                                instanceId = parsedTarget?.instanceId,
+                                            )
+                                            userExplicitlyOpenedPairing = false
+                                            navigateTo(AppRoute.NewConversationHome)
+                                            val result = runCatching {
+                                                coordinator.connectCloudRelay(
+                                                    relayUrlString = canonicalUrl,
+                                                    sessionCookie = existingCookie,
+                                                    authUser = parsedTarget?.authUser,
+                                                )
+                                            }
+                                            if (result.isSuccess) {
+                                                if (currentRoute is AppRoute.Pairing) {
+                                                    navigateTo(AppRoute.NewConversationHome)
+                                                }
+                                            } else if (result.exceptionOrNull() is dev.antigravity.shared.protocol.AntigravityRpcError.Unauthorized) {
+                                                navigateTo(AppRoute.CloudRelaySignIn(canonicalUrl))
+                                            } else if (!coordinator.connectionState.value.hasPairedBackend) {
+                                                currentRoute = AppRoute.Pairing
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                null
+                            },
                             initialShowConnectSheet = initialShowcaseScene == AndroidShowcaseScene.CONNECT_HOST,
                         )
                     }
@@ -1525,6 +1577,7 @@ fun AntigravityAppRoot(
                                     scannedInput = route.targetRelayUrl,
                                     webViewFinalUrl = captured.finalUrl,
                                 )
+                                lastCloudRelayTargetUrl = effectiveUrl
                                 val parsedTarget = RemoteHostInstance.parseRemoteControlTarget(effectiveUrl)
                                 val ckSummary = SapisidHashGenerator.summarizeCookieNames(captured.cookieHeader)
                                 val keySummary = captured.relayApiKey?.let { "len:${it.length}" } ?: "none"
@@ -1745,6 +1798,7 @@ fun AntigravityAppRoot(
                             val trimmed = rawLink.trim()
                             val relayTarget = RemoteHostInstance.parseRemoteControlTarget(trimmed)
                             if (relayTarget != null) {
+                                lastCloudRelayTargetUrl = relayTarget.canonicalRelayUrlString
                                 val relayHost = relayTarget.relayOrigin
                                     .removePrefix("https://")
                                     .removePrefix("http://")
