@@ -205,6 +205,14 @@ public actor AntigravityRPCClient {
 
     internal func attemptSilentSessionRenewal(reason: String, force: Bool = false) async -> Bool {
         guard channel == .cloudRelay, let renewer = onSilentSessionRenew else { return false }
+        if !force && suppressSilentRenewalForHandshake {
+            handshakeDiagBox.record("silentRenew:skipFresh")
+            return false
+        }
+        if !force && activeHandshakeDeadline != nil && !hasHandshakeBudgetAtLeast(4.0) {
+            handshakeDiagBox.record("silentRenew:skipBudget")
+            return false
+        }
         if let existing = inFlightSilentRenewalTask {
             let waiterId = UUID()
             inFlightSilentRenewalWaiters.insert(waiterId)

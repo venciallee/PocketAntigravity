@@ -732,6 +732,14 @@ public class AntigravityKmpRpcClient(
         force: Boolean = false,
     ): Boolean {
         if (channel != RemoteConnectionChannel.CLOUD_RELAY) return false
+        if (!force && suppressSilentRenewalForHandshake) {
+            recordHandshakeTrace("silentRenew:skipFresh")
+            return false
+        }
+        if (!force && activeHandshakeDeadlineMs > 0L && !hasHandshakeBudgetAtLeast(4_000L)) {
+            recordHandshakeTrace("silentRenew:skipBudget")
+            return false
+        }
         val renewer = onSilentSessionRenew ?: return false
         val cookieBeforeWait = currentSessionCookieHeader()
         return silentRenewalMutex.withLock {
