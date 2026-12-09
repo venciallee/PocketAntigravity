@@ -36,7 +36,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.QrCodeScanner
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
@@ -95,12 +98,14 @@ fun WelcomeAndPairingScreen(
     errorText: String? = null,
     isSessionExpired: Boolean = false,
     onCancelConnecting: () -> Unit = {},
+    onRetryConnection: (() -> Unit)? = null,
     initialShowConnectSheet: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.antigravityColors
     val lang = LocalAppLanguage.current
     var showConnectSheet by rememberSaveable(initialShowConnectSheet) { mutableStateOf(initialShowConnectSheet) }
+    var isErrorExpanded by rememberSaveable { mutableStateOf(false) }
     var sheetDragOffsetPx by remember { mutableFloatStateOf(0f) }
 
     val resolvedExpired = isSessionExpired ||
@@ -281,27 +286,79 @@ fun WelcomeAndPairingScreen(
                                 .widthIn(max = 312.dp)
                                 .testTag("welcome-error-banner"),
                         ) {
-                            Row(
+                            Column(
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Warning,
-                                    contentDescription = null,
-                                    tint = colors.statusError,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Text(
-                                    text = errorText,
-                                    style = MaterialTheme.typography.bodySmall.copy(
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Medium,
-                                    ),
-                                    color = colors.statusError,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { isErrorExpanded = !isErrorExpanded },
+                                    verticalAlignment = Alignment.Top,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Warning,
+                                        contentDescription = null,
+                                        tint = colors.statusError,
+                                        modifier = Modifier
+                                            .padding(top = 1.dp)
+                                            .size(16.dp),
+                                    )
+                                    Text(
+                                        text = errorText,
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Medium,
+                                        ),
+                                        color = colors.statusError,
+                                        maxLines = if (isErrorExpanded) Int.MAX_VALUE else 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Icon(
+                                        imageVector = if (isErrorExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                        contentDescription = null,
+                                        tint = colors.statusError.copy(alpha = 0.72f),
+                                        modifier = Modifier
+                                            .padding(top = 1.dp)
+                                            .size(16.dp),
+                                    )
+                                }
+
+                                if (onRetryConnection != null) {
+                                    Surface(
+                                        onClick = {
+                                            isErrorExpanded = false
+                                            onRetryConnection()
+                                        },
+                                        shape = CircleShape,
+                                        color = colors.surfaceCard,
+                                        border = BorderStroke(1.dp, colors.cardBorder),
+                                        modifier = Modifier.testTag("btn-welcome-retry-connection"),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Refresh,
+                                                contentDescription = null,
+                                                tint = colors.inkReading,
+                                                modifier = Modifier.size(14.dp),
+                                            )
+                                            Text(
+                                                text = tr("Retry Connection", "重试连接"),
+                                                style = MaterialTheme.typography.labelMedium.copy(
+                                                    fontSize = 12.5.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                ),
+                                                color = colors.inkReading,
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

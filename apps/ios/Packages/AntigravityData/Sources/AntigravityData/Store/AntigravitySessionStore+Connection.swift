@@ -1325,6 +1325,9 @@ extension AntigravitySessionStore {
             }
         } else {
             clearDirectCloudAccountNegativeCache(originURLString: initialOriginPrefix, authUser: effectiveAuthUser)
+            if hasFreshExplicitAuthCookies {
+                await candidateClient.setSuppressSilentRenewalDuringHandshake(true)
+            }
         }
         let engineLabel = activeEngine?.engineName ?? "Swift-URLSession"
         let cookieSummary = SAPISIDHashGenerator.summarizeCookieNames(handshakeCookie)

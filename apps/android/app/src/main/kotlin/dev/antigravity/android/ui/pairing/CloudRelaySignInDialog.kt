@@ -1019,6 +1019,8 @@ private class CloudRelayWebCaptureState(
     private var pendingTimerMode: TimerMode = TimerMode.NONE
     private var pendingFallbackRunnable: Runnable? = null
     private var pendingInspectTimeoutRunnable: Runnable? = null
+    private var pendingKeyInspectRetryRunnable: Runnable? = null
+    private var keyInspectRetriesRemaining: Int = 0
 
     fun updateLatestUrl(url: String?) {
         val clean = url?.trim()?.takeIf { it.isNotEmpty() } ?: return
@@ -1033,6 +1035,7 @@ private class CloudRelayWebCaptureState(
         capturedAuthUser = null
         latestUrl = null
         pendingTimerMode = TimerMode.NONE
+        keyInspectRetriesRemaining = 0
     }
 
     fun cancelPendingTimers(handler: Handler) {
@@ -1040,7 +1043,46 @@ private class CloudRelayWebCaptureState(
         pendingFallbackRunnable = null
         pendingInspectTimeoutRunnable?.let { handler.removeCallbacks(it) }
         pendingInspectTimeoutRunnable = null
+        pendingKeyInspectRetryRunnable?.let { handler.removeCallbacks(it) }
+        pendingKeyInspectRetryRunnable = null
+        keyInspectRetriesRemaining = 0
         pendingTimerMode = TimerMode.NONE
+    }
+
+    private fun scheduleBoundedKeyInspectRetriesIfNeeded(
+        webView: WebView?,
+        handler: Handler,
+    ) {
+        if (didComplete || didObserveApiServiceSuccess || verifiedApiKey != null || webView == null) return
+        if (pendingKeyInspectRetryRunnable != null) return
+        keyInspectRetriesRemaining = MAX_KEY_INSPECT_RETRIES
+        val retryRunnable = object : Runnable {
+            override fun run() {
+                if (didComplete || didObserveApiServiceSuccess || verifiedApiKey != null || keyInspectRetriesRemaining <= 0) {
+                    pendingKeyInspectRetryRunnable = null
+                    return
+                }
+                keyInspectRetriesRemaining -= 1
+                runCatching {
+                    webView.evaluateJavascript(ANDROID_API_KEY_INSPECT_JS) { rawResult ->
+                        handler.post {
+                            if (didComplete || didObserveApiServiceSuccess || verifiedApiKey != null) return@post
+                            val inspectedKey = parseEvaluateJsStringResult(rawResult)
+                            if (inspectedKey != null && candidateApiKey == null) {
+                                candidateApiKey = inspectedKey
+                            }
+                        }
+                    }
+                }
+                if (keyInspectRetriesRemaining > 0 && !didComplete && !didObserveApiServiceSuccess && verifiedApiKey == null) {
+                    handler.postDelayed(this, KEY_INSPECT_RETRY_INTERVAL_MS)
+                } else {
+                    pendingKeyInspectRetryRunnable = null
+                }
+            }
+        }
+        pendingKeyInspectRetryRunnable = retryRunnable
+        handler.postDelayed(retryRunnable, KEY_INSPECT_RETRY_INTERVAL_MS)
     }
 
     fun onJsSignal(
@@ -1202,6 +1244,7 @@ private class CloudRelayWebCaptureState(
                     reason = "domKeyVerifyGrace",
                 )
             }
+            scheduleBoundedKeyInspectRetriesIfNeeded(webView = webView, handler = handler)
             return
         }
         if (hasCookies && webView != null) {
@@ -1222,6 +1265,7 @@ private class CloudRelayWebCaptureState(
                                     reason = "domKeyVerifyGrace",
                                 )
                             }
+                            scheduleBoundedKeyInspectRetriesIfNeeded(webView = webView, handler = handler)
                         }
                     }
                 }
@@ -1236,6 +1280,7 @@ private class CloudRelayWebCaptureState(
                 handler = handler,
                 reason = "postLoadGrace",
             )
+            scheduleBoundedKeyInspectRetriesIfNeeded(webView = webView, handler = handler)
         }
     }
 
@@ -1409,10 +1454,12 @@ private class CloudRelayWebCaptureState(
     }
 
     companion object {
-        private const val LOADING_SAFETY_CAPTURE_DELAY_MS = 8_000L
-        private const val POST_LOAD_FALLBACK_CAPTURE_DELAY_MS = 2_500L
-        private const val DOM_KEY_VERIFY_GRACE_DELAY_MS = 1_200L
-        private const val API_KEY_VERIFY_GRACE_DELAY_MS = 800L
+        internal const val LOADING_SAFETY_CAPTURE_DELAY_MS = 8_000L
+        internal const val POST_LOAD_FALLBACK_CAPTURE_DELAY_MS = 4_000L
+        internal const val DOM_KEY_VERIFY_GRACE_DELAY_MS = 3_800L
+        internal const val API_KEY_VERIFY_GRACE_DELAY_MS = 2_000L
+        internal const val KEY_INSPECT_RETRY_INTERVAL_MS = 900L
+        internal const val MAX_KEY_INSPECT_RETRIES = 3
         private const val COOKIE_FLUSH_DELAY_MS = 50L
         private const val DOM_INSPECT_TIMEOUT_MS = 600L
     }
@@ -1444,6 +1491,15 @@ internal const val ANDROID_API_KEY_INSPECT_JS = """
       }
       var allKeys = Object.keys(wiz);
       for (var j = 0; j < allKeys.length; j++) {
+        var wizKeyName = String(allKeys[j] || '').toLowerCase();
+        if (wizKeyName.indexOf('feedback') !== -1
+          || wizKeyName.indexOf('firebase') !== -1
+          || wizKeyName.indexOf('analytics') !== -1
+          || wizKeyName.indexOf('messaging') !== -1
+          || wizKeyName.indexOf('recaptcha') !== -1
+          || wizKeyName.indexOf('maps') !== -1) {
+          continue;
+        }
         var candidate = wiz[allKeys[j]];
         if (typeof candidate === 'string' && keyPattern.test(candidate.trim())) {
           return candidate.trim();

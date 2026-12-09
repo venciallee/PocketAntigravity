@@ -38,6 +38,7 @@ public struct AntigravityWelcomeView: View {
     @State private var isShowingSettingsSheet: Bool = false
     @State private var activeModalSheet: WelcomeModalSheet? = nil
     @State private var shouldClearGoogleCookiesOnSignIn: Bool = false
+    @State private var isErrorBannerExpanded: Bool = false
     #if canImport(UIKit)
     @State private var popGestureHandler = InteractivePopGestureHandler()
     #endif
@@ -392,19 +393,64 @@ public struct AntigravityWelcomeView: View {
                     .buttonStyle(WelcomeTactileButtonStyle())
                     .accessibilityIdentifier("badge-welcome-session-expired")
                 } else if let errorText = store.connectionErrorText, !errorText.isEmpty {
-                    HStack(alignment: .center, spacing: 8) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .font(.system(size: 13.5))
-                            .foregroundStyle(AntigravityTheme.statusError)
-                        Text(errorText)
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(AntigravityTheme.statusError)
-                            .multilineTextAlignment(.leading)
-                            .lineLimit(2)
+                    let canDirectRetry = CloudRelaySignInUXPolicy.shouldShowDirectRetryOnWelcome(
+                        hasLastScannedRelayURL: !store.lastScannedRelayURL.isEmpty,
+                        isSessionExpired: isSessionExpired,
+                        errorText: errorText
+                    )
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 13.5))
+                                .foregroundStyle(AntigravityTheme.statusError)
+                                .padding(.top, 1.5)
+                            Text(errorText)
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(AntigravityTheme.statusError)
+                                .multilineTextAlignment(.leading)
+                                .lineLimit(isErrorBannerExpanded ? nil : 2)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 4)
+                            Image(systemName: isErrorBannerExpanded ? "chevron.up" : "chevron.down")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(AntigravityTheme.statusError.opacity(0.72))
+                                .padding(.top, 3)
+                        }
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            withAnimation(.easeInOut(duration: 0.18)) {
+                                isErrorBannerExpanded.toggle()
+                            }
+                        }
+
+                        if canDirectRetry {
+                            Button {
+                                triggerLightHaptic()
+                                isErrorBannerExpanded = false
+                                let retryTarget = store.lastScannedRelayURL
+                                Task {
+                                    await initiateCloudRelayConnection(targetInput: retryTarget)
+                                }
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "arrow.clockwise")
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                    Text(lang.t("Retry Connection", "重试连接"))
+                                        .font(.system(size: 12.5, weight: .semibold))
+                                }
+                                .foregroundStyle(AntigravityTheme.inkReading)
+                                .padding(.horizontal, 12)
+                                .frame(minHeight: 30)
+                                .background(Capsule().fill(AntigravityTheme.surfaceCard))
+                                .overlay(Capsule().strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("btn-welcome-retry-connection")
+                        }
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
-                    .frame(maxWidth: 312)
+                    .frame(maxWidth: 312, alignment: .leading)
                     .background(AntigravityTheme.surfaceErrorCardTint)
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .overlay(
