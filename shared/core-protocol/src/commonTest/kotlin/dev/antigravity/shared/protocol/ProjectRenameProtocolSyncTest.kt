@@ -10,6 +10,7 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.content.ByteArrayContent
 import io.ktor.http.headersOf
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -149,6 +150,208 @@ class ProjectRenameProtocolSyncTest {
         assertEquals(projectId, oldConv.localProjectId)
         assertEquals("NewApp", newConv.projectSlug)
         assertTrue(result.summaries.none { it.projectSlug == "OldApp" })
+        }
+    }
+
+    @Test
+    fun slowReadProjectBatchesNeverStarveOrDiscardWorkspacesAndPinnedSummaries() = runTest {
+        withContext(Dispatchers.Default) {
+            val hostUuid = "mac-slow-read-proj-01"
+            val validKey = "AI" + "zaSyVALIDKEY0000000000000000000000000"
+            val manyProjectIds = (1..16).map { idx -> "proj-slow-$idx" }
+
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                val bytes = (request.body as? ByteArrayContent)?.bytes() ?: ByteArray(0)
+                when {
+                    path.endsWith("/ListInstances") -> respond(
+                        content = """[[["$hostUuid",["MacBook-Dev","2.36.0",true],1,[1740000000,0]]],5]""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                    )
+                    path.endsWith("/ProxyCommand") -> {
+                        val parsed = Json.parseToJsonElement(bytes.decodeToString()) as JsonArray
+                        val rpcPath = (parsed[1] as JsonPrimitive).content
+                        when (rpcPath.substringAfterLast('/')) {
+                            "GetWorkspaceInfos" -> respond(
+                                content = encodeJspbProxyResponse(
+                                    """{"workspaceInfos":[{"workspaceUri":"file:///Users/dev/workspace/AlphaApp","displayName":"AlphaApp","activeBranch":"main"},{"workspaceUri":"file:///Users/dev/workspace/BetaApp","displayName":"BetaApp","activeBranch":"main"}]}""",
+                                ),
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                            )
+                            "GetAllCascadeTrajectories" -> respond(
+                                content = encodeJspbProxyResponse(
+                                    """
+                                    {
+                                      "trajectorySummaries": {
+                                        "cas-pinned-1": {
+                                          "summary": "Pinned release task",
+                                          "stepCount": 8,
+                                          "status": "CASCADE_RUN_STATUS_IDLE",
+                                          "lastModifiedTime": "2026-04-12T12:00:00Z",
+                                          "annotations": {"pinned": true},
+                                          "workspaces": [{"workspaceFolderAbsoluteUri": "file:///Users/dev/workspace/AlphaApp"}]
+                                        },
+                                        "cas-beta-1": {
+                                          "summary": "Beta feature work",
+                                          "stepCount": 4,
+                                          "status": "CASCADE_RUN_STATUS_IDLE",
+                                          "lastModifiedTime": "2026-04-11T10:00:00Z",
+                                          "workspaces": [{"workspaceFolderAbsoluteUri": "file:///Users/dev/workspace/BetaApp"}]
+                                        }
+                                      }
+                                    }
+                                    """.trimIndent(),
+                                ),
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                            )
+                            "ListProjects" -> respond(
+                                content = encodeJspbProxyResponse(
+                                    """{"projectIds":[${manyProjectIds.joinToString(",") { "\"$it\"" }}]}""",
+                                ),
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                            )
+                            "ReadProject" -> {
+                                // Simulate slow Relay ReadProject calls whose 4 sequential batches would exceed
+                                // the per-instance sync timeout if awaited without an independent budget cap.
+                                delay(2_000L)
+                                respond(
+                                    content = encodeJspbProxyResponse("""{"project":{"id":"proj-slow-1","name":"AlphaApp"}}"""),
+                                    status = HttpStatusCode.OK,
+                                    headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                                )
+                            }
+                            else -> respond(
+                                content = encodeJspbProxyResponse("{}"),
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                            )
+                        }
+                    }
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+
+            val client = AntigravityKmpRpcClient(
+                host = RemoteHostInstance(
+                    instanceId = hostUuid,
+                    hostname = "MacBook-Dev",
+                    channel = RemoteConnectionChannel.CLOUD_RELAY,
+                    endpointUrl = "https://antigravity.google.com/r/$hostUuid",
+                ),
+                sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                relayApiKey = validKey,
+                httpClientOverride = HttpClient(engine),
+            )
+            client.resolveCloudRelayInstance()
+
+            val result = client.fetchFederatedWorkspacesAndSummaries(
+                skipRelayListRefresh = true,
+                targetInstanceUuid = hostUuid,
+                includeLocal = true,
+                includeCloud = false,
+                includeJetboxSnapshot = false,
+                perCallTimeoutMs = 4_000L,
+            )
+
+            assertEquals(listOf(hostUuid), result.succeededInstanceUuids)
+            assertEquals(listOf(hostUuid), result.effectiveAuthoritativeSummaryInstanceUuids())
+            assertEquals(listOf(hostUuid), result.effectiveAuthoritativeWorkspaceInstanceUuids())
+            assertEquals(setOf("AlphaApp", "BetaApp"), result.workspaces.map { it.displayName }.toSet())
+            assertEquals(2, result.summaries.size)
+            assertTrue(result.summaries.first { it.cascadeId == "cas-pinned-1" }.isPinned)
+        }
+    }
+
+    @Test
+    fun failedGetWorkspaceInfosLeavesAuthoritativeWorkspaceInstanceUuidsEmpty() = runTest {
+        withContext(Dispatchers.Default) {
+            val hostUuid = "mac-ws-fail-01"
+            val validKey = "AI" + "zaSyVALIDKEY0000000000000000000000000"
+
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                val bytes = (request.body as? ByteArrayContent)?.bytes() ?: ByteArray(0)
+                when {
+                    path.endsWith("/ListInstances") -> respond(
+                        content = """[[["$hostUuid",["MacBook-Dev","2.36.0",true],1,[1740000000,0]]],5]""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                    )
+                    path.endsWith("/ProxyCommand") -> {
+                        val parsed = Json.parseToJsonElement(bytes.decodeToString()) as JsonArray
+                        val rpcPath = (parsed[1] as JsonPrimitive).content
+                        when (rpcPath.substringAfterLast('/')) {
+                            "GetWorkspaceInfos" -> respond(
+                                content = "upstream timeout",
+                                status = HttpStatusCode.GatewayTimeout,
+                            )
+                            "GetAllCascadeTrajectories" -> respond(
+                                content = encodeJspbProxyResponse(
+                                    """
+                                    {
+                                      "trajectorySummaries": {
+                                        "cas-1": {
+                                          "summary": "Active chat",
+                                          "stepCount": 2,
+                                          "status": "CASCADE_RUN_STATUS_IDLE",
+                                          "lastModifiedTime": "2026-04-12T12:00:00Z",
+                                          "workspaces": [{"workspaceFolderAbsoluteUri": "file:///Users/dev/workspace/AlphaApp"}]
+                                        }
+                                      }
+                                    }
+                                    """.trimIndent(),
+                                ),
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                            )
+                            "ListProjects" -> respond(
+                                content = encodeJspbProxyResponse("""{"projectIds":[]}"""),
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                            )
+                            else -> respond(
+                                content = encodeJspbProxyResponse("{}"),
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                            )
+                        }
+                    }
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+
+            val client = AntigravityKmpRpcClient(
+                host = RemoteHostInstance(
+                    instanceId = hostUuid,
+                    hostname = "MacBook-Dev",
+                    channel = RemoteConnectionChannel.CLOUD_RELAY,
+                    endpointUrl = "https://antigravity.google.com/r/$hostUuid",
+                ),
+                sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                relayApiKey = validKey,
+                httpClientOverride = HttpClient(engine),
+            )
+            client.resolveCloudRelayInstance()
+
+            val result = client.fetchFederatedWorkspacesAndSummaries(
+                skipRelayListRefresh = true,
+                targetInstanceUuid = hostUuid,
+                includeLocal = true,
+                includeCloud = false,
+                includeJetboxSnapshot = false,
+            )
+
+            assertEquals(listOf(hostUuid), result.succeededInstanceUuids)
+            assertEquals(listOf(hostUuid), result.effectiveAuthoritativeSummaryInstanceUuids())
+            assertTrue(
+                result.effectiveAuthoritativeWorkspaceInstanceUuids().isEmpty(),
+                "Failed GetWorkspaceInfos must not mark host workspaces as authoritatively replaced",
+            )
+            assertEquals(1, result.summaries.size)
         }
     }
 }

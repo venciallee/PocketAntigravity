@@ -775,6 +775,7 @@ extension AntigravitySessionStore {
                 availableRelayInstances: [RelayInstanceInfo],
                 succeededInstanceUuids: Set<String>,
                 authoritativeSummaryInstanceUuids: Set<String>,
+                authoritativeWorkspaceInstanceUuids: Set<String>,
                 cloudSucceeded: Bool,
                 hasMoreCloudPages: Bool
             )
@@ -791,6 +792,7 @@ extension AntigravitySessionStore {
                     availableRelayInstances: kmpSync.availableRelayInstances,
                     succeededInstanceUuids: Set(kmpSync.succeededInstanceUuids),
                     authoritativeSummaryInstanceUuids: Set(kmpSync.effectiveAuthoritativeSummaryInstanceUuids),
+                    authoritativeWorkspaceInstanceUuids: Set(kmpSync.effectiveAuthoritativeWorkspaceInstanceUuids),
                     cloudSucceeded: kmpSync.cloudSucceeded,
                     hasMoreCloudPages: kmpSync.hasMoreCloudPages
                 )
@@ -817,6 +819,7 @@ extension AntigravitySessionStore {
                     availableRelayInstances: raw.availableRelayInstances,
                     succeededInstanceUuids: raw.succeededInstanceUuids,
                     authoritativeSummaryInstanceUuids: raw.authoritativeSummaryInstanceUuids,
+                    authoritativeWorkspaceInstanceUuids: raw.succeededInstanceUuids,
                     cloudSucceeded: raw.cloudSucceeded,
                     hasMoreCloudPages: hasMoreCloudPages
                 )
@@ -1005,6 +1008,31 @@ extension AntigravitySessionStore {
                 return authoritativeSummaryLocalUuids.contains(activeHost.instanceId)
             }
 
+            var authoritativeWorkspaceLocalUuids = federated.authoritativeWorkspaceInstanceUuids
+            if isRelay, case .localHost(let targetId, _) = effectiveScope, !federated.authoritativeWorkspaceInstanceUuids.isEmpty {
+                authoritativeWorkspaceLocalUuids.insert(targetId)
+            }
+            var authoritativeWorkspaceLocalHostNames = Set<String>()
+            for inst in federated.availableRelayInstances where authoritativeWorkspaceLocalUuids.contains(inst.uuid) {
+                authoritativeWorkspaceLocalHostNames.insert(inst.name)
+            }
+            for h in hosts where authoritativeWorkspaceLocalUuids.contains(h.instanceId) {
+                authoritativeWorkspaceLocalHostNames.insert(h.hostname)
+            }
+            if authoritativeWorkspaceLocalUuids.contains(activeHost.instanceId) {
+                authoritativeWorkspaceLocalHostNames.insert(activeHost.hostname)
+            }
+
+            func isAuthoritativeWorkspaceReplacedLocal(originUuid: String?, originHostName: String?) -> Bool {
+                if let uuid = originUuid, !uuid.isEmpty {
+                    return authoritativeWorkspaceLocalUuids.contains(uuid)
+                }
+                if let host = originHostName, !host.isEmpty {
+                    return authoritativeWorkspaceLocalHostNames.contains(host)
+                }
+                return authoritativeWorkspaceLocalUuids.contains(activeHost.instanceId)
+            }
+
             let remoteSummaries = federated.summaries
             if isRelay {
                 let incomingWsKeys = Set(federated.workspaces.map { ws in
@@ -1016,7 +1044,7 @@ extension AntigravitySessionStore {
                     if ws.isCloud {
                         return !federated.cloudSucceeded
                     }
-                    return !isReplacedLocal(originUuid: ws.originInstanceUuid, originHostName: ws.originHostName)
+                    return !isAuthoritativeWorkspaceReplacedLocal(originUuid: ws.originInstanceUuid, originHostName: ws.originHostName)
                 }
                 keptWorkspaces.append(contentsOf: federated.workspaces)
                 workspaces = keptWorkspaces

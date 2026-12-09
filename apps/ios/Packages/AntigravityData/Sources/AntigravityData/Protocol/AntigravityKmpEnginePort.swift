@@ -97,9 +97,14 @@ public struct KmpFederatedSyncResult: Sendable, Equatable {
     public let latencyMs: Int
     public let hasMoreCloudPages: Bool
     public let authoritativeSummaryInstanceUuids: [String]?
+    public let authoritativeWorkspaceInstanceUuids: [String]?
 
     public var effectiveAuthoritativeSummaryInstanceUuids: [String] {
         authoritativeSummaryInstanceUuids ?? succeededInstanceUuids
+    }
+
+    public var effectiveAuthoritativeWorkspaceInstanceUuids: [String] {
+        authoritativeWorkspaceInstanceUuids ?? succeededInstanceUuids
     }
 
     public init(
@@ -112,7 +117,8 @@ public struct KmpFederatedSyncResult: Sendable, Equatable {
         cloudSucceeded: Bool = false,
         latencyMs: Int = 0,
         hasMoreCloudPages: Bool = false,
-        authoritativeSummaryInstanceUuids: [String]? = nil
+        authoritativeSummaryInstanceUuids: [String]? = nil,
+        authoritativeWorkspaceInstanceUuids: [String]? = nil
     ) {
         self.workspaces = workspaces
         self.summaries = summaries
@@ -124,6 +130,7 @@ public struct KmpFederatedSyncResult: Sendable, Equatable {
         self.latencyMs = latencyMs
         self.hasMoreCloudPages = hasMoreCloudPages
         self.authoritativeSummaryInstanceUuids = authoritativeSummaryInstanceUuids
+        self.authoritativeWorkspaceInstanceUuids = authoritativeWorkspaceInstanceUuids
     }
 }
 
