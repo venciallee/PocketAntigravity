@@ -472,10 +472,14 @@ fun CascadeChatScreen(
     val chatState by coordinator.chatState.collectAsStateWithLifecycle()
     val syncProjects by remember(coordinator) {
         coordinator.syncState.map { it.projects }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = coordinator.syncState.value.projects)
+    }.collectAsStateWithLifecycle(
+        initialValue = remember(coordinator) { coordinator.syncState.value.projects },
+    )
     val syncWorkspaces by remember(coordinator) {
         coordinator.syncState.map { it.workspaces }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = coordinator.syncState.value.workspaces)
+    }.collectAsStateWithLifecycle(
+        initialValue = remember(coordinator) { coordinator.syncState.value.workspaces },
+    )
     val workspaceState by coordinator.workspaceStore.state.collectAsStateWithLifecycle()
     val settingsState by coordinator.settingsStore.state.collectAsStateWithLifecycle()
     val orchState by coordinator.orchestrationStore.state.collectAsStateWithLifecycle()
@@ -541,14 +545,16 @@ fun CascadeChatScreen(
             }
             .distinctUntilChanged()
     }.collectAsStateWithLifecycle(
-        initialValue = if (activePendingDraft != null) {
-            null
-        } else {
-            val initialSummaries = coordinator.syncState.value.summaries
-            initialSummaries.firstOrNull {
-                it.cascadeId == activeCascadeId ||
-                    dev.antigravity.shared.model.AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, activeCascadeId)
-            } ?: if (isLiveOrPaired) null else initialSummaries.firstOrNull()
+        initialValue = remember(coordinator, activePendingDraft, activeCascadeId, isLiveOrPaired) {
+            if (activePendingDraft != null) {
+                null
+            } else {
+                val initialSummaries = coordinator.syncState.value.summaries
+                initialSummaries.firstOrNull {
+                    it.cascadeId == activeCascadeId ||
+                        dev.antigravity.shared.model.AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, activeCascadeId)
+                } ?: if (isLiveOrPaired) null else initialSummaries.firstOrNull()
+            }
         },
     )
     val activeSummary = activeSummaryState
