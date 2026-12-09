@@ -527,7 +527,7 @@ fun CascadeChatScreen(
         }
     }
     val isLiveOrPaired = !coordinator.isVerificationMode && (connectionState.hasPairedBackend || connectionState.isConnected)
-    val activeSummary by remember(coordinator, activePendingDraft, activeCascadeId, isLiveOrPaired) {
+    val activeSummaryState by remember(coordinator, activePendingDraft, activeCascadeId, isLiveOrPaired) {
         coordinator.syncState
             .map { state ->
                 if (activePendingDraft != null) {
@@ -551,6 +551,7 @@ fun CascadeChatScreen(
             } ?: if (isLiveOrPaired) null else initialSummaries.firstOrNull()
         },
     )
+    val activeSummary = activeSummaryState
     val resolvedIsCloud = remember(
         activePendingDraft,
         activeCascadeId,
