@@ -147,7 +147,7 @@ public struct AntigravityWelcomeView: View {
 
                     Text(lang.t(
                         "Your Personal Dev Agent with Antigravity.",
-                        "你的 Antigravity 个人开发代理。"
+                        "使用 Antigravity 成为你的个人开发助理。"
                     ))
                     .font(.system(size: 25, weight: .bold))
                     .tracking(-0.5)

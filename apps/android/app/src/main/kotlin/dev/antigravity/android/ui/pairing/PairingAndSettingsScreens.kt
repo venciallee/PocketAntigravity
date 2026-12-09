@@ -153,7 +153,7 @@ fun WelcomeAndPairingScreen(
             Text(
                 text = tr(
                     "Your Personal Dev Agent with Antigravity.",
-                    "你的 Antigravity 个人开发代理。",
+                    "使用 Antigravity 成为你的个人开发助理。",
                 ),
                 style = MaterialTheme.typography.headlineMedium.copy(
                     fontSize = 24.sp,

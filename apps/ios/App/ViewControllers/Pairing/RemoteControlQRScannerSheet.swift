@@ -41,7 +41,7 @@ public struct RemoteControlQRScannerSheet: View {
 
     public var body: some View {
         VStack(spacing: 16) {
-            // Sheet Top Bar: Circular Close · Concise Title · Capsule Paste
+            // Sheet Top Bar: Circular Close · Concise Title
             HStack {
                 Button {
                     onDismiss()
@@ -68,24 +68,9 @@ public struct RemoteControlQRScannerSheet: View {
 
                 Spacer()
 
-                Button {
-                    pasteFromClipboard()
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "doc.on.clipboard")
-                            .font(.system(size: 12.5, weight: .semibold))
-                        Text(lang.t("Paste", "粘贴"))
-                            .font(.system(size: 13.5, weight: .semibold))
-                    }
-                    .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                    .padding(.horizontal, 13)
-                    .frame(minHeight: 36)
-                    .background(Capsule().fill(AntigravityTheme.surfaceCard))
-                    .overlay(Capsule().strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1))
-                    .frame(minHeight: AntigravityTheme.minTouchTargetPt)
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("btn-paste-qr-link")
+                Color.clear
+                    .frame(width: AntigravityTheme.minTouchTargetPt, height: AntigravityTheme.minTouchTargetPt)
+                    .accessibilityHidden(true)
             }
             .padding(.horizontal, 18)
             .padding(.top, 14)
@@ -352,18 +337,6 @@ public struct RemoteControlQRScannerSheet: View {
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 28)
         }
-    }
-
-    private func pasteFromClipboard() {
-        #if canImport(UIKit)
-        if let pasted = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !pasted.isEmpty {
-            manualLinkDraft = pasted
-            _ = handleScannedCandidate(pasted)
-        } else {
-            scannerErrorMessage = lang.t("Clipboard is empty.", "剪贴板为空。")
-        }
-        #endif
     }
 
     @discardableResult

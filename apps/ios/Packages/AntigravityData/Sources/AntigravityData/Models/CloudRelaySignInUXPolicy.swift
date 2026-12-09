@@ -119,8 +119,9 @@ public enum CloudRelaySignInUXPolicy {
     }
 
     /// Computes the localized transient status hint for `evaluateSessionReadiness`, returning `nil`
-    /// when a load error is active and no Google session cookies exist (preventing async cookie-store
-    /// callbacks from overwriting the error state with a misleading "Complete Google Sign-In..." spinner).
+    /// whenever Google session cookies are not yet present (e.g. while the user is actively typing
+    /// credentials / 2FA on `accounts.google.com` or when a load error is active) so the bottom
+    /// progress spinner never spins perpetually over an idle sign-in form.
     public static func resolveReadinessStatusHint(
         isLoading: Bool,
         hasCookies: Bool,
@@ -129,21 +130,8 @@ public enum CloudRelaySignInUXPolicy {
         loadErrorText: String?,
         language: AppLanguage
     ) -> String? {
-        if !isLoading && !hasCookies,
-           let err = loadErrorText?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !err.isEmpty {
+        guard hasCookies else {
             return nil
-        }
-        if !hasCookies {
-            return isOnRelayHost
-                ? language.t(
-                    "Sign in with your Google account to pair Remote Control.",
-                    "请登录 Google 账号以完成远程控制配对。"
-                )
-                : language.t(
-                    "Complete Google Sign-In — you will return to PocketIon automatically.",
-                    "请完成 Google 登录 — 完成后将自动返回 PocketIon。"
-                )
         }
         if !isOnRelayHost {
             return language.t(

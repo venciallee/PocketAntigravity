@@ -101,6 +101,29 @@ final class CloudRelaySignInUXPolicyTests: XCTestCase {
             )
         )
 
+        // Idle Google Sign-In form (`isLoading == false`, `hasCookies == false`, no error) MUST NOT
+        // show a perpetual bottom spinner while the user is typing email/password/2FA.
+        XCTAssertNil(
+            CloudRelaySignInUXPolicy.resolveReadinessStatusHint(
+                isLoading: false,
+                hasCookies: false,
+                isOnRelayHost: false,
+                didObserveApiServiceSuccess: false,
+                loadErrorText: nil,
+                language: .english
+            )
+        )
+        XCTAssertNil(
+            CloudRelaySignInUXPolicy.resolveReadinessStatusHint(
+                isLoading: false,
+                hasCookies: false,
+                isOnRelayHost: true,
+                didObserveApiServiceSuccess: false,
+                loadErrorText: nil,
+                language: .zhHans
+            )
+        )
+
         // Once cookies ARE present, readiness hint still surfaces session capture progress
         let cookieReadyHint = CloudRelaySignInUXPolicy.resolveReadinessStatusHint(
             isLoading: false,
