@@ -1914,7 +1914,8 @@ extension AntigravitySessionStore {
             syncStepsForCascade(
                 activeCascadeId,
                 pollUntilIdle: true,
-                forceRefresh: true,
+                forceRefresh: false,
+                bypassIdleCache: true,
                 cancelInFlight: false
             )
         }
@@ -2182,10 +2183,27 @@ extension AntigravitySessionStore {
             || summary.status == .waiting
             || summary.status == .blocked
         guard !isActiveSummary else { return false }
+        if let validatedAt = stepCacheValidatedAtByCascadeId[cascadeId],
+           stepCacheSoftTtlSeconds > 0,
+           Date().timeIntervalSince(validatedAt) >= stepCacheSoftTtlSeconds {
+            return false
+        }
         if let marker {
             return marker.updatedAt >= summary.updatedAt && marker.stepCount >= knownCount
         }
         return true
+    }
+
+    /// Marks all in-session step caches stale for Stale-While-Revalidate (SWR) without discarding
+    /// cached transcripts, so the next entry into any cached conversation paints in 0ms while
+    /// silently running a lightweight incremental delta check against the server.
+    internal func markAllStepCachesStaleForRevalidation() {
+        for cid in syncedStepsMarkerByCascadeId.keys {
+            stepCacheValidatedAtByCascadeId[cid] = .distantPast
+        }
+        for cid in stepsByCascadeId.keys where !(stepsByCascadeId[cid]?.isEmpty ?? true) {
+            stepCacheValidatedAtByCascadeId[cid] = .distantPast
+        }
     }
 
     /// Resolves a possibly rotated Cloud Relay instance UUID from cached summaries to the currently
@@ -2234,6 +2252,7 @@ extension AntigravitySessionStore {
         _ cascadeId: String,
         pollUntilIdle: Bool = true,
         forceRefresh: Bool = false,
+        bypassIdleCache: Bool = false,
         cancelInFlight: Bool = true,
         showLatestSyncIndicator: Bool = false
     ) {
@@ -2254,7 +2273,7 @@ extension AntigravitySessionStore {
         if !cascadeId.isEmpty,
            stepPollingTask != nil,
            activeStepSyncCascadeId == cascadeId {
-            if !forceRefresh {
+            if !forceRefresh && !bypassIdleCache {
                 if (isLocallyEmptyOrUnanswered || hasMissingPrefixInMemory) && !isUnsentLocalNewConversation(cascadeId) {
                     isLoadingSteps = true
                 }
@@ -2593,8 +2612,9 @@ extension AntigravitySessionStore {
             }
 
             // 0-RTT idle cached fast-path: if cached steps already match a settled terminal summary
-            // with no active/pending/waiting/queued steps, render immediately with zero network RTTs.
-            if let self, !forceRefresh {
+            // with no active/pending/waiting/queued steps and are within the soft SWR TTL, render
+            // immediately with zero network RTTs.
+            if let self, !forceRefresh, !bypassIdleCache {
                 let cachedNow = self.stepsByCascadeId[cascadeId] ?? []
                 let currentSummary = self.summaries.first(where: {
                     $0.cascadeId == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, cascadeId)
@@ -2611,6 +2631,9 @@ extension AntigravitySessionStore {
                             stepCount: max(currentSummary.stepCount, CascadeStep.coveredStepExtent(in: cachedNow)),
                             updatedAt: currentSummary.updatedAt
                         )
+                    }
+                    if self.stepCacheValidatedAtByCascadeId[cascadeId] == nil {
+                        self.stepCacheValidatedAtByCascadeId[cascadeId] = Date()
                     }
                     if self.stepSyncGeneration == generation && self.activeCascadeId == cascadeId {
                         self.isLoadingSteps = false
@@ -2745,7 +2768,7 @@ extension AntigravitySessionStore {
                 var didFailFetch = false
                 do {
                     let remoteSteps: [CascadeStep]
-                    let allowIncrementalDelta = !useForceOnThisAttempt || showLatestSyncIndicator
+                    let allowIncrementalDelta = !useForceOnThisAttempt || showLatestSyncIndicator || bypassIdleCache
                     if let engine = self.kmpEngine {
                         if allowIncrementalDelta,
                            !summaryIsCloud,
@@ -2757,7 +2780,7 @@ extension AntigravitySessionStore {
                                instanceUuidOverride: originUuid
                            ) {
                             remoteSteps = deltaMerged
-                        } else if useForceOnThisAttempt {
+                        } else if useForceOnThisAttempt || (bypassIdleCache && attempts == 1) {
                             remoteSteps = try await engine.forceSyncSteps(
                                 cascadeId: cascadeId,
                                 knownStepCount: knownCount,
@@ -2992,6 +3015,7 @@ extension AntigravitySessionStore {
                                     stepCount: self.summaries[sumIdx].stepCount,
                                     updatedAt: self.summaries[sumIdx].updatedAt
                                 )
+                                self.stepCacheValidatedAtByCascadeId[cascadeId] = Date()
                             }
                             if summaryDidMutate {
                                 self.scheduleDebouncedHostProjectionPersist(for: self.summaries[sumIdx])
@@ -3898,6 +3922,7 @@ extension AntigravitySessionStore {
                         stepCount: max(updatedSummary.stepCount, CascadeStep.coveredStepExtent(in: mergedRemote)),
                         updatedAt: updatedSummary.updatedAt
                     )
+                    stepCacheValidatedAtByCascadeId[cascadeId] = Date()
                 }
                 if updatedSummary.needsTitleHydration {
                     settledEmptyTitleCascadeIds.insert(cascadeId)

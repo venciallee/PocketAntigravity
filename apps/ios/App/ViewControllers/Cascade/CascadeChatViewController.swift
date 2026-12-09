@@ -1716,7 +1716,8 @@ public struct CascadeChatViewController: View {
                 store.syncStepsForCascade(
                     store.activeCascadeId,
                     pollUntilIdle: true,
-                    forceRefresh: true,
+                    forceRefresh: false,
+                    bypassIdleCache: true,
                     showLatestSyncIndicator: store.isSyncingLatestSteps
                 )
                 store.flushNextQueuedMessageIfIdle()
@@ -1726,7 +1727,12 @@ public struct CascadeChatViewController: View {
             if !wasOnline && nowOnline && !store.activeCascadeId.isEmpty {
                 if !store.isUnsentLocalNewConversation(store.activeCascadeId)
                     && !store.isBrandNewEmptyCascade(store.activeCascadeId) {
-                    store.syncStepsForCascade(store.activeCascadeId, pollUntilIdle: true, forceRefresh: true)
+                    store.syncStepsForCascade(
+                        store.activeCascadeId,
+                        pollUntilIdle: true,
+                        forceRefresh: false,
+                        bypassIdleCache: true
+                    )
                 }
                 store.flushNextQueuedMessageIfIdle()
             }

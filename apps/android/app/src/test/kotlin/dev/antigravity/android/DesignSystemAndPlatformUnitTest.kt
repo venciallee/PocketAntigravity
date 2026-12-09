@@ -551,6 +551,67 @@ class DesignSystemAndPlatformUnitTest {
     }
 
     @Test
+    fun projectionStorageHardDiskTtlPurgesExpiredStepFilesWhilePreservingFreshOnes() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val ttlStorage = AndroidProjectionStorage(
+            context = context,
+            maxStepCacheAgeMs = 60_000L,
+        )
+        ttlStorage.clearAll()
+
+        val expiredCid = "ttl-expired-chat"
+        val freshCid = "ttl-fresh-chat"
+        val expiredSteps = listOf(
+            dev.antigravity.shared.model.CascadeStep(
+                cascadeId = expiredCid,
+                stepIndex = 0,
+                type = dev.antigravity.shared.model.CortexStepType.USER_INPUT,
+                status = CortexStepStatus.DONE,
+                userInput = "Old prompt",
+            ),
+            dev.antigravity.shared.model.CascadeStep(
+                cascadeId = expiredCid,
+                stepIndex = 1,
+                type = dev.antigravity.shared.model.CortexStepType.PLANNER_RESPONSE,
+                status = CortexStepStatus.DONE,
+                plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(response = "Old reply"),
+            ),
+        )
+        val freshSteps = listOf(
+            dev.antigravity.shared.model.CascadeStep(
+                cascadeId = freshCid,
+                stepIndex = 0,
+                type = dev.antigravity.shared.model.CortexStepType.USER_INPUT,
+                status = CortexStepStatus.DONE,
+                userInput = "Fresh prompt",
+            ),
+        )
+        ttlStorage.saveSteps(expiredCid, expiredSteps)
+        ttlStorage.saveSteps(freshCid, freshSteps)
+
+        // Backdate expired step file past the 60s hard TTL.
+        val projectionsDir = java.io.File(context.applicationContext.filesDir, "projections")
+        val expiredFile = java.io.File(projectionsDir, "steps_$expiredCid.json")
+        assertTrue(expiredFile.exists())
+        assertTrue(expiredFile.setLastModified(System.currentTimeMillis() - 120_000L))
+
+        val freshReader = AndroidProjectionStorage(
+            context = context,
+            maxStepCacheAgeMs = 60_000L,
+        )
+        assertTrue(
+            "Expired disk step cache file must be purged on load",
+            freshReader.loadSteps(expiredCid).isEmpty(),
+        )
+        assertFalse(
+            "Expired disk step cache file must be deleted from disk",
+            expiredFile.exists(),
+        )
+        assertEquals(1, freshReader.loadSteps(freshCid).size)
+        ttlStorage.clearAll()
+    }
+
+    @Test
     fun scrollOcclusionMetricsDetectsContentCoveredByComposer() {
         val thresholdPx = 48
 

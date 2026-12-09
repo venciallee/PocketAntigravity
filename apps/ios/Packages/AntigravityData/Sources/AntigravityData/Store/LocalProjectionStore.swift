@@ -206,6 +206,7 @@ public actor LocalProjectionStore {
     public static let defaultMaxInMemoryStepCascades = 48
     public static let defaultMaxPersistedStepFiles = 80
     public static let defaultMaxPersistedStepsBytes = 40 * 1024 * 1024
+    public static let defaultMaxStepCacheAgeSeconds: TimeInterval = 7 * 24 * 3600
 
     private final class StepCacheReadMirror: @unchecked Sendable {
         private let lock = NSLock()
@@ -246,6 +247,7 @@ public actor LocalProjectionStore {
     private let maxInMemoryStepCascades: Int
     private let maxPersistedStepFiles: Int
     private let maxPersistedStepsBytes: Int
+    private let maxStepCacheAgeSeconds: TimeInterval
     private let stepReadMirror = StepCacheReadMirror()
     private var cachedSummaries: [CascadeSummary] = []
     private var cachedStepsByCascade: [String: [CascadeStep]] = [:]
@@ -275,7 +277,8 @@ public actor LocalProjectionStore {
         legacyMigrationSourceDirectory: URL? = nil,
         maxInMemoryStepCascades: Int = LocalProjectionStore.defaultMaxInMemoryStepCascades,
         maxPersistedStepFiles: Int = LocalProjectionStore.defaultMaxPersistedStepFiles,
-        maxPersistedStepsBytes: Int = LocalProjectionStore.defaultMaxPersistedStepsBytes
+        maxPersistedStepsBytes: Int = LocalProjectionStore.defaultMaxPersistedStepsBytes,
+        maxStepCacheAgeSeconds: TimeInterval = LocalProjectionStore.defaultMaxStepCacheAgeSeconds
     ) {
         let fm = FileManager.default
         if let storageDirectory {
@@ -301,6 +304,7 @@ public actor LocalProjectionStore {
         self.maxInMemoryStepCascades = max(4, maxInMemoryStepCascades)
         self.maxPersistedStepFiles = max(4, maxPersistedStepFiles)
         self.maxPersistedStepsBytes = max(64 * 1024, maxPersistedStepsBytes)
+        self.maxStepCacheAgeSeconds = max(0, maxStepCacheAgeSeconds)
     }
 
     private func migrateFromLegacyCachesIfNeeded() {
@@ -630,12 +634,19 @@ public actor LocalProjectionStore {
         var entries: [StepFileEntry] = []
         var totalBytes = 0
         var freshIndex: [String: Int] = [:]
+        let now = Date()
         for url in urls {
             let name = url.lastPathComponent
             guard name.hasPrefix("steps_") && url.pathExtension == "json" else { continue }
             let vals = try? url.resourceValues(forKeys: keys)
             let size = vals?.fileSize ?? 0
             let mod = vals?.contentModificationDate ?? .distantPast
+            if maxStepCacheAgeSeconds > 0,
+               name != protectingFileName,
+               now.timeIntervalSince(mod) > maxStepCacheAgeSeconds,
+               (try? fm.removeItem(at: url)) != nil {
+                continue
+            }
             totalBytes += size
             freshIndex[name] = size
             entries.append(StepFileEntry(url: url, name: name, modifiedAt: mod, byteSize: size))
@@ -675,7 +686,16 @@ public actor LocalProjectionStore {
             return cached
         }
         let safeKey = Self.sanitizedFileKey(for: cascadeId)
-        let file = storageDirectory.appendingPathComponent("steps_\(safeKey).json")
+        let fileName = "steps_\(safeKey).json"
+        let file = storageDirectory.appendingPathComponent(fileName)
+        if maxStepCacheAgeSeconds > 0,
+           let vals = try? file.resourceValues(forKeys: [.contentModificationDateKey]),
+           let modDate = vals.contentModificationDate,
+           Date().timeIntervalSince(modDate) > maxStepCacheAgeSeconds {
+            try? FileManager.default.removeItem(at: file)
+            persistedStepFileBytesByName?.removeValue(forKey: fileName)
+            return []
+        }
         guard let data = try? Data(contentsOf: file),
               let decoded = try? JSONDecoder().decode([CascadeStep].self, from: data) else {
             return []
