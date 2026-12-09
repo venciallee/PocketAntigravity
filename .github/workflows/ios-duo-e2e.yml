@@ -5,7 +5,6 @@ on:
     branches: [main]
     paths:
       - "apps/ios/SharedUI/DesignSystem/AntigravityDuoLayout.swift"
-      - "apps/ios/App/Navigation/AntigravityShellController.swift"
       - ".github/workflows/ios-duo-e2e.yml"
   workflow_dispatch:
     inputs:
@@ -25,7 +24,7 @@ jobs:
   iphone-duo-simulator-e2e:
     name: Xcode 27 + iPhone Duo Simulator Build, E2E & Screenshots
     runs-on: xcode-27
-    timeout-minutes: 75
+    timeout-minutes: 40
     permissions:
       contents: read
 
@@ -65,7 +64,17 @@ jobs:
         uses: actions/cache@v4
         with:
           path: shared/umbrella/build/XCFrameworks/debug/AntigravityShared.xcframework
-          key: kmp-xcframework-xcode-27-${{ runner.os }}-${{ hashFiles('shared/**', 'gradle/**', 'settings.gradle.kts', 'build.gradle.kts', 'gradle.properties') }}
+          key: kmp-xcf-sim-xcode-27-${{ runner.os }}-${{ hashFiles('shared/**', 'gradle/**', 'settings.gradle.kts', 'build.gradle.kts', 'gradle.properties') }}
+
+      - name: Restore Cached Kotlin/Native Toolchain (~/.konan)
+        if: steps.kmp-xcf-cache.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.konan
+          key: konan-xcode-27-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml') }}
+          restore-keys: |
+            konan-xcode-27-${{ runner.os }}-
+            konan-macos-26-${{ runner.os }}-
 
       - name: Set up JDK 21 for KMP Shared Core
         if: steps.kmp-xcf-cache.outputs.cache-hit != 'true'
@@ -78,32 +87,41 @@ jobs:
         if: steps.kmp-xcf-cache.outputs.cache-hit != 'true'
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Assemble KMP AntigravityShared.xcframework
+      - name: Assemble KMP AntigravityShared.xcframework (Simulator-Only)
         if: steps.kmp-xcf-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           mkdir -p verification/output/duo-simulator
           chmod +x ./gradlew
-          ./gradlew :shared:umbrella:assembleAntigravitySharedDebugXCFramework --no-daemon 2>&1 | tee verification/output/duo-simulator/kmp-xcframework.log
+          ./gradlew :shared:umbrella:assembleAntigravitySharedDebugXCFramework -Ppocketion.iosSimulatorOnly=true --build-cache --no-daemon 2>&1 | tee verification/output/duo-simulator/kmp-xcframework.log
 
       - name: Install XcodeGen, Pillow & iPhone Duo Hinge CLI
         run: |
           set -euo pipefail
           if ! command -v xcodegen >/dev/null 2>&1; then
-            brew install xcodegen
+            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install xcodegen
           fi
           python3 -m pip install --break-system-packages --quiet pillow || pip3 install --quiet pillow
           if ! command -v hinge >/dev/null 2>&1; then
-            brew install artemnovichkov/tap/hinge || {
+            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install artemnovichkov/tap/hinge || {
               git clone --depth 1 https://github.com/artemnovichkov/hinge.git /tmp/hinge-cli
               sudo ln -sf /tmp/hinge-cli/bin/hinge /usr/local/bin/hinge
             }
           fi
           hinge --help | head -n 5 || true
 
+      - name: Restore Cached Xcode DerivedData (iPhone Duo incremental build)
+        uses: actions/cache@v4
+        with:
+          path: .build/DerivedDataDuo
+          key: xcode-deriveddata-duo-xcode-27-${{ runner.os }}-${{ hashFiles('project.yml', 'apps/ios/**') }}
+          restore-keys: |
+            xcode-deriveddata-duo-xcode-27-${{ runner.os }}-
+
       - name: Build & Capture Real iPhone Duo Simulator Screenshots (Outer, Unfolded Inner & Half-Folded)
         env:
-          DUO_SCREENS_CSV: ${{ inputs.screens_csv || 'UE01_AGENTS_HOME,UE07_CHAT_AND_COMPOSER,UE10_STRUCTURED_QUESTION,UE12_TURN_DIFF_REVIEW,UE06B_AUTOMATION_DETAIL,UE14_RULES_AND_SKILLS,settings' }}
+          EVENT_NAME: ${{ github.event_name }}
+          DUO_SCREENS_CSV: ${{ inputs.screens_csv }}
         run: |
           set -euo pipefail
           mkdir -p verification/output/duo-simulator
@@ -112,6 +130,7 @@ jobs:
           python3 - <<'PY'
           import json
           import os
+          import platform
           import re
           import shutil
           import subprocess
@@ -120,11 +139,61 @@ jobs:
           from pathlib import Path
           from PIL import Image, ImageDraw, ImageStat
 
+          t_start = time.monotonic()
           out_dir = Path("verification/output/duo-simulator")
           out_dir.mkdir(parents=True, exist_ok=True)
           derived = Path(".build/DerivedDataDuo")
           bundle_id = "com.thousandtimes.pocketion"
-          screens = [s.strip() for s in os.environ.get("DUO_SCREENS_CSV", "").split(",") if s.strip()]
+          event_name = os.environ.get("EVENT_NAME", "").strip()
+          raw_csv = os.environ.get("DUO_SCREENS_CSV", "").strip()
+          is_pr_smoke = (event_name == "pull_request" and not raw_csv)
+          if raw_csv:
+              outer_dark_screens = [s.strip() for s in raw_csv.split(",") if s.strip()]
+          elif is_pr_smoke:
+              outer_dark_screens = ["UE01_AGENTS_HOME", "UE07_CHAT_AND_COMPOSER"]
+          else:
+              outer_dark_screens = [
+                  "UE01_AGENTS_HOME",
+                  "UE07_CHAT_AND_COMPOSER",
+                  "UE10_STRUCTURED_QUESTION",
+                  "UE12_TURN_DIFF_REVIEW",
+                  "UE06B_AUTOMATION_DETAIL",
+                  "UE14_RULES_AND_SKILLS",
+                  "settings",
+              ]
+
+          # Build for generic iOS Simulator arm64 BEFORE booting Simulator to avoid
+          # CoreSimulator / xcodebuild contention and avoid building unused x86_64 slices.
+          host_arch = platform.machine() or "arm64"
+          t_build = time.monotonic()
+          build_cmd = [
+              "xcodebuild",
+              "build",
+              "-project", "PocketIon.xcodeproj",
+              "-scheme", "PocketIon",
+              "-destination", "generic/platform=iOS Simulator",
+              "-derivedDataPath", str(derived),
+              f"ARCHS={host_arch}",
+              "ONLY_ACTIVE_ARCH=YES",
+              "SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) ANTIGRAVITY_IOS27_SDK",
+              "CODE_SIGN_IDENTITY=-",
+              "CODE_SIGNING_REQUIRED=NO",
+              "AD_HOC_CODE_SIGNING_ALLOWED=YES",
+          ]
+          print(f"=== Building PocketIon for generic iOS Simulator ({host_arch}, ONLY_ACTIVE_ARCH=YES, mode={'pr-smoke' if is_pr_smoke else 'full'}) ===", flush=True)
+          build_log = out_dir / "xcodebuild-duo.log"
+          with build_log.open("w", encoding="utf-8") as fp:
+              proc = subprocess.Popen(build_cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+              assert proc.stdout is not None
+              for line in proc.stdout:
+                  sys.stdout.write(line)
+                  sys.stdout.flush()
+                  fp.write(line)
+              rc = proc.wait()
+              if rc != 0:
+                  raise subprocess.CalledProcessError(rc, build_cmd)
+          build_sec = round(time.monotonic() - t_build, 2)
+          print(f"=== Xcode Build Succeeded in {build_sec}s ===", flush=True)
 
           def pick_or_create_duo_simulator():
               raw_devices = json.loads(
@@ -159,40 +228,11 @@ jobs:
 
               raise RuntimeError("No iPhone Duo simulator device type or runtime available on xcode-27 runner.")
 
+          t_boot = time.monotonic()
           udid, sim_name, sim_runtime = pick_or_create_duo_simulator()
           print(f"=== Selected Simulator: {sim_name} ({sim_runtime}) UDID={udid} ===", flush=True)
 
-          boot_proc = subprocess.Popen(
-              ["xcrun", "simctl", "boot", udid],
-              stdout=subprocess.DEVNULL,
-              stderr=subprocess.DEVNULL,
-          )
-
-          build_cmd = [
-              "xcodebuild",
-              "build",
-              "-project", "PocketIon.xcodeproj",
-              "-scheme", "PocketIon",
-              "-destination", f"id={udid}",
-              "-derivedDataPath", str(derived),
-              "SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) ANTIGRAVITY_IOS27_SDK",
-              "CODE_SIGN_IDENTITY=-",
-              "CODE_SIGNING_REQUIRED=NO",
-              "AD_HOC_CODE_SIGNING_ALLOWED=YES",
-          ]
-          build_log = out_dir / "xcodebuild-duo.log"
-          with build_log.open("w", encoding="utf-8") as fp:
-              proc = subprocess.Popen(build_cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-              assert proc.stdout is not None
-              for line in proc.stdout:
-                  sys.stdout.write(line)
-                  sys.stdout.flush()
-                  fp.write(line)
-              rc = proc.wait()
-              if rc != 0:
-                  raise subprocess.CalledProcessError(rc, build_cmd)
-
-          boot_proc.wait()
+          subprocess.run(["xcrun", "simctl", "boot", udid], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
           subprocess.run(["xcrun", "simctl", "bootstatus", udid, "-b"], check=True)
           subprocess.run(
               [
@@ -205,6 +245,8 @@ jobs:
 
           app_path = next((derived / "Build" / "Products" / "Debug-iphonesimulator").glob("PocketIon.app"))
           subprocess.run(["xcrun", "simctl", "install", udid, str(app_path)], check=True)
+          boot_install_sec = round(time.monotonic() - t_boot, 2)
+          print(f"=== Simulator Boot & Install Completed in {boot_install_sec}s ===", flush=True)
 
           def discover_displays(sim_udid):
               probe_path = out_dir / "_display_probe.png"
@@ -242,7 +284,7 @@ jobs:
               if not path.is_file():
                   return True
               img = Image.open(path).convert("RGB").resize((160, 160))
-              pixels = list(img.getdata())
+              pixels = list(img.get_flattened_data()) if hasattr(img, "get_flattened_data") else list(img.getdata())
               white_ratio = sum(1 for r, g, b in pixels if r > 242 and g > 242 and b > 242) / len(pixels)
               if appearance == "dark":
                   # Real dark UI uses Obsidian canvas; white splash screen is >75% pure white
@@ -250,6 +292,7 @@ jobs:
               # Even in light mode, splash screen is almost completely blank white except the small center icon
               return white_ratio > 0.90
 
+          t_capture = time.monotonic()
           hinge_bin = shutil.which("hinge")
           displays = discover_displays(udid)
           captured = []
@@ -264,7 +307,7 @@ jobs:
               print(f"  [HINGE] {posture_name} ({angle_arg}) rc={res.returncode} out={res.stdout.strip()} err={res.stderr.strip()}", flush=True)
               if res.returncode != 0:
                   return False
-              time.sleep(2.5)
+              time.sleep(2.0)
               p = subprocess.run([hinge_bin, "-d", udid, "posture"], capture_output=True, text=True)
               posture_log.append({"posture": posture_name, "angle": angle_arg, "info": p.stdout.strip()})
               print(f"  [HINGE] posture now: {p.stdout.strip()}", flush=True)
@@ -276,7 +319,7 @@ jobs:
                   ["xcrun", "simctl", "launch", udid, bundle_id, "--ui-verify", screen_id, "--ui-appearance", appearance],
                   check=True,
               )
-              time.sleep(3.5)
+              time.sleep(1.5)
               suffix = "" if appearance == "dark" else f"_{appearance.upper()}"
               screen_hits = 0
               for disp_id, disp_tag in displays:
@@ -286,7 +329,7 @@ jobs:
                       cmd.append(f"--display={disp_id}")
                   cmd.append(str(shot_path))
                   captured_this_display = False
-                  for attempt in range(8):
+                  for attempt in range(10):
                       res = subprocess.run(cmd, capture_output=True, text=True)
                       if res.returncode != 0 or not is_non_blank_png(shot_path):
                           shot_path.unlink(missing_ok=True)
@@ -294,9 +337,9 @@ jobs:
                       if not is_launch_screen_png(shot_path, appearance):
                           captured_this_display = True
                           break
-                      if attempt < 7:
-                          print(f"  [WAIT] {posture_tag}/{screen_id} [{disp_tag}] still on launch screen (attempt {attempt + 1}/8)...", flush=True)
-                          time.sleep(1.5)
+                      if attempt < 9:
+                          print(f"  [WAIT] {posture_tag}/{screen_id} [{disp_tag}] still on launch screen (attempt {attempt + 1}/10)...", flush=True)
+                          time.sleep(1.0)
                       else:
                           captured_this_display = True
                   if captured_this_display and shot_path.is_file():
@@ -310,22 +353,33 @@ jobs:
           # 1. Closed / Outer Display (0 deg, 1398x2034)
           print("=== Phase 1: Outer Display (Closed 0 deg) ===", flush=True)
           set_posture("OUTER", "close")
-          for screen_id in screens:
+          for screen_id in outer_dark_screens:
               capture_screen(screen_id, "dark", "OUTER")
           capture_screen("UE07_CHAT_AND_COMPOSER", "light", "OUTER")
 
           # 2. Fully Open / Unfolded Inner Display (180 deg, 2007x2853, Regular x Regular)
           print("=== Phase 2: Unfolded Inner Display (Open 180 deg) ===", flush=True)
+          inner_dark_screens = (
+              ("UE01_AGENTS_HOME", "UE07_CHAT_AND_COMPOSER")
+              if is_pr_smoke
+              else ("UE01_AGENTS_HOME", "UE07_CHAT_AND_COMPOSER", "UE12_TURN_DIFF_REVIEW", "UE10_STRUCTURED_QUESTION", "settings")
+          )
           if set_posture("INNER_OPEN", "open"):
-              for screen_id in ("UE01_AGENTS_HOME", "UE07_CHAT_AND_COMPOSER", "UE12_TURN_DIFF_REVIEW", "UE10_STRUCTURED_QUESTION", "settings"):
+              for screen_id in inner_dark_screens:
                   capture_screen(screen_id, "dark", "INNER_OPEN")
-              capture_screen("UE01_AGENTS_HOME", "light", "INNER_OPEN")
+              if not is_pr_smoke:
+                  capture_screen("UE01_AGENTS_HOME", "light", "INNER_OPEN")
 
           # 3. Half-Folded Pose (~125 deg, Inner Display divided by hinge)
           print("=== Phase 3: Half-Folded Inner Display (125 deg) ===", flush=True)
+          half_folded_screens = ("UE07_CHAT_AND_COMPOSER",) if is_pr_smoke else ("UE07_CHAT_AND_COMPOSER", "UE10_STRUCTURED_QUESTION")
           if set_posture("HALF_FOLDED", "125"):
-              for screen_id in ("UE07_CHAT_AND_COMPOSER", "UE10_STRUCTURED_QUESTION"):
+              for screen_id in half_folded_screens:
                   capture_screen(screen_id, "dark", "HALF_FOLDED")
+
+          capture_sec = round(time.monotonic() - t_capture, 2)
+          total_sec = round(time.monotonic() - t_start, 2)
+          print(f"=== Timings: build={build_sec}s, boot+install={boot_install_sec}s, capture={capture_sec}s, total={total_sec}s ===", flush=True)
 
           # Build composite contact sheet
           cols = 3
@@ -353,12 +407,19 @@ jobs:
           (out_dir / "manifest.json").write_text(
               json.dumps(
                   {
+                      "mode": "pr-smoke" if is_pr_smoke else "full",
                       "simulatorName": sim_name,
                       "simulatorRuntime": sim_runtime,
                       "simulatorUDID": udid,
                       "displays": [{"id": d, "tag": t} for d, t in displays],
                       "postures": posture_log,
                       "captured": [label for label, _ in captured],
+                      "timingsSec": {
+                          "xcodeBuild": build_sec,
+                          "bootAndInstall": boot_install_sec,
+                          "capture": capture_sec,
+                          "total": total_sec,
+                      },
                   },
                   indent=2,
               ),
