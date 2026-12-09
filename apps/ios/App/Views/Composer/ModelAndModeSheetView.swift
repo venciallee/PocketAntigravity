@@ -32,6 +32,10 @@ public struct ModelAndModeSheetView: View {
     ) {
         self.store = store
         self.isPresentedAsNativeSheet = isPresentedAsNativeSheet
+        let catalog = store.availableModels.isEmpty ? CascadeModelConfig.liveDefaultCatalog : store.availableModels
+        let extras = CascadeModelConfig.partitionPrimaryAndExtraModels(catalog).extra
+        let initialShowMore = extras.contains(where: { $0.containsModelId(store.selectedModelConfig.modelId) })
+        self._showMoreModels = State(initialValue: initialShowMore)
         self._showUsagePage = State(initialValue: initialShowUsagePage)
         self.onSelectConfiguration = onSelectConfiguration
         self.onDismiss = onDismiss
@@ -111,14 +115,16 @@ public struct ModelAndModeSheetView: View {
                 }
             }
         }
-        .onAppear {
-            revealExtraModelsIfSelected()
-        }
         .task(id: refreshTaskKey) {
-            if isLivePairedMode {
-                await store.refreshModelCatalog()
-                revealExtraModelsIfSelected()
+            guard isLivePairedMode else { return }
+            // Defer automatic catalog refresh past the sheet presentation spring (~450ms)
+            // so network responses and state updates never collide with opening or detent expansion.
+            if !store.isVerificationMode {
+                try? await Task.sleep(for: .milliseconds(450))
+                guard !Task.isCancelled else { return }
             }
+            await store.refreshModelCatalog()
+            revealExtraModelsIfSelected()
         }
         .sheet(item: $selectedLockedModelForNotice) { lockedModel in
             thirdPartySubscriptionSheet(for: lockedModel)
@@ -159,22 +165,11 @@ public struct ModelAndModeSheetView: View {
                                 }
                             }
                         } else if isLivePairedMode {
-                            AntigravityGlassIconButton(
-                                systemImage: "arrow.clockwise",
-                                diameter: 36,
-                                iconSize: 14.5,
-                                iconWeight: .semibold,
-                                iconTint: AntigravityTheme.inkReading,
-                                isLoading: store.isRefreshingModels,
-                                accessibilityLabel: lang.t("Refresh models", "刷新模型列表"),
-                                accessibilityIdentifier: "btn-refresh-models"
-                            ) {
-                                Task {
-                                    await store.refreshModelCatalog(forceRefresh: true)
-                                    revealExtraModelsIfSelected()
-                                }
-                            }
-                            .disabled(store.isRefreshingModels)
+                            ModelPickerRefreshButton(
+                                store: store,
+                                lang: lang,
+                                onRefreshCompleted: { revealExtraModelsIfSelected() }
+                            )
                         }
 
                         Spacer()
@@ -211,8 +206,8 @@ public struct ModelAndModeSheetView: View {
                 let lockedModels = disabledModels
                 ScrollView(.vertical, showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 14) {
-                        if isLivePairedMode && !store.hasLiveModelCatalog {
-                            liveCatalogSyncBanner
+                        if isLivePairedMode {
+                            ModelPickerSyncStatusBanner(store: store, lang: lang)
                         }
                         let orchModels = orchestratorModels
                         if !orchModels.isEmpty {
@@ -229,13 +224,17 @@ public struct ModelAndModeSheetView: View {
                         if !lockedModels.isEmpty {
                             disabledModelsCard(locked: lockedModels)
                         }
-                        quotaLimitsFooter
+                        ModelPickerQuotaFooter(
+                            store: store,
+                            isLivePairedMode: isLivePairedMode,
+                            lang: lang,
+                            onOpenUsage: { openUsageSubpage() }
+                        )
                     }
                     .padding(.horizontal, 16)
                     .padding(.top, 6)
                     .padding(.bottom, 28)
                 }
-                .scrollBounceBehavior(.basedOnSize)
                 .antigravitySoftVerticalScrollEdges()
                 .transition(.asymmetric(
                     insertion: .move(edge: .leading).combined(with: .opacity),
@@ -243,31 +242,6 @@ public struct ModelAndModeSheetView: View {
                 ))
             }
         }
-    }
-
-    private var liveCatalogSyncBanner: some View {
-        HStack(spacing: 10) {
-            if store.isRefreshingModels || store.isConnectingToBackend {
-                ProgressView()
-                    .controlSize(.small)
-                    .tint(AntigravityTheme.accentPeriwinkle)
-                Text(lang.t("Syncing your account's model list...", "正在同步当前账号的模型列表…"))
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(AntigravityTheme.inkSecondary)
-            } else {
-                Image(systemName: "arrow.triangle.2.circlepath")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(AntigravityTheme.inkSecondary)
-                Text(lang.t("Showing default catalog · Connect a host and tap Refresh to sync account models", "当前为默认列表 · 连接在线主机后点击刷新以同步账号模型"))
-                    .font(.system(size: 12.5, weight: .regular))
-                    .foregroundStyle(AntigravityTheme.inkSecondary)
-            }
-            Spacer(minLength: 4)
-        }
-        .padding(.horizontal, 13)
-        .padding(.vertical, 10)
-        .antigravityGlassSheetCard(cornerRadius: 14)
-        .accessibilityIdentifier("model-sync-status-banner")
     }
 
 
@@ -487,91 +461,7 @@ public struct ModelAndModeSheetView: View {
         .accessibilityIdentifier("third-party-subscription-sheet")
     }
 
-    // MARK: - Section 3: Compact 2-Column Quota Strip (`5h Limit` / `Weekly`)
 
-    private var quotaLimitsFooter: some View {
-        let fiveHourPct = max(0, min(100, store.usageQuota.geminiFiveHourPercent))
-        let weeklyPct = max(0, min(100, store.usageQuota.geminiWeeklyPercent))
-        let headerTitle: String = {
-            if isLivePairedMode, let plan = store.accountPlanDisplayName, !plan.isEmpty {
-                return Self.formattedPlanQuotaLabel(plan: plan, language: lang)
-            }
-            return lang.t("Usage Quota", "用量额度")
-        }()
-
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(headerTitle)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(AntigravityTheme.inkMuted)
-                    .lineLimit(1)
-                Spacer(minLength: 8)
-                Button {
-                    openUsageSubpage()
-                } label: {
-                    HStack(spacing: 3) {
-                        Text(lang.t("View Usage", "查看用量"))
-                            .font(.system(size: 12.5, weight: .semibold))
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 10, weight: .bold))
-                    }
-                    .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                    .padding(.vertical, 4)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(AntigravityTactileButtonStyle(pressedScale: 0.96, pressedOpacity: 0.78))
-                .accessibilityIdentifier("btn-view-usage")
-            }
-            .padding(.horizontal, 6)
-
-            HStack(spacing: 10) {
-                quotaCompactTile(
-                    title: lang.t("5h Limit", "5 小时额度"),
-                    percent: fiveHourPct,
-                    fraction: Double(fiveHourPct) / 100.0
-                )
-                quotaCompactTile(
-                    title: lang.t("Weekly", "每周额度"),
-                    percent: weeklyPct,
-                    fraction: Double(weeklyPct) / 100.0
-                )
-            }
-        }
-        .padding(.top, 4)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("model-usage-quota-card")
-    }
-
-    private func quotaCompactTile(title: String, percent: Int, fraction: Double) -> some View {
-        Button {
-            openUsageSubpage()
-        } label: {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 4) {
-                    Text(title)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(AntigravityTheme.inkSecondary)
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    Text("\(percent)%")
-                        .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(AntigravityTheme.inkReading)
-                        .lineLimit(1)
-                }
-
-                quotaProgressBar(fraction: fraction)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(AntigravityTheme.surfaceSheetMutedTile)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        }
-        .buttonStyle(AntigravityTactileButtonStyle(pressedScale: 0.98, pressedOpacity: 0.85))
-    }
 
     private func openUsageSubpage() {
         withAnimation(AntigravityMotion.sheetSubpage(reduceMotion: reduceMotion)) {
@@ -733,28 +623,7 @@ public struct ModelAndModeSheetView: View {
         .accessibilityIdentifier(accessibilityId)
     }
 
-    private func quotaProgressBar(fraction: Double) -> some View {
-        let clamped = min(1.0, max(0.0, fraction))
-        let fillColor: Color = {
-            if clamped < 0.15 { return AntigravityTheme.statusError }
-            if clamped < 0.30 { return AntigravityTheme.statusWaiting }
-            return AntigravityTheme.accentPeriwinkle
-        }()
-
-        return GeometryReader { geo in
-            let width = max(0, geo.size.width * clamped)
-            ZStack(alignment: .leading) {
-                Capsule()
-                    .fill(AntigravityTheme.surfaceProgressTrack)
-                Capsule()
-                    .fill(fillColor)
-                    .frame(width: width)
-            }
-        }
-        .frame(height: 5)
-    }
-
-    private static func formattedPlanQuotaLabel(plan: String, language: AppLanguage) -> String {
+    fileprivate static func formattedPlanQuotaLabel(plan: String, language: AppLanguage) -> String {
         let trimmed = plan.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }
         let lower = trimmed.lowercased()
@@ -962,13 +831,171 @@ private struct ModelPickerOrchestratorSection: View {
                 )
             )
             .overlay(cardShape.strokeBorder(borderColor, lineWidth: 1))
-            .shadow(
-                color: colorScheme == .light ? Color.black.opacity(0.05) : Color.clear,
-                radius: colorScheme == .light ? 8 : 0,
-                x: 0,
-                y: colorScheme == .light ? 2 : 0
-            )
         }
+    }
+}
+
+/// Isolated header refresh button observing `store.isRefreshingModels` locally so toggling the
+/// refresh spinner never invalidates `ModelAndModeSheetView.body`.
+private struct ModelPickerRefreshButton: View {
+    let store: AntigravitySessionStore
+    let lang: AppLanguage
+    let onRefreshCompleted: () -> Void
+
+    var body: some View {
+        AntigravityGlassIconButton(
+            systemImage: "arrow.clockwise",
+            diameter: 36,
+            iconSize: 14.5,
+            iconWeight: .semibold,
+            iconTint: AntigravityTheme.inkReading,
+            isLoading: store.isRefreshingModels,
+            accessibilityLabel: lang.t("Refresh models", "刷新模型列表"),
+            accessibilityIdentifier: "btn-refresh-models"
+        ) {
+            Task {
+                await store.refreshModelCatalog(forceRefresh: true)
+                onRefreshCompleted()
+            }
+        }
+        .disabled(store.isRefreshingModels)
+    }
+}
+
+/// Isolated sync status banner observing `hasLiveModelCatalog` / `isRefreshingModels` locally.
+private struct ModelPickerSyncStatusBanner: View {
+    let store: AntigravitySessionStore
+    let lang: AppLanguage
+
+    var body: some View {
+        if !store.hasLiveModelCatalog {
+            HStack(spacing: 10) {
+                if store.isRefreshingModels || store.isConnectingToBackend {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(AntigravityTheme.accentPeriwinkle)
+                    Text(lang.t("Syncing your account's model list...", "正在同步当前账号的模型列表…"))
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(AntigravityTheme.inkSecondary)
+                } else {
+                    Image(systemName: "arrow.triangle.2.circlepath")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(AntigravityTheme.inkSecondary)
+                    Text(lang.t("Showing default catalog · Connect a host and tap Refresh to sync account models", "当前为默认列表 · 连接在线主机后点击刷新以同步账号模型"))
+                        .font(.system(size: 12.5, weight: .regular))
+                        .foregroundStyle(AntigravityTheme.inkSecondary)
+                }
+                Spacer(minLength: 4)
+            }
+            .padding(.horizontal, 13)
+            .padding(.vertical, 10)
+            .antigravityGlassSheetCard(cornerRadius: 14)
+            .accessibilityIdentifier("model-sync-status-banner")
+        }
+    }
+}
+
+/// Isolated compact 2-column quota footer observing `store.usageQuota` and `accountPlanDisplayName`
+/// locally, using a zero-`GeometryReader` progress bar so sheet detent resizes never re-run geometry passes.
+private struct ModelPickerQuotaFooter: View {
+    let store: AntigravitySessionStore
+    let isLivePairedMode: Bool
+    let lang: AppLanguage
+    let onOpenUsage: () -> Void
+
+    var body: some View {
+        let fiveHourPct = max(0, min(100, store.usageQuota.geminiFiveHourPercent))
+        let weeklyPct = max(0, min(100, store.usageQuota.geminiWeeklyPercent))
+        let headerTitle: String = {
+            if isLivePairedMode, let plan = store.accountPlanDisplayName, !plan.isEmpty {
+                return ModelAndModeSheetView.formattedPlanQuotaLabel(plan: plan, language: lang)
+            }
+            return lang.t("Usage Quota", "用量额度")
+        }()
+
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(headerTitle)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(AntigravityTheme.inkMuted)
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                Button(action: onOpenUsage) {
+                    HStack(spacing: 3) {
+                        Text(lang.t("View Usage", "查看用量"))
+                            .font(.system(size: 12.5, weight: .semibold))
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10, weight: .bold))
+                    }
+                    .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                    .padding(.vertical, 4)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(AntigravityTactileButtonStyle(pressedScale: 0.96, pressedOpacity: 0.78))
+                .accessibilityIdentifier("btn-view-usage")
+            }
+            .padding(.horizontal, 6)
+
+            HStack(spacing: 10) {
+                quotaCompactTile(
+                    title: lang.t("5h Limit", "5 小时额度"),
+                    percent: fiveHourPct,
+                    fraction: Double(fiveHourPct) / 100.0
+                )
+                quotaCompactTile(
+                    title: lang.t("Weekly", "每周额度"),
+                    percent: weeklyPct,
+                    fraction: Double(weeklyPct) / 100.0
+                )
+            }
+        }
+        .padding(.top, 4)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("model-usage-quota-card")
+    }
+
+    private func quotaCompactTile(title: String, percent: Int, fraction: Double) -> some View {
+        let clamped = min(1.0, max(0.0, fraction))
+        let fillColor: Color = {
+            if clamped < 0.15 { return AntigravityTheme.statusError }
+            if clamped < 0.30 { return AntigravityTheme.statusWaiting }
+            return AntigravityTheme.accentPeriwinkle
+        }()
+
+        return Button(action: onOpenUsage) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 4) {
+                    Text(title)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(AntigravityTheme.inkSecondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Text("\(percent)%")
+                        .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(AntigravityTheme.inkReading)
+                        .lineLimit(1)
+                }
+
+                Capsule()
+                    .fill(AntigravityTheme.surfaceProgressTrack)
+                    .overlay(alignment: .leading) {
+                        Capsule()
+                            .fill(fillColor)
+                            .scaleEffect(x: clamped, y: 1.0, anchor: .leading)
+                    }
+                    .clipShape(Capsule())
+                    .frame(height: 5)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(AntigravityTheme.surfaceSheetMutedTile)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .buttonStyle(AntigravityTactileButtonStyle(pressedScale: 0.98, pressedOpacity: 0.85))
     }
 }
 
@@ -1165,12 +1192,6 @@ private struct ModelPickerRowView: View, Equatable {
                 cardShape
                     .fill(AntigravityTheme.surfaceSheetFloatingCard)
                     .overlay(cardShape.strokeBorder(AntigravityTheme.borderSheetFloatingCard, lineWidth: 1))
-                    .shadow(
-                        color: colorScheme == .dark ? Color.black.opacity(0.22) : Color.black.opacity(0.06),
-                        radius: colorScheme == .dark ? 6 : 5,
-                        x: 0,
-                        y: 2
-                    )
             }
         }
     }

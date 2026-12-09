@@ -3262,8 +3262,15 @@ extension AntigravitySessionStore {
             && !isCloudReauthRequired
         let preferCloud = (selectedHostScope == .antigravityCloud || isCloudOnlyConnected)
         if canQueryLocalHost || canQueryCloudDirect || forceRefresh {
-            isRefreshingModels = true
-            defer { isRefreshingModels = false }
+            let shouldShowSpinner = forceRefresh || !hasLiveModelCatalog
+            if shouldShowSpinner && !isRefreshingModels {
+                isRefreshingModels = true
+            }
+            defer {
+                if isRefreshingModels {
+                    isRefreshingModels = false
+                }
+            }
 
             var resolvedResult: AntigravityRPCClient.LiveModelCatalogResult? = nil
             if let engine = kmpEngine {
@@ -3279,7 +3286,9 @@ extension AntigravitySessionStore {
 
             if let result = resolvedResult {
                 if let quota = result.usageQuota {
-                    usageQuota = quota
+                    if usageQuota != quota {
+                        usageQuota = quota
+                    }
                     await projectionStore.saveUsageQuota(quota)
                 }
                 applyModelCatalogResult(result)
@@ -3291,40 +3300,49 @@ extension AntigravitySessionStore {
 
         if let client = rpcClient {
             let cloudRepos = await client.fetchCloudGitHubRepos()
-            if !cloudRepos.isEmpty {
+            if !cloudRepos.isEmpty && availableGitHubRepos != cloudRepos {
                 availableGitHubRepos = cloudRepos
             }
         }
     }
 
     public func applyModelCatalogResult(_ result: AntigravityRPCClient.LiveModelCatalogResult) {
-        if let quota = result.usageQuota {
+        if let quota = result.usageQuota, usageQuota != quota {
             usageQuota = quota
         }
         if !result.isFromLiveServer && hasLiveModelCatalog {
-            if !result.agents.isEmpty {
+            if !result.agents.isEmpty && availableAgents != result.agents {
                 availableAgents = result.agents
             }
             return
         }
         guard !result.models.isEmpty else { return }
-        availableModels = result.models
-        availableAgents = result.agents.isEmpty ? ["Default"] : result.agents
-        if result.isFromLiveServer {
-            hasLiveModelCatalog = true
-            isStarterOrFreeTier = result.isStarterOrFreeTier
+        if availableModels != result.models {
+            availableModels = result.models
         }
-        if let planName = result.accountPlanDisplayName, !planName.isEmpty {
+        let nextAgents = result.agents.isEmpty ? ["Default"] : result.agents
+        if availableAgents != nextAgents {
+            availableAgents = nextAgents
+        }
+        if result.isFromLiveServer {
+            if !hasLiveModelCatalog {
+                hasLiveModelCatalog = true
+            }
+            if isStarterOrFreeTier != result.isStarterOrFreeTier {
+                isStarterOrFreeTier = result.isStarterOrFreeTier
+            }
+        }
+        if let planName = result.accountPlanDisplayName, !planName.isEmpty, accountPlanDisplayName != planName {
             accountPlanDisplayName = planName
         }
-        if let upgradeUri = result.upgradeSubscriptionUri, !upgradeUri.isEmpty {
+        if let upgradeUri = result.upgradeSubscriptionUri, !upgradeUri.isEmpty, upgradeSubscriptionUri != upgradeUri {
             upgradeSubscriptionUri = upgradeUri
         }
 
         let currentMode = selectedModelConfig.mode
-        let currentPersona = availableAgents.contains(selectedModelConfig.agentPersona)
+        let currentPersona = nextAgents.contains(selectedModelConfig.agentPersona)
             ? selectedModelConfig.agentPersona
-            : (availableAgents.first ?? "Default")
+            : (nextAgents.first ?? "Default")
 
         let selectablePool = result.models.filter { !$0.isDisabled }
         let selectionCandidates = selectablePool.isEmpty ? result.models : selectablePool
@@ -3363,7 +3381,9 @@ extension AntigravitySessionStore {
         var nextConfig = matchedModel.selectingEffort(resolvedEffort)
         nextConfig.mode = matchedModel.isOrchestrator ? .planning : currentMode
         nextConfig.agentPersona = currentPersona
-        selectedModelConfig = nextConfig
+        if selectedModelConfig != nextConfig {
+            selectedModelConfig = nextConfig
+        }
     }
 
     /// Selects a model family first, resolving its initial effort within `option.supportedEfforts`
