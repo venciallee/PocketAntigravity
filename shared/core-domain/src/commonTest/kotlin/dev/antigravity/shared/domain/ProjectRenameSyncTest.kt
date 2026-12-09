@@ -157,4 +157,112 @@ class ProjectRenameSyncTest {
         assertEquals("file:///Users/dev/workspace/NewApp", updatedOld.workspaceUri)
         assertEquals(CortexStepStatus.IN_PROGRESS, updatedOld.status)
     }
+
+    @Test
+    fun nonAuthoritativeWorkspaceHandshakePreservesCachedLocalProjects() = runTest {
+        val relayHost = RemoteHostInstance(
+            instanceId = "mac-relay-ws-01",
+            hostname = "MacBook-Dev",
+            channel = RemoteConnectionChannel.CLOUD_RELAY,
+            endpointUrl = "https://antigravity.google.com/r/mac-relay-ws-01",
+        )
+        val store = ConversationSyncStore(
+            projectionStorage = InMemoryProjectionStorage(),
+            scope = backgroundScope,
+        )
+
+        // 1. Seed two local projects (including a 0-conversation workspace) and a pinned conversation
+        store.applyHandshake(
+            host = relayHost,
+            handshake = BackendHandshakeResult(
+                latencyMs = 20,
+                workspaces = listOf(
+                    WorkspaceInfo(
+                        workspaceUri = "file:///Users/dev/workspace/AlphaApp",
+                        displayName = "AlphaApp",
+                        activeBranch = "main",
+                        isCloud = false,
+                        originInstanceUuid = relayHost.instanceId,
+                        originHostName = relayHost.hostname,
+                    ),
+                    WorkspaceInfo(
+                        workspaceUri = "file:///Users/dev/workspace/ZeroConvRepo",
+                        displayName = "ZeroConvRepo",
+                        activeBranch = "main",
+                        isCloud = false,
+                        originInstanceUuid = relayHost.instanceId,
+                        originHostName = relayHost.hostname,
+                    ),
+                ),
+                summaries = listOf(
+                    CascadeSummary(
+                        cascadeId = "cas-pinned-1",
+                        title = "Pinned chat",
+                        projectSlug = "AlphaApp",
+                        workspaceUri = "file:///Users/dev/workspace/AlphaApp",
+                        branchName = "main",
+                        status = CortexStepStatus.DONE,
+                        stepCount = 5,
+                        updatedAtEpochMs = 1_740_000_100_000L,
+                        isPinned = true,
+                        isCloud = false,
+                        originInstanceUuid = relayHost.instanceId,
+                        originHostName = relayHost.hostname,
+                        hasResolvedTitle = true,
+                        hasAuthoritativeAnnotations = true,
+                    ),
+                ),
+                succeededInstanceUuids = listOf(relayHost.instanceId),
+                authoritativeSummaryInstanceUuids = listOf(relayHost.instanceId),
+                authoritativeWorkspaceInstanceUuids = listOf(relayHost.instanceId),
+            ),
+        )
+        assertEquals(
+            setOf("AlphaApp", "ZeroConvRepo"),
+            store.state.value.projects.filterNot { it.isNoProject }.map { it.name }.toSet(),
+        )
+
+        // 2. Subsequent partial sync where GetWorkspaceInfos failed (`authoritativeWorkspaceInstanceUuids = emptyList()`)
+        //    and GetAllCascadeTrajectories failed (`authoritativeSummaryInstanceUuids = emptyList()`),
+        //    while Jetbox snapshot delivered 1 active conversation.
+        store.applyHandshake(
+            host = relayHost,
+            handshake = BackendHandshakeResult(
+                latencyMs = 25,
+                workspaces = emptyList(),
+                summaries = listOf(
+                    CascadeSummary(
+                        cascadeId = "cas-live-2",
+                        title = "Live active chat",
+                        projectSlug = "AlphaApp",
+                        workspaceUri = "file:///Users/dev/workspace/AlphaApp",
+                        branchName = "main",
+                        status = CortexStepStatus.IN_PROGRESS,
+                        stepCount = 2,
+                        updatedAtEpochMs = 1_740_000_200_000L,
+                        isCloud = false,
+                        originInstanceUuid = relayHost.instanceId,
+                        originHostName = relayHost.hostname,
+                        hasResolvedTitle = true,
+                    ),
+                ),
+                succeededInstanceUuids = listOf(relayHost.instanceId),
+                authoritativeSummaryInstanceUuids = emptyList(),
+                authoritativeWorkspaceInstanceUuids = emptyList(),
+            ),
+        )
+
+        val stateAfterPartial = store.state.value
+        assertEquals(
+            setOf("AlphaApp", "ZeroConvRepo"),
+            stateAfterPartial.projects.filterNot { it.isNoProject }.map { it.name }.toSet(),
+            "Cached 0-conversation projects must survive when GetWorkspaceInfos is not authoritative",
+        )
+        assertEquals(
+            setOf("cas-pinned-1", "cas-live-2"),
+            stateAfterPartial.summaries.map { it.cascadeId }.toSet(),
+            "Cached pinned summaries must survive when GetAllCascadeTrajectories is not authoritative",
+        )
+        assertTrue(stateAfterPartial.summaries.first { it.cascadeId == "cas-pinned-1" }.isPinned)
+    }
 }

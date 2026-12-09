@@ -1791,6 +1791,42 @@ public struct AgentsSidebarDrawerPanelView: View {
     @State private var preloadCoalescer = DrawerScrollPreloadCoalescer()
     @State private var sideEffectState = DrawerPanelSideEffectState()
     @State private var cachedLiveSnapshot: DrawerSidebarSnapshot? = nil
+    @State private var cachedLiveSnapshotKey: Int? = nil
+
+    private struct PersistentSnapshotCacheEntry {
+        weak var store: AntigravitySessionStore?
+        var snapshotKey: Int
+        var snapshot: DrawerSidebarSnapshot
+    }
+
+    @MainActor
+    private static var persistentSnapshotCacheByStoreId: [ObjectIdentifier: PersistentSnapshotCacheEntry] = [:]
+
+    @MainActor
+    private static func cachedPersistentSnapshot(for store: AntigravitySessionStore) -> (key: Int, snapshot: DrawerSidebarSnapshot)? {
+        let storeId = ObjectIdentifier(store)
+        guard let entry = persistentSnapshotCacheByStoreId[storeId], entry.store === store else {
+            return nil
+        }
+        return (entry.snapshotKey, entry.snapshot)
+    }
+
+    @MainActor
+    private static func storePersistentSnapshot(
+        _ snapshot: DrawerSidebarSnapshot,
+        key: Int,
+        for store: AntigravitySessionStore
+    ) {
+        let storeId = ObjectIdentifier(store)
+        persistentSnapshotCacheByStoreId = persistentSnapshotCacheByStoreId.filter { _, entry in
+            entry.store != nil
+        }
+        persistentSnapshotCacheByStoreId[storeId] = PersistentSnapshotCacheEntry(
+            store: store,
+            snapshotKey: key,
+            snapshot: snapshot
+        )
+    }
 
     private static let drawerContentCoordinateSpace = "drawer-scroll-content"
 
@@ -2473,12 +2509,10 @@ public struct AgentsSidebarDrawerPanelView: View {
         let pauseSnapshotUpdates = !isVisible && usesLiveData && !store.isVerificationMode
         let shouldDeferLiveSnapshot = !pauseSnapshotUpdates && usesLiveData && !store.isVerificationMode && store.summaries.count > 40
         let liveSnapshotTaskKey: Int = {
-            guard !pauseSnapshotUpdates && shouldDeferLiveSnapshot else { return 0 }
+            guard !pauseSnapshotUpdates && usesLiveData && !store.isVerificationMode else { return 0 }
             var hasher = Hasher()
+            hasher.combine(store.sidebarSnapshotRevision)
             hasher.combine(store.summaries.count)
-            hasher.combine(store.summaries.first?.cascadeId)
-            hasher.combine(store.summaries.first?.updatedAt)
-            hasher.combine(store.summaries.first?.status.rawValue)
             hasher.combine(store.projects.count)
             hasher.combine(store.selectedHostScope)
             hasher.combine(store.displayOptions.groupBy)
@@ -2566,20 +2600,41 @@ public struct AgentsSidebarDrawerPanelView: View {
                 .padding(.bottom, 10)
             }
 
+            let persistentEntry = (!pauseSnapshotUpdates && shouldDeferLiveSnapshot)
+                ? Self.cachedPersistentSnapshot(for: store)
+                : nil
             let sections: DrawerSidebarSnapshot = {
                 if pauseSnapshotUpdates {
                     return cachedLiveSnapshot
                         ?? sideEffectState.lastRenderedSnapshot
+                        ?? Self.cachedPersistentSnapshot(for: store)?.snapshot
                         ?? DrawerSidebarSnapshot(pinned: [], projects: [], recents: [], flat: [])
                 }
-                if shouldDeferLiveSnapshot {
-                    return cachedLiveSnapshot
-                        ?? sideEffectState.lastRenderedSnapshot
-                        ?? DrawerSidebarSnapshot(pinned: [], projects: [], recents: [], flat: [])
+                if !shouldDeferLiveSnapshot {
+                    let computed = computeSidebarSnapshot()
+                    sideEffectState.lastRenderedSnapshot = computed
+                    if usesLiveData && !store.isVerificationMode && searchQuery.isEmpty {
+                        Self.storePersistentSnapshot(computed, key: liveSnapshotTaskKey, for: store)
+                    }
+                    return computed
                 }
-                let snapshot = computeSidebarSnapshot()
-                sideEffectState.lastRenderedSnapshot = snapshot
-                return snapshot
+                if let cached = cachedLiveSnapshot, cachedLiveSnapshotKey == liveSnapshotTaskKey {
+                    sideEffectState.lastRenderedSnapshot = cached
+                    return cached
+                }
+                if let persistentEntry, persistentEntry.key == liveSnapshotTaskKey {
+                    sideEffectState.lastRenderedSnapshot = persistentEntry.snapshot
+                    return persistentEntry.snapshot
+                }
+                if let fallback = cachedLiveSnapshot ?? sideEffectState.lastRenderedSnapshot ?? persistentEntry?.snapshot {
+                    return fallback
+                }
+                let initial = computeSidebarSnapshot()
+                sideEffectState.lastRenderedSnapshot = initial
+                if searchQuery.isEmpty {
+                    Self.storePersistentSnapshot(initial, key: liveSnapshotTaskKey, for: store)
+                }
+                return initial
             }()
             let pinnedRows = sections.pinned
             let groupBy = store.displayOptions.groupBy
@@ -2713,17 +2768,15 @@ public struct AgentsSidebarDrawerPanelView: View {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     let stickyBoundaryIds = flatLayout.stickyIndexMap.boundaryEntryIds
                     ForEach(flatLayout.entries) { entry in
-                        if stickyBoundaryIds.contains(entry.id) {
-                            drawerFlatEntryView(entry)
-                                .onGeometryChange(for: DrawerStickyBounds.self) { proxy in
-                                    let frame = proxy.frame(in: .named(Self.drawerContentCoordinateSpace))
-                                    return DrawerStickyBounds(minY: Double(frame.minY), maxY: Double(frame.maxY))
-                                } action: { bounds in
-                                    stickyTracker.updateContentFrame(id: entry.id, bounds: bounds)
-                                }
-                        } else {
-                            drawerFlatEntryView(entry)
-                        }
+                        drawerFlatEntryView(entry)
+                            .modifier(
+                                DrawerStickyBoundaryGeometryModifier(
+                                    entryId: entry.id,
+                                    isBoundary: stickyBoundaryIds.contains(entry.id),
+                                    coordinateSpaceName: Self.drawerContentCoordinateSpace,
+                                    tracker: stickyTracker
+                                )
+                            )
                     }
 
                     let hasAnyVisibleDrawerContent = !pinnedRows.isEmpty
@@ -3020,21 +3073,32 @@ public struct AgentsSidebarDrawerPanelView: View {
             stickyTracker.reset()
         }
         .task(id: liveSnapshotTaskKey) { @MainActor in
-            guard shouldDeferLiveSnapshot,
-                  liveSnapshotTaskKey != 0,
-                  sideEffectState.lastComputedSnapshotKey != liveSnapshotTaskKey else { return }
+            guard shouldDeferLiveSnapshot, liveSnapshotTaskKey != 0 else { return }
+            if let cached = cachedLiveSnapshot, cachedLiveSnapshotKey == liveSnapshotTaskKey {
+                sideEffectState.lastRenderedSnapshot = cached
+                sideEffectState.lastComputedSnapshotKey = liveSnapshotTaskKey
+                return
+            }
+            if let persistent = Self.cachedPersistentSnapshot(for: store), persistent.key == liveSnapshotTaskKey {
+                sideEffectState.lastRenderedSnapshot = persistent.snapshot
+                sideEffectState.lastComputedSnapshotKey = liveSnapshotTaskKey
+                cachedLiveSnapshot = persistent.snapshot
+                cachedLiveSnapshotKey = liveSnapshotTaskKey
+                return
+            }
+            guard sideEffectState.lastComputedSnapshotKey != liveSnapshotTaskKey else { return }
             if !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 try? await Task.sleep(for: .milliseconds(100))
                 guard !Task.isCancelled else { return }
-            } else if cachedLiveSnapshot == nil {
-                // Yield Frame 0 so UIKit's interactive drawer swipe gesture gate commits immediately.
-                await Task.yield()
-                guard !Task.isCancelled else { return }
             }
-            let snapshot = computeSidebarSnapshot()
-            sideEffectState.lastRenderedSnapshot = snapshot
+            let updated = computeSidebarSnapshot()
+            sideEffectState.lastRenderedSnapshot = updated
             sideEffectState.lastComputedSnapshotKey = liveSnapshotTaskKey
-            cachedLiveSnapshot = snapshot
+            cachedLiveSnapshot = updated
+            cachedLiveSnapshotKey = liveSnapshotTaskKey
+            if searchQuery.isEmpty {
+                Self.storePersistentSnapshot(updated, key: liveSnapshotTaskKey, for: store)
+            }
         }
     }
 

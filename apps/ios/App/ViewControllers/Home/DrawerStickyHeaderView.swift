@@ -218,3 +218,25 @@ struct DrawerStickyOverlayView<Tier1Content: View, Tier2Content: View>: View {
         }
     }
 }
+
+/// Uniform row modifier that measures static scroll-content bounds ONLY for sticky boundary rows
+/// without branching inside `LazyVStack` `ForEach` (`_ConditionalContent`), preventing SwiftUI
+/// structural identity flips and blank viewports when project/section boundaries shift mid-scroll.
+struct DrawerStickyBoundaryGeometryModifier: ViewModifier {
+    let entryId: String
+    let isBoundary: Bool
+    let coordinateSpaceName: String
+    let tracker: DrawerStickyTracker
+
+    func body(content: Content) -> some View {
+        content.onGeometryChange(for: DrawerStickyBounds?.self) { proxy in
+            guard isBoundary else { return nil }
+            let frame = proxy.frame(in: .named(coordinateSpaceName))
+            return DrawerStickyBounds(minY: Double(frame.minY), maxY: Double(frame.maxY))
+        } action: { bounds in
+            if let bounds {
+                tracker.updateContentFrame(id: entryId, bounds: bounds)
+            }
+        }
+    }
+}

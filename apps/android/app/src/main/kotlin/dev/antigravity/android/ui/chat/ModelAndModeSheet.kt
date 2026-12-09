@@ -100,6 +100,7 @@ import dev.antigravity.shared.model.CascadeModelConfig
 import dev.antigravity.shared.model.OfficialGoogleSubscriptionLinks
 import dev.antigravity.shared.model.ThinkingEffortLevel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -126,7 +127,6 @@ fun ModelAndModeSheetScreen(
     val coroutineScope = rememberCoroutineScope()
     val settingsState by coordinator.settingsStore.state.collectAsStateWithLifecycle()
     val connectionState by coordinator.connectionState.collectAsStateWithLifecycle()
-    var showMoreModels by remember { mutableStateOf(false) }
     var showUsagePage by remember(initialShowUsagePage) { mutableStateOf(initialShowUsagePage) }
     var selectedLockedModelForNotice by remember { mutableStateOf<CascadeModelConfig?>(null) }
 
@@ -158,6 +158,9 @@ fun ModelAndModeSheetScreen(
     val disabledModels = remember(catalogModels) {
         CascadeModelConfig.disabledModels(catalogModels)
     }
+    var showMoreModels by remember {
+        mutableStateOf(extraModels.any { it.containsModelId(selectedModelId) })
+    }
 
     LaunchedEffect(
         connectionState.hasPairedBackend,
@@ -166,6 +169,11 @@ fun ModelAndModeSheetScreen(
         connectionState.activeHost?.instanceId,
     ) {
         if (connectionState.hasPairedBackend || connectionState.isConnected) {
+            // Defer background catalog refresh past the bottom sheet settle spring (~450ms)
+            // when a live catalog is already cached so opening and dragging stay stutter-free.
+            if (settingsState.hasLiveModelCatalog) {
+                delay(450L)
+            }
             try {
                 coordinator.refreshModelCatalog()
             } catch (e: CancellationException) {
