@@ -224,14 +224,20 @@ public class ConversationSyncStore(
                 handshake.workspaces.any { !it.isCloud } || handshake.summaries.any { !it.isCloud }
             },
         )
+        val hasExplicitAuthoritativeWorkspace = handshake.authoritativeWorkspaceInstanceUuids != null
+        val authoritativeWorkspaceUuids = handshake.effectiveAuthoritativeWorkspaceInstanceUuids().toSet()
         val refreshedWorkspaceKeys = computeRefreshedHostKeys(
             host = host,
             availableInstances = handshake.availableRelayInstances.map { it.uuid to it.status.isReachable },
             hasCloudData = handshake.effectiveCloudSummariesSucceeded() || handshake.cloudProjects.isNotEmpty(),
             hostOnline = handshake.isSelectedHostOnline,
-            succeededInstanceUuids = handshake.succeededInstanceUuids.toSet(),
+            succeededInstanceUuids = authoritativeWorkspaceUuids,
             initialSyncCompleted = handshake.initialSyncCompleted,
-            hasLocalIncomingData = handshake.workspaces.any { !it.isCloud } || handshake.summaries.any { !it.isCloud },
+            hasLocalIncomingData = if (hasExplicitAuthoritativeWorkspace) {
+                false
+            } else {
+                handshake.workspaces.any { !it.isCloud } || handshake.summaries.any { !it.isCloud }
+            },
         )
         mergeAndPersist(
             host = host,
@@ -279,12 +285,13 @@ public class ConversationSyncStore(
             )
 
             val authoritativeUuids = result.effectiveAuthoritativeSummaryInstanceUuids()
+            val authoritativeWorkspaceUuids = result.effectiveAuthoritativeWorkspaceInstanceUuids()
             val authoritativeUuidSet = authoritativeUuids.toSet()
             val refreshedSummaryKeys = mutableSetOf<String>()
             val refreshedWorkspaceKeys = mutableSetOf<String>()
             if (isRelay) {
                 for (uuid in authoritativeUuids) refreshedSummaryKeys.add("host:$uuid")
-                for (uuid in result.succeededInstanceUuids) refreshedWorkspaceKeys.add("host:$uuid")
+                for (uuid in authoritativeWorkspaceUuids) refreshedWorkspaceKeys.add("host:$uuid")
                 if (includeCloud && result.cloudSucceeded) {
                     refreshedSummaryKeys.add("cloud")
                     refreshedWorkspaceKeys.add("cloud")

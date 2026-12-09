@@ -52,9 +52,14 @@ public struct BackendHandshakeResult: Sendable, Equatable {
     public let hasMoreCloudPages: Bool
     public let authoritativeSummaryInstanceUuids: [String]?
     public let cloudSummariesSucceeded: Bool?
+    public let authoritativeWorkspaceInstanceUuids: [String]?
 
     public var effectiveAuthoritativeSummaryInstanceUuids: [String] {
         authoritativeSummaryInstanceUuids ?? succeededInstanceUuids
+    }
+
+    public var effectiveAuthoritativeWorkspaceInstanceUuids: [String] {
+        authoritativeWorkspaceInstanceUuids ?? succeededInstanceUuids
     }
 
     public var effectiveCloudSummariesSucceeded: Bool {
@@ -79,7 +84,8 @@ public struct BackendHandshakeResult: Sendable, Equatable {
         initialSyncCompleted: Bool = true,
         hasMoreCloudPages: Bool = false,
         authoritativeSummaryInstanceUuids: [String]? = nil,
-        cloudSummariesSucceeded: Bool? = nil
+        cloudSummariesSucceeded: Bool? = nil,
+        authoritativeWorkspaceInstanceUuids: [String]? = nil
     ) {
         self.latencyMs = latencyMs
         self.workspaces = workspaces
@@ -99,6 +105,7 @@ public struct BackendHandshakeResult: Sendable, Equatable {
         self.hasMoreCloudPages = hasMoreCloudPages
         self.authoritativeSummaryInstanceUuids = authoritativeSummaryInstanceUuids
         self.cloudSummariesSucceeded = cloudSummariesSucceeded
+        self.authoritativeWorkspaceInstanceUuids = authoritativeWorkspaceInstanceUuids
     }
 }
 
@@ -146,6 +153,8 @@ public struct ScopedWorkspaceSyncResult: Sendable, Equatable {
     public let hasMoreCloudPages: Bool
     public let authoritativeSummaryLocalHostUuids: Set<String>?
     public let authoritativeSummaryLocalHostNames: Set<String>?
+    public let authoritativeWorkspaceLocalHostUuids: Set<String>?
+    public let authoritativeWorkspaceLocalHostNames: Set<String>?
 
     public var effectiveAuthoritativeSummaryLocalHostUuids: Set<String> {
         authoritativeSummaryLocalHostUuids ?? refreshedLocalHostUuids
@@ -153,6 +162,14 @@ public struct ScopedWorkspaceSyncResult: Sendable, Equatable {
 
     public var effectiveAuthoritativeSummaryLocalHostNames: Set<String> {
         authoritativeSummaryLocalHostNames ?? refreshedLocalHostNames
+    }
+
+    public var effectiveAuthoritativeWorkspaceLocalHostUuids: Set<String> {
+        authoritativeWorkspaceLocalHostUuids ?? refreshedLocalHostUuids
+    }
+
+    public var effectiveAuthoritativeWorkspaceLocalHostNames: Set<String> {
+        authoritativeWorkspaceLocalHostNames ?? refreshedLocalHostNames
     }
 
     public init(
@@ -168,7 +185,9 @@ public struct ScopedWorkspaceSyncResult: Sendable, Equatable {
         latencyMs: Int = 0,
         hasMoreCloudPages: Bool = false,
         authoritativeSummaryLocalHostUuids: Set<String>? = nil,
-        authoritativeSummaryLocalHostNames: Set<String>? = nil
+        authoritativeSummaryLocalHostNames: Set<String>? = nil,
+        authoritativeWorkspaceLocalHostUuids: Set<String>? = nil,
+        authoritativeWorkspaceLocalHostNames: Set<String>? = nil
     ) {
         self.workspaces = workspaces
         self.summaries = summaries
@@ -183,6 +202,8 @@ public struct ScopedWorkspaceSyncResult: Sendable, Equatable {
         self.hasMoreCloudPages = hasMoreCloudPages
         self.authoritativeSummaryLocalHostUuids = authoritativeSummaryLocalHostUuids
         self.authoritativeSummaryLocalHostNames = authoritativeSummaryLocalHostNames
+        self.authoritativeWorkspaceLocalHostUuids = authoritativeWorkspaceLocalHostUuids
+        self.authoritativeWorkspaceLocalHostNames = authoritativeWorkspaceLocalHostNames
     }
 }
 

@@ -3079,8 +3079,14 @@ fun AgentsSidebarDrawerContent(
         }
     }
     val shouldOffloadDrawerProjection = !coordinator.isVerificationMode && syncState.summaries.size > 40
+    val cachedDrawerProjection = remember(coordinator) {
+        SidebarDrawerProjectionCache.get(coordinator)
+    }
+    val initialVisibleSummaries = remember(coordinator) {
+        cachedDrawerProjection?.visibleSummaries ?: computeVisibleSummaries()
+    }
     val visibleSummaries by produceState(
-        initialValue = if (shouldOffloadDrawerProjection) emptyList() else computeVisibleSummaries(),
+        initialValue = initialVisibleSummaries,
         syncState.summaries,
         unsentLocalDraftIds,
         failedCascadeIds,
@@ -3090,10 +3096,14 @@ fun AgentsSidebarDrawerContent(
         connectionState.knownHosts,
         connectionState.activeHost,
     ) {
-        value = if (shouldOffloadDrawerProjection) {
+        val next = if (shouldOffloadDrawerProjection) {
             withContext(Dispatchers.Default) { computeVisibleSummaries() }
         } else {
             computeVisibleSummaries()
+        }
+        value = next
+        if (!coordinator.isVerificationMode) {
+            SidebarDrawerProjectionCache.putVisibleSummaries(coordinator, next)
         }
     }
 
@@ -3260,28 +3270,25 @@ fun AgentsSidebarDrawerContent(
                 )
             }
         }
+        val initialSections = remember(coordinator) {
+            cachedDrawerProjection?.sections ?: computeDrawerSections()
+        }
         val sections by produceState(
-            initialValue = if (shouldOffloadDrawerProjection) {
-                SidebarDrawerSections(
-                    pinnedProjectGroups = emptyList(),
-                    unpinnedGroups = emptyList(),
-                    runtimeProjectSections = emptyList(),
-                    flatItems = emptyList(),
-                    recentsItems = emptyList(),
-                )
-            } else {
-                computeDrawerSections()
-            },
+            initialValue = initialSections,
             allProjects,
             visibleSummaries,
             displayOptions,
             workspaceState.pinnedProjectIds,
             esddProjectAnchoredId,
         ) {
-            value = if (shouldOffloadDrawerProjection) {
+            val next = if (shouldOffloadDrawerProjection) {
                 withContext(Dispatchers.Default) { computeDrawerSections() }
             } else {
                 computeDrawerSections()
+            }
+            value = next
+            if (!coordinator.isVerificationMode) {
+                SidebarDrawerProjectionCache.putSections(coordinator, next)
             }
         }
         val pinnedProjectGroups = sections.pinnedProjectGroups
@@ -3856,6 +3863,30 @@ private data class SidebarDrawerSections(
     val flatItems: List<CascadeSummary>,
     val recentsItems: List<CascadeSummary>,
 )
+
+private data class SidebarDrawerProjectionSnapshot(
+    val visibleSummaries: List<CascadeSummary>? = null,
+    val sections: SidebarDrawerSections? = null,
+)
+
+private object SidebarDrawerProjectionCache {
+    private val cache = java.util.WeakHashMap<AntigravityCoreCoordinator, SidebarDrawerProjectionSnapshot>()
+
+    @Synchronized
+    fun get(coordinator: AntigravityCoreCoordinator): SidebarDrawerProjectionSnapshot? = cache[coordinator]
+
+    @Synchronized
+    fun putVisibleSummaries(coordinator: AntigravityCoreCoordinator, summaries: List<CascadeSummary>) {
+        val current = cache[coordinator] ?: SidebarDrawerProjectionSnapshot()
+        cache[coordinator] = current.copy(visibleSummaries = summaries)
+    }
+
+    @Synchronized
+    fun putSections(coordinator: AntigravityCoreCoordinator, sections: SidebarDrawerSections) {
+        val current = cache[coordinator] ?: SidebarDrawerProjectionSnapshot()
+        cache[coordinator] = current.copy(sections = sections)
+    }
+}
 
 @Composable
 private fun DrawerNavItem(

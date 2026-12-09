@@ -3500,6 +3500,8 @@ extension AntigravitySessionStore {
 
         let hasExplicitAuthoritative = handshake.authoritativeSummaryInstanceUuids != nil
         let authoritativeLocalUuids = Set(handshake.effectiveAuthoritativeSummaryInstanceUuids)
+        let hasExplicitAuthoritativeWorkspace = handshake.authoritativeWorkspaceInstanceUuids != nil
+        let authoritativeWorkspaceLocalUuids = Set(handshake.effectiveAuthoritativeWorkspaceInstanceUuids)
         var refreshedSummaryHostKeys = Set<String>()
         var refreshedWorkspaceHostKeys = Set<String>()
         let hasLocalIncomingData = handshake.workspaces.contains(where: { !$0.isCloud })
@@ -3518,11 +3520,11 @@ extension AntigravitySessionStore {
                         refreshedSummaryHostKeys.insert("host:\(updatedHost.instanceId)")
                     }
                 }
-                if !handshake.succeededInstanceUuids.isEmpty {
-                    for uuid in handshake.succeededInstanceUuids where !uuid.isEmpty && uuid != "unpaired" {
+                if !authoritativeWorkspaceLocalUuids.isEmpty {
+                    for uuid in authoritativeWorkspaceLocalUuids where !uuid.isEmpty && uuid != "unpaired" {
                         refreshedWorkspaceHostKeys.insert("host:\(uuid)")
                     }
-                } else if hasLocalIncomingData {
+                } else if !hasExplicitAuthoritativeWorkspace && hasLocalIncomingData {
                     for inst in handshake.availableRelayInstances where inst.status.isReachable {
                         refreshedWorkspaceHostKeys.insert("host:\(inst.uuid)")
                     }

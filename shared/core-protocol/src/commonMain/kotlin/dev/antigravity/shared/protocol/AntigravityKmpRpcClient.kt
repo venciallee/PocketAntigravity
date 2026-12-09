@@ -118,9 +118,13 @@ public data class BackendHandshakeResult(
     public val hasMoreCloudPages: Boolean = false,
     public val authoritativeSummaryInstanceUuids: List<String>? = null,
     public val cloudSummariesSucceeded: Boolean? = null,
+    public val authoritativeWorkspaceInstanceUuids: List<String>? = null,
 ) {
     public fun effectiveAuthoritativeSummaryInstanceUuids(): List<String> =
         authoritativeSummaryInstanceUuids ?: succeededInstanceUuids
+
+    public fun effectiveAuthoritativeWorkspaceInstanceUuids(): List<String> =
+        authoritativeWorkspaceInstanceUuids ?: succeededInstanceUuids
 
     public fun effectiveCloudSummariesSucceeded(): Boolean =
         cloudSummariesSucceeded ?: summaries.any { it.isCloud }
@@ -149,9 +153,13 @@ public data class FederatedWorkspaceSyncResult(
     public val latencyMs: Int = 0,
     public val hasMoreCloudPages: Boolean = false,
     public val authoritativeSummaryInstanceUuids: List<String>? = null,
+    public val authoritativeWorkspaceInstanceUuids: List<String>? = null,
 ) {
     public fun effectiveAuthoritativeSummaryInstanceUuids(): List<String> =
         authoritativeSummaryInstanceUuids ?: succeededInstanceUuids
+
+    public fun effectiveAuthoritativeWorkspaceInstanceUuids(): List<String> =
+        authoritativeWorkspaceInstanceUuids ?: succeededInstanceUuids
 }
 
 @Serializable
@@ -2555,6 +2563,7 @@ public class AntigravityKmpRpcClient(
                             latencyMs = max(1L, currentTimeMillis() - startMs).toInt(),
                             hasMoreCloudPages = prewarmSucceeded && hasPendingCloudConversationsPage(),
                             authoritativeSummaryInstanceUuids = emptyList(),
+                            authoritativeWorkspaceInstanceUuids = emptyList(),
                         )
                     }
                 } finally {
@@ -2618,6 +2627,7 @@ public class AntigravityKmpRpcClient(
             hasMoreCloudPages = federated.hasMoreCloudPages,
             authoritativeSummaryInstanceUuids = federated.effectiveAuthoritativeSummaryInstanceUuids(),
             cloudSummariesSucceeded = federated.cloudSucceeded,
+            authoritativeWorkspaceInstanceUuids = federated.effectiveAuthoritativeWorkspaceInstanceUuids(),
         )
     }
 
@@ -3617,29 +3627,33 @@ public class AntigravityKmpRpcClient(
     ): FederatedWorkspaceSyncResult {
         val startMs = currentTimeMillis()
         if (channel == RemoteConnectionChannel.DIRECT_HOST) {
-            val (workspaces, summaries) = coroutineScope {
+            val (wsOk, workspaces, summaries) = coroutineScope {
                 val wsDeferred = async {
                     try {
-                        getWorkspaceInfos(originHostName = host.hostname, perCallTimeoutMs = perCallTimeoutMs)
+                        true to getWorkspaceInfos(originHostName = host.hostname, perCallTimeoutMs = perCallTimeoutMs)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: AntigravityRpcError.Unauthorized) {
                         throw e
                     } catch (_: Throwable) {
-                        emptyList()
+                        false to emptyList()
                     }
                 }
                 val sumDeferred = async {
                     getAllCascadeTrajectories(originHostName = host.hostname, perCallTimeoutMs = perCallTimeoutMs)
                 }
+                val localProjBudgetMs = minOf(perCallTimeoutMs ?: 3_000L, 3_000L).coerceAtLeast(1_000L)
                 val localProjDeferred = async {
                     if (!lightweightPoll) {
                         try {
-                            ensureLocalProjectIndex(
-                                instanceUuidOverride = null,
-                                forceRefresh = false,
-                                perCallTimeoutMs = minOf(perCallTimeoutMs ?: 4_000L, 4_000L),
-                            )
+                            withSafeTimeoutOrNull(localProjBudgetMs + 150L) {
+                                ensureLocalProjectIndex(
+                                    instanceUuidOverride = null,
+                                    forceRefresh = false,
+                                    perCallTimeoutMs = localProjBudgetMs,
+                                    totalBudgetMs = localProjBudgetMs,
+                                )
+                            }
                         } catch (e: CancellationException) {
                             throw e
                         } catch (_: Throwable) {
@@ -3647,10 +3661,10 @@ public class AntigravityKmpRpcClient(
                         }
                     }
                 }
-                val wsResult = wsDeferred.await()
+                val (wsSucceeded, wsResult) = wsDeferred.await()
                 val sumResult = sumDeferred.await()
                 localProjDeferred.await()
-                wsResult to sumResult
+                Triple(wsSucceeded, wsResult, sumResult)
             }
             val elapsedMs = max(1L, currentTimeMillis() - startMs).toInt()
             recordObservedLocalProjects(workspaces = workspaces, summaries = summaries, defaultInstanceUuid = host.instanceId)
@@ -3667,6 +3681,7 @@ public class AntigravityKmpRpcClient(
                 cloudSucceeded = enrichedSummaries.any { it.isCloud },
                 latencyMs = elapsedMs,
                 authoritativeSummaryInstanceUuids = listOf(host.instanceId),
+                authoritativeWorkspaceInstanceUuids = if (wsOk) listOf(host.instanceId) else emptyList(),
             )
         }
 
@@ -3746,6 +3761,7 @@ public class AntigravityKmpRpcClient(
         val mergedSummaries = linkedMapOf<String, CascadeSummary>()
         val succeededUuids = mutableListOf<String>()
         val authoritativeSummaryUuids = mutableListOf<String>()
+        val authoritativeWorkspaceUuids = mutableListOf<String>()
         var firstLocalError: Throwable? = null
         var authError: AntigravityRpcError.Unauthorized? = null
 
@@ -3916,18 +3932,28 @@ public class AntigravityKmpRpcClient(
                                     emptyList()
                                 }
                             }
+                            val localProjBudgetMs = if (isInitialHandshake) {
+                                minOf(instCallTimeoutMs / 2L, 1_500L).coerceAtLeast(600L)
+                            } else {
+                                minOf(instCallTimeoutMs, 3_000L).coerceAtLeast(1_000L)
+                            }
                             val localProjDeferred = async {
                                 if (!lightweightPoll && (!isInitialHandshake || isPrimaryTarget)) {
                                     try {
-                                        ensureLocalProjectIndex(
-                                            instanceUuidOverride = inst.uuid,
-                                            forceRefresh = false,
-                                            perCallTimeoutMs = minOf(instCallTimeoutMs, 3_000L),
-                                        )
+                                        withSafeTimeoutOrNull(localProjBudgetMs + 150L) {
+                                            ensureLocalProjectIndex(
+                                                instanceUuidOverride = inst.uuid,
+                                                forceRefresh = false,
+                                                perCallTimeoutMs = minOf(instCallTimeoutMs, 2_500L),
+                                                totalBudgetMs = localProjBudgetMs,
+                                            )
+                                        }
                                     } catch (e: CancellationException) {
                                         throw e
                                     } catch (_: Throwable) {
-                                        // Best-effort authoritative local project metadata refresh.
+                                        // Best-effort authoritative local project metadata refresh;
+                                        // bounded independently so ReadProject batches never starve or cancel
+                                        // GetWorkspaceInfos / GetAllCascadeTrajectories.
                                     }
                                 }
                             }
@@ -3986,6 +4012,9 @@ public class AntigravityKmpRpcClient(
                 succeededUuids.add(effectiveInstUuid)
                 if (hasAuthoritativeSummaries) {
                     authoritativeSummaryUuids.add(effectiveInstUuid)
+                }
+                if (outcome.wsOk) {
+                    authoritativeWorkspaceUuids.add(effectiveInstUuid)
                 }
             } else {
                 val isDefinitelyUnregistered = originalMarkedOffline ||
@@ -4100,6 +4129,7 @@ public class AntigravityKmpRpcClient(
             latencyMs = elapsedMs,
             hasMoreCloudPages = resolvedCloudSucceeded && hasPendingCloudConversationsPage(),
             authoritativeSummaryInstanceUuids = authoritativeSummaryUuids,
+            authoritativeWorkspaceInstanceUuids = authoritativeWorkspaceUuids,
         )
     }
 
@@ -13983,9 +14013,11 @@ public class AntigravityKmpRpcClient(
         instanceUuidOverride: String? = null,
         forceRefresh: Boolean = false,
         perCallTimeoutMs: Long = 6_000L,
+        totalBudgetMs: Long? = null,
     ) {
         val hostKey = hostCapabilityKey(instanceUuidOverride)
         val nowMs = currentTimeMillis()
+        val deadlineMs = totalBudgetMs?.let { nowMs + it }
         val shouldSkip = stateMutex.withLock {
             val profile = capabilityProfilesByHost[hostKey]
             val listUnsupported = profile != null && profile.isMethodKnownUnsupported("ListProjects")
@@ -13999,14 +14031,25 @@ public class AntigravityKmpRpcClient(
             listUnsupported || hostFresh || (legacyFresh && lastHostFetch > 0L)
         }
         if (shouldSkip) return
-        val listResp = runCatching {
+        val listTimeoutMs = if (deadlineMs != null) {
+            val rem = deadlineMs - currentTimeMillis()
+            if (rem <= 150L) return
+            minOf(perCallTimeoutMs, rem)
+        } else {
+            perCallTimeoutMs
+        }
+        val listResp = try {
             callUnaryJson(
                 method = "ListProjects",
                 body = JsonObject(emptyMap()),
                 instanceUuidOverride = instanceUuidOverride,
-                perCallTimeoutMs = perCallTimeoutMs,
+                perCallTimeoutMs = listTimeoutMs,
             )
-        }.getOrNull()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        }
         val fetchedAtMs = currentTimeMillis()
         if (listResp == null) {
             // Do not negative-cache transient timeouts or network errors for 30s;
@@ -14036,37 +14079,58 @@ public class AntigravityKmpRpcClient(
         )
 
         val resolvedEntries = mutableListOf<ResolvedLocalProject>()
+        var completedAllBatches = true
         for (batch in ids.chunked(4)) {
-            val batchResults = coroutineScope {
-                batch.map { pid ->
-                    async {
-                        val readResp = runCatching {
-                            callUnaryJson(
-                                method = "ReadProject",
-                                body = buildJsonObject { put("id", pid) },
-                                instanceUuidOverride = instanceUuidOverride,
-                                perCallTimeoutMs = perCallTimeoutMs,
+            val batchCallTimeoutMs = if (deadlineMs != null) {
+                val rem = deadlineMs - currentTimeMillis()
+                if (rem <= 150L) {
+                    completedAllBatches = false
+                    break
+                }
+                minOf(perCallTimeoutMs, rem)
+            } else {
+                perCallTimeoutMs
+            }
+            val batchResults = withSafeTimeoutOrNull(batchCallTimeoutMs + 100L) {
+                coroutineScope {
+                    batch.map { pid ->
+                        async {
+                            val readResp = try {
+                                callUnaryJson(
+                                    method = "ReadProject",
+                                    body = buildJsonObject { put("id", pid) },
+                                    instanceUuidOverride = instanceUuidOverride,
+                                    perCallTimeoutMs = batchCallTimeoutMs,
+                                )
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Throwable) {
+                                null
+                            } ?: return@async null
+                            val projObj = readResp["project"] as? JsonObject ?: return@async null
+                            val resolvedId = (projObj["id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } ?: pid
+                            val name = (projObj["name"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } ?: resolvedId
+                            val folderInfo = extractLocalProjectFolderInfo(projObj)
+                            val updatedMs = listOfNotNull(
+                                JsonStepAndSummaryDecoder.parseProtoTimestampEpochMs(projObj["updatedTime"]),
+                                JsonStepAndSummaryDecoder.parseProtoTimestampEpochMs(projObj["lastModifiedTime"]),
+                                JsonStepAndSummaryDecoder.parseProtoTimestampEpochMs(projObj["createdTime"]),
+                            ).maxOrNull() ?: 0L
+                            ResolvedLocalProject(
+                                id = resolvedId,
+                                name = name,
+                                workspaceUri = folderInfo?.workspaceUri,
+                                normalizedFolderUri = folderInfo?.normalizedUriKey,
+                                activeBranch = folderInfo?.activeBranch.orEmpty(),
+                                updatedAtMs = updatedMs,
                             )
-                        }.getOrNull() ?: return@async null
-                        val projObj = readResp["project"] as? JsonObject ?: return@async null
-                        val resolvedId = (projObj["id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } ?: pid
-                        val name = (projObj["name"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } ?: resolvedId
-                        val folderInfo = extractLocalProjectFolderInfo(projObj)
-                        val updatedMs = listOfNotNull(
-                            JsonStepAndSummaryDecoder.parseProtoTimestampEpochMs(projObj["updatedTime"]),
-                            JsonStepAndSummaryDecoder.parseProtoTimestampEpochMs(projObj["lastModifiedTime"]),
-                            JsonStepAndSummaryDecoder.parseProtoTimestampEpochMs(projObj["createdTime"]),
-                        ).maxOrNull() ?: 0L
-                        ResolvedLocalProject(
-                            id = resolvedId,
-                            name = name,
-                            workspaceUri = folderInfo?.workspaceUri,
-                            normalizedFolderUri = folderInfo?.normalizedUriKey,
-                            activeBranch = folderInfo?.activeBranch.orEmpty(),
-                            updatedAtMs = updatedMs,
-                        )
-                    }
-                }.awaitAll().filterNotNull()
+                        }
+                    }.awaitAll().filterNotNull()
+                }
+            }
+            if (batchResults == null) {
+                completedAllBatches = false
+                break
             }
             resolvedEntries.addAll(batchResults)
         }
@@ -14096,7 +14160,7 @@ public class AntigravityKmpRpcClient(
                     }
                 }
             }
-            if (resolvedEntries.isNotEmpty()) {
+            if (completedAllBatches && resolvedEntries.isNotEmpty()) {
                 val hostPrefix = "$hostKey|"
                 cachedLocalProjectsByHostAndId.entries.removeAll { (k, _) ->
                     k.startsWith(hostPrefix) && k !in activeHostProjectKeys
@@ -14120,7 +14184,7 @@ public class AntigravityKmpRpcClient(
                     cachedLocalProjectIdByHostAndName["$hostKey|$lowerName"] = chosenId
                 }
             }
-            if (resolvedEntries.isNotEmpty()) {
+            if (completedAllBatches && resolvedEntries.isNotEmpty()) {
                 val finishedAtMs = currentTimeMillis()
                 lastLocalProjectFetchMsByHost[hostKey] = finishedAtMs
                 lastLocalProjectFetchMs = finishedAtMs

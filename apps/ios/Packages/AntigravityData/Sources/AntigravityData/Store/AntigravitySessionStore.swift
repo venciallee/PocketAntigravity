@@ -126,7 +126,15 @@ public final class AntigravitySessionStore {
     // MARK: - Hosts, Projects & Create Project State (`UE01`, `UE05`)
     public var hosts: [RemoteHostInstance]
     public var activeHost: RemoteHostInstance
-    public var projects: [ProjectWorkspace]
+    /// Monotonic revision bumped whenever `projects` or `summaries` mutates so sidebar snapshot
+    /// caches stay O(1) to validate and never go stale on in-place pin/title/status changes.
+    public private(set) var sidebarSnapshotRevision: UInt64 = 0
+
+    public var projects: [ProjectWorkspace] {
+        didSet {
+            sidebarSnapshotRevision &+= 1
+        }
+    }
     public var selectedProjectId: String = "ledger-svc"
     public var newProjectDraft: NewProjectDraft = NewProjectDraft()
     internal var verificationCreatedDirectories: Set<String> = []
@@ -137,6 +145,7 @@ public final class AntigravitySessionStore {
     // MARK: - Conversations, Automations & Context State (`UE01`, `UE06`, `UE06B`, `UE06C`, `UE08`)
     public var summaries: [CascadeSummary] {
         didSet {
+            sidebarSnapshotRevision &+= 1
             recordKnownCloudIds(from: summaries)
             syncSubagentWaitingStepsFromSummaries(summaries)
         }

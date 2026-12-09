@@ -1393,6 +1393,7 @@ extension AntigravitySessionStore {
                 )
                 let succeededUuids = Set(kmpSync.succeededInstanceUuids)
                 let authoritativeUuids = Set(kmpSync.effectiveAuthoritativeSummaryInstanceUuids)
+                let authoritativeWorkspaceUuids = Set(kmpSync.effectiveAuthoritativeWorkspaceInstanceUuids)
                 var refreshedNames = Set(
                     kmpSync.availableRelayInstances
                         .filter { succeededUuids.contains($0.uuid) }
@@ -1403,12 +1404,20 @@ extension AntigravitySessionStore {
                         .filter { authoritativeUuids.contains($0.uuid) }
                         .map(\.name)
                 )
+                var authoritativeWorkspaceNames = Set(
+                    kmpSync.availableRelayInstances
+                        .filter { authoritativeWorkspaceUuids.contains($0.uuid) }
+                        .map(\.name)
+                )
                 if case .localHost(let targetId, let targetName) = scope {
                     if succeededUuids.contains(targetId) {
                         refreshedNames.insert(targetName)
                     }
                     if authoritativeUuids.contains(targetId) {
                         authoritativeNames.insert(targetName)
+                    }
+                    if authoritativeWorkspaceUuids.contains(targetId) {
+                        authoritativeWorkspaceNames.insert(targetName)
                     }
                 }
                 let targetReachable: Bool = {
@@ -1454,7 +1463,9 @@ extension AntigravitySessionStore {
                     latencyMs: kmpSync.latencyMs,
                     hasMoreCloudPages: kmpSync.hasMoreCloudPages,
                     authoritativeSummaryLocalHostUuids: authoritativeUuids,
-                    authoritativeSummaryLocalHostNames: authoritativeNames
+                    authoritativeSummaryLocalHostNames: authoritativeNames,
+                    authoritativeWorkspaceLocalHostUuids: authoritativeWorkspaceUuids,
+                    authoritativeWorkspaceLocalHostNames: authoritativeWorkspaceNames
                 )
             } else {
                 guard let client = rpcClient else { return false }
@@ -1618,6 +1629,30 @@ extension AntigravitySessionStore {
             return authoritativeLocalUuids.contains(activeHost.instanceId)
         }
 
+        var authoritativeWorkspaceLocalUuids = result.effectiveAuthoritativeWorkspaceLocalHostUuids
+        var authoritativeWorkspaceLocalHostNames = result.effectiveAuthoritativeWorkspaceLocalHostNames
+        if case .localHost(let targetId, let targetName) = scope,
+           !authoritativeWorkspaceLocalUuids.isEmpty {
+            authoritativeWorkspaceLocalUuids.insert(targetId)
+            authoritativeWorkspaceLocalHostNames.insert(targetName)
+        }
+        for inst in result.relayInstances where authoritativeWorkspaceLocalUuids.contains(inst.uuid) {
+            authoritativeWorkspaceLocalHostNames.insert(inst.name)
+        }
+        for h in hosts where authoritativeWorkspaceLocalUuids.contains(h.instanceId) {
+            authoritativeWorkspaceLocalHostNames.insert(h.hostname)
+        }
+
+        func isAuthoritativeWorkspaceReplacedLocal(originUuid: String?, originHostName: String?) -> Bool {
+            if let uuid = originUuid, !uuid.isEmpty {
+                return authoritativeWorkspaceLocalUuids.contains(uuid)
+            }
+            if let host = originHostName, !host.isEmpty {
+                return authoritativeWorkspaceLocalHostNames.contains(host)
+            }
+            return authoritativeWorkspaceLocalUuids.contains(activeHost.instanceId)
+        }
+
         let isRelayChannel = activeHost.channel == .cloudRelay
         let missingLocalSummaries: Bool = {
             guard isRelayChannel else { return false }
@@ -1650,7 +1685,7 @@ extension AntigravitySessionStore {
             if ws.isCloud {
                 return !result.refreshedCloud
             }
-            return !isReplacedLocal(originUuid: ws.originInstanceUuid, originHostName: ws.originHostName)
+            return !isAuthoritativeWorkspaceReplacedLocal(originUuid: ws.originInstanceUuid, originHostName: ws.originHostName)
         }
         keptWorkspaces.append(contentsOf: result.workspaces)
 
@@ -1662,7 +1697,7 @@ extension AntigravitySessionStore {
             && !existingProj.isNoProject
             && !existingProj.workspaceUri.isEmpty
             && !Self.esddFixtureProjectIds.contains(existingProj.id) {
-            guard !isReplacedLocal(
+            guard !isAuthoritativeWorkspaceReplacedLocal(
                 originUuid: existingProj.originInstanceUuid,
                 originHostName: existingProj.hostName
             ) else { continue }
