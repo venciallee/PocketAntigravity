@@ -10283,6 +10283,180 @@ class CoreDomainStoreTest {
             }
         }
     }
+
+    @Test
+    fun testTailCachedIdleFastPathAndRefreshLatestIncrementalDeltaAvoidFullZeroReload() = runTest {
+        withContext(Dispatchers.Default) {
+            val cid = "cas-domain-tail-delta-perf"
+            val offsetMutex = Mutex()
+            val requestedOffsets = mutableListOf<Int>()
+            var serverStepCount = 100
+
+            fun encodeVarintField(fieldNumber: Int, value: Int): ByteArray {
+                val tag = ProtobufStepCodec.encodeVarint(((fieldNumber shl 3) or 0).toULong())
+                val v = ProtobufStepCodec.encodeVarint(value.toULong())
+                return tag + v
+            }
+
+            fun encodeLd(fieldNumber: Int, payload: ByteArray): ByteArray {
+                val tag = ProtobufStepCodec.encodeVarint(((fieldNumber shl 3) or 2).toULong())
+                val len = ProtobufStepCodec.encodeVarint(payload.size.toULong())
+                return tag + len + payload
+            }
+
+            fun decodeOffset(bytes: ByteArray): Int {
+                val cursor = intArrayOf(0)
+                while (cursor[0] < bytes.size) {
+                    val tag = ProtobufStepCodec.readVarint(bytes, cursor) ?: break
+                    val fn = (tag shr 3).toInt()
+                    val wt = (tag and 0x7UL).toInt()
+                    when (wt) {
+                        0 -> {
+                            val v = ProtobufStepCodec.readVarint(bytes, cursor) ?: break
+                            if (fn == 2) return v.toInt()
+                        }
+                        2 -> {
+                            val ln = ProtobufStepCodec.readVarint(bytes, cursor)?.toInt() ?: break
+                            cursor[0] += ln
+                        }
+                        5 -> cursor[0] += 4
+                        1 -> cursor[0] += 8
+                        else -> break
+                    }
+                }
+                return 0
+            }
+
+            fun buildBinarySteps(range: IntRange): ByteArray {
+                val out = ArrayList<Byte>()
+                for (i in range) {
+                    val stepBytes = if (i == 0) {
+                        encodeVarintField(1, 14) +
+                            encodeVarintField(4, 3) +
+                            encodeLd(19, encodeLd(1, "Start task".encodeToByteArray()))
+                    } else {
+                        encodeVarintField(1, 15) +
+                            encodeVarintField(4, 3) +
+                            encodeLd(20, encodeLd(1, "Reply #$i".encodeToByteArray()))
+                    }
+                    out.addAll(encodeLd(1, stepBytes).toList())
+                }
+                return out.toByteArray()
+            }
+
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                val reqBytes = (request.body as? ByteArrayContent)?.bytes() ?: ByteArray(0)
+                when {
+                    path.endsWith("/GetWorkspaceInfos") -> respond(
+                        content = """{"workspaceInfos":[]}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                    path.endsWith("/GetAllCascadeTrajectories") -> respond(
+                        content = """{"trajectorySummaries":{}}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                    path.endsWith("/GetCascadeTrajectorySteps") -> {
+                        val offset = decodeOffset(reqBytes)
+                        val total = offsetMutex.withLock {
+                            requestedOffsets.add(offset)
+                            serverStepCount
+                        }
+                        respond(
+                            content = buildBinarySteps(offset until total),
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/proto"),
+                        )
+                    }
+                    else -> respond("{}", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                }
+            }
+
+            val coordinator = AntigravityCoreCoordinator(
+                scope = this,
+                projectionStorage = InMemoryProjectionStorage(),
+                preferencesStore = InMemoryPreferencesStore(),
+                secretStore = InMemorySecretStore(),
+                clientFactory = { host, csrf, cookie, authUser, resolvedUuid, relayApiKey, tlsConfig ->
+                    AntigravityKmpRpcClient(
+                        host = host,
+                        csrfToken = csrf,
+                        sessionCookie = cookie,
+                        authUser = authUser,
+                        resolvedInstanceUuid = resolvedUuid,
+                        relayApiKey = relayApiKey,
+                        tlsConfig = tlsConfig,
+                        httpClientOverride = HttpClient(engine),
+                    )
+                },
+            )
+            try {
+                coordinator.connectDirectLan(
+                    endpointUrlString = "http://127.0.0.1:42100",
+                    csrfToken = "csrf-tail-perf",
+                    hostName = "demo-mac",
+                    startSummaryStream = false,
+                )
+                val summary = CascadeSummary(
+                    cascadeId = cid,
+                    title = "Long Demo Session",
+                    projectSlug = "demo",
+                    workspaceUri = "file:///Users/dev/demo",
+                    status = CortexStepStatus.DONE,
+                    stepCount = 100,
+                    updatedAtEpochMs = 1_750_000_000_000L,
+                    hasResolvedTitle = true,
+                )
+                coordinator.conversationSyncStore.seedFixtureData(
+                    workspaces = emptyList(),
+                    projects = emptyList(),
+                    summaries = listOf(summary),
+                )
+
+                // Seed a contiguous hydrated tail slice (52..99) as persisted by Cloud Relay tail-first open.
+                val tailSlice = (52 until 100).map { idx ->
+                    CascadeStep(
+                        cascadeId = cid,
+                        stepIndex = idx,
+                        type = CortexStepType.PLANNER_RESPONSE,
+                        status = CortexStepStatus.DONE,
+                        plannerResponse = PlannerResponsePayload(response = "Reply #$idx"),
+                    )
+                }
+                coordinator.chatStore.seedCachedSteps(cid, tailSlice)
+                coordinator.chatStore.setActiveCascade(cid)
+
+                // 1. Re-entering an unchanged idle tail-cached conversation hits 0-RTT cache (0 RPCs).
+                val cachedResult = coordinator.syncSteps(cascadeId = cid, knownStepCount = 100)
+                assertEquals(48, cachedResult.size)
+                assertEquals(emptyList(), offsetMutex.withLock { requestedOffsets.toList() })
+                assertFalse(coordinator.chatState.value.isLoadingSteps)
+
+                // 2. Notification tap (`refreshLatestSteps`) bypasses 0-RTT idle cache yet STILL uses
+                // incremental binary delta (offset = 99), NEVER downloading from stepOffset = 0!
+                offsetMutex.withLock { serverStepCount = 102 }
+                val refreshed = coordinator.refreshLatestSteps(cascadeId = cid, knownStepCount = 102)
+                assertEquals(50, refreshed.size)
+                assertEquals(52, refreshed.first().stepIndex)
+                assertEquals(101, refreshed.last().stepIndex)
+                assertEquals("Reply #101", refreshed.last().plannerResponse?.response)
+                assertEquals(listOf(99), offsetMutex.withLock { requestedOffsets.toList() })
+                assertFalse(coordinator.chatState.value.isSyncingLatestSteps)
+
+                // 3. Explicit `loadFullHistory` downloads full 0..101 on demand.
+                offsetMutex.withLock { requestedOffsets.clear() }
+                val full = coordinator.loadFullHistory(cascadeId = cid, knownStepCount = 102)
+                assertEquals(102, full.size)
+                assertEquals(0, full.first().stepIndex)
+                assertEquals(101, full.last().stepIndex)
+                assertTrue(0 in offsetMutex.withLock { requestedOffsets.toList() })
+            } finally {
+                coordinator.close()
+            }
+        }
+    }
 }
 
 

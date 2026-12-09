@@ -1951,8 +1951,31 @@ public class AntigravityCoreCoordinator(
         knownStepCount = knownStepCount,
         isCloud = isCloud,
         instanceUuidOverride = instanceUuidOverride,
-        forceRefresh = true,
+        forceRefresh = false,
+        bypassIdleCache = true,
+        preferTailOnly = true,
         showLatestSyncIndicator = true,
+    )
+
+    /**
+     * Explicitly loads full conversation history (`stepOffset = 0`) for a tail-hydrated
+     * conversation when the user requests earlier messages.
+     */
+    @Throws(Throwable::class)
+    public suspend fun loadFullHistory(
+        cascadeId: String,
+        knownStepCount: Int = 0,
+        isCloud: Boolean = false,
+        instanceUuidOverride: String? = null,
+    ): List<CascadeStep> = syncStepsInternal(
+        cascadeId = cascadeId,
+        knownStepCount = knownStepCount,
+        isCloud = isCloud,
+        instanceUuidOverride = instanceUuidOverride,
+        forceRefresh = true,
+        bypassIdleCache = true,
+        preferTailOnly = false,
+        showLatestSyncIndicator = false,
     )
 
     public fun hasCachedSteps(cascadeId: String): Boolean =
@@ -2494,25 +2517,25 @@ public class AntigravityCoreCoordinator(
         knownStepCount: Int,
     ): List<CascadeStep> {
         val existing = chatStore.confirmedServerSteps(cascadeId)
-        val hasContiguousExisting = !isCloud &&
-            existing.size >= 2 &&
-            existing.first().stepIndex == 0 &&
-            existing.last().stepIndex == existing.size - 1
+        val hasContiguousExisting = !isCloud && CascadeStep.hasContiguousStepRange(existing)
         if (hasContiguousExisting && !client.isBinaryProtobufStepsUnsupported(targetUuid)) {
+            val baseIndex = existing.first().stepIndex
+            val lastIndex = existing.last().stepIndex
             // Anchor 2 steps back (or back to the earliest non-terminal step) so both an optimistic
             // local USER_INPUT at the tail AND any earlier async/background IN_PROGRESS step are refreshed.
-            val defaultAnchor = maxOf(0, existing.size - 2)
-            val earliestNonTerminal = CascadeStep.earliestNonTerminalStepIndex(existing)
-            val anchorIndex = if (earliestNonTerminal in 0 until defaultAnchor) {
-                earliestNonTerminal
+            val defaultAnchorPos = maxOf(0, existing.size - 2)
+            val earliestNonTerminalPos = CascadeStep.earliestNonTerminalStepIndex(existing)
+            val anchorPos = if (earliestNonTerminalPos in 0 until defaultAnchorPos) {
+                earliestNonTerminalPos
             } else {
-                defaultAnchor
+                defaultAnchorPos
             }
+            val anchorIndex = baseIndex + anchorPos
             val delta = try {
                 client.fetchTrajectoryStepsProtobuf(
                     cascadeId = cascadeId,
                     startIndex = anchorIndex,
-                    endIndex = maxOf(knownStepCount, existing.size + 16),
+                    endIndex = maxOf(knownStepCount, lastIndex + 17),
                     instanceUuidOverride = targetUuid,
                     allowCrossHostFailover = false,
                 )
@@ -2525,24 +2548,30 @@ public class AntigravityCoreCoordinator(
             }
             if (delta.isNotEmpty()) {
                 val firstDelta = delta.first()
-                val looksLikeFullUnfiltered = anchorIndex > 0 &&
-                    delta.size >= existing.size &&
-                    isWatchdogStepAnchorMatch(existing[0], firstDelta) &&
-                    (!isWatchdogStepAnchorMatch(existing[anchorIndex], firstDelta) || delta.size > existing.size)
+                val matchesAnchor = isWatchdogStepAnchorMatch(existing[anchorPos], firstDelta)
+                val looksLikeFullUnfiltered = anchorIndex > 0 && (
+                    (baseIndex == 0 &&
+                        delta.size >= existing.size &&
+                        isWatchdogStepAnchorMatch(existing[0], firstDelta) &&
+                        (!matchesAnchor || delta.size > existing.size)) ||
+                        (baseIndex > 0 &&
+                            delta.size >= lastIndex + 1 &&
+                            !matchesAnchor)
+                    )
                 if (looksLikeFullUnfiltered) {
                     return delta.mapIndexed { idx, step ->
                         if (step.stepIndex == idx) step else step.copy(stepIndex = idx)
                     }
                 }
                 val chronologyRegressed = delta.size >= 2 &&
-                    anchorIndex > 0 &&
-                    existing[anchorIndex - 1].createdAtEpochMs > 1_000_000_000_000L &&
+                    anchorPos > 0 &&
+                    existing[anchorPos - 1].createdAtEpochMs > 1_000_000_000_000L &&
                     delta[1].createdAtEpochMs > 1_000_000_000_000L &&
-                    delta[1].createdAtEpochMs + 60_000L < existing[anchorIndex - 1].createdAtEpochMs
-                if (!chronologyRegressed && isWatchdogStepAnchorMatch(existing[anchorIndex], firstDelta)) {
+                    delta[1].createdAtEpochMs + 60_000L < existing[anchorPos - 1].createdAtEpochMs
+                if (!chronologyRegressed && matchesAnchor) {
                     return CascadeStep.canonicalizeSteps(
-                        ArrayList<CascadeStep>(anchorIndex + delta.size).apply {
-                            addAll(existing.subList(0, anchorIndex))
+                        ArrayList<CascadeStep>(anchorPos + delta.size).apply {
+                            addAll(existing.subList(0, anchorPos))
                             addAll(delta)
                         }
                     )
@@ -2736,6 +2765,8 @@ public class AntigravityCoreCoordinator(
         isCloud: Boolean,
         instanceUuidOverride: String?,
         forceRefresh: Boolean,
+        bypassIdleCache: Boolean = forceRefresh,
+        preferTailOnly: Boolean = !forceRefresh,
         showLatestSyncIndicator: Boolean = false,
     ): List<CascadeStep> {
         chatStore.setActiveCascade(cascadeId, markSyncingLatest = showLatestSyncIndicator)
@@ -2905,7 +2936,9 @@ public class AntigravityCoreCoordinator(
                 instanceUuidOverride = resolvedTargetUuid,
                 summaryStatus = summary?.status,
                 summaryUpdatedAtEpochMs = summary?.updatedAtEpochMs ?: 0L,
-                forceRefresh = forceRefresh || preemptedTarget,
+                forceRefresh = forceRefresh,
+                bypassIdleCache = bypassIdleCache || forceRefresh || preemptedTarget,
+                preferTailOnly = preferTailOnly && !forceRefresh,
                 showLatestSyncIndicator = showLatestSyncIndicator,
                 onPartialSteps = { partial ->
                     if (partial.isNotEmpty() && partial != lastEmittedPartialSteps) {

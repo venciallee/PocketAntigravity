@@ -271,12 +271,13 @@ import kotlinx.coroutines.withContext
 private data class ChatTimelineScrollCounts(
     val renderedRowCount: Int,
     val hiddenPrefixCount: Int,
+    val hasTopLoadEarlierItem: Boolean = hiddenPrefixCount > 0,
     val subagentWaitingItemCount: Int,
     val hasWorkingFooter: Boolean,
 ) {
     val expectedLastIndex: Int
         get() = (renderedRowCount - 1) +
-            (if (hiddenPrefixCount > 0) 1 else 0) +
+            (if (hasTopLoadEarlierItem) 1 else 0) +
             subagentWaitingItemCount +
             (if (hasWorkingFooter) 1 else 0)
 }
@@ -1903,13 +1904,21 @@ fun CascadeChatScreen(
         val isUnsentLocalDraft = activePendingDraft != null || coordinator.isUnsentLocalNewConversation(activeCascadeId)
         val activeStepsSnapshot = chatState.activeSteps
         val knownHistoryStepCount = activeSummary?.stepCount ?: 0
+        val isHydratedTailSlice = CascadeStep.isHydratedTailSlice(activeStepsSnapshot)
         val isAwaitingHistoricalPrefix = activePendingDraft == null &&
             !coordinator.isVerificationMode &&
             (connectionState.hasPairedBackend || connectionState.isConnected) &&
-            knownHistoryStepCount > activeStepsSnapshot.size &&
+            !isHydratedTailSlice &&
+            (knownHistoryStepCount > CascadeStep.coveredStepExtent(activeStepsSnapshot) ||
+                (activeStepsSnapshot.firstOrNull()?.stepIndex ?: 0) > 0) &&
             (activeStepsSnapshot.isEmpty() ||
                 (activeStepsSnapshot.firstOrNull()?.stepIndex ?: 0) > 0 ||
                 activeStepsSnapshot.all { it.type == CortexStepType.USER_INPUT })
+        val hasUnloadedServerHistoryPrefix = activePendingDraft == null &&
+            !coordinator.isVerificationMode &&
+            !isUnsentLocalDraft &&
+            (connectionState.hasPairedBackend || connectionState.isConnected) &&
+            isHydratedTailSlice
         val pullToRefreshPolicy = evaluateChatPullToRefreshPolicy(
             isVerificationMode = coordinator.isVerificationMode,
             hasPendingDraft = activePendingDraft != null,
@@ -2883,6 +2892,7 @@ fun CascadeChatScreen(
                     ChatTimelineScrollCounts(
                         renderedRowCount = renderedRows.size,
                         hiddenPrefixCount = hiddenPrefixCount,
+                        hasTopLoadEarlierItem = hiddenPrefixCount > 0 || hasUnloadedServerHistoryPrefix,
                         subagentWaitingItemCount = subagentWaitingItemCount,
                         hasWorkingFooter = hasWorkingFooter,
                     ),
@@ -3145,6 +3155,74 @@ fun CascadeChatScreen(
                                     }
                                     .testTag("btn-load-earlier-messages"),
                             )
+                        }
+                    } else if (hasUnloadedServerHistoryPrefix) {
+                        item(key = "chat-load-earlier-server-history") {
+                            val isFetchingEarlier = chatState.isLoadingSteps
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 4.dp, bottom = 8.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f),
+                                    border = BorderStroke(
+                                        width = 0.75.dp,
+                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
+                                    ),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .clickable(enabled = !isFetchingEarlier && !isPullRefreshing) {
+                                            isAutoScrollPinnedToBottom = false
+                                            val targetCid = activeCascadeId
+                                            val summaryNow = activeSummary
+                                            val isCloudNow = coordinator.isSummaryCloudRuntime(targetCid, summaryNow)
+                                            scope.launch {
+                                                runCatching {
+                                                    coordinator.loadFullHistory(
+                                                        cascadeId = targetCid,
+                                                        knownStepCount = summaryNow?.stepCount ?: 0,
+                                                        isCloud = isCloudNow,
+                                                        instanceUuidOverride = summaryNow?.originInstanceUuid,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        .testTag("btn-load-earlier-server-history"),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        if (isFetchingEarlier) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(12.dp),
+                                                strokeWidth = 1.6.dp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = Icons.Rounded.History,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(14.dp),
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                        Text(
+                                            text = if (isFetchingEarlier) {
+                                                tr("Loading earlier messages...", "正在加载更早消息...")
+                                            } else {
+                                                tr("Load earlier messages", "加载更早消息")
+                                            },
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
 
