@@ -487,18 +487,24 @@ def run_self_tests() -> None:
     assert d7["shouldRun"] is False and d7["triggerTier"] == "skip-awaiting-fix"
 
     # 8. Release tag / branch ALWAYS forces 100% full E2E across all platforms even with 0 new commits
-    d8 = evaluate_batch_decision(
-        head_sha=base,
-        last_green_sha=base,
-        last_failed_sha=base,
-        baseline_reachable=True,
-        commits=[],
-        now_epoch=now,
-        event_name="push",
-        ref="refs/tags/v2.5.0",
-    )
-    assert d8["shouldRun"] is True and d8["isRelease"] is True and d8["triggerTier"] == "release"
-    assert all(d8["lanes"].values())
+    for release_ref in (
+        "refs/tags/v2.5.0",
+        "refs/tags/release-2026-12",
+        "refs/tags/release-ios-v2.5.0",
+        "refs/tags/release-android-v2.5.0",
+    ):
+        d8 = evaluate_batch_decision(
+            head_sha=base,
+            last_green_sha=base,
+            last_failed_sha=base,
+            baseline_reachable=True,
+            commits=[],
+            now_epoch=now,
+            event_name="push",
+            ref=release_ref,
+        )
+        assert d8["shouldRun"] is True and d8["isRelease"] is True and d8["triggerTier"] == "release", release_ref
+        assert all(d8["lanes"].values()), release_ref
 
     # 9. First-ever baseline (no prior green SHA) -> run full baseline
     d9 = evaluate_batch_decision(

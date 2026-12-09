@@ -118,7 +118,7 @@ def _git_output(repo_root: Path, args: list[str]) -> str | None:
 
 def detect_default_base_ref(repo_root: Path, head_ref: str = "HEAD") -> tuple[str, str]:
     """Finds the latest release tag reachable from HEAD, falling back to recent history."""
-    for pattern in ("v*", "release-*", "android-v*"):
+    for pattern in ("v*", "release-*"):
         tag = (_git_output(repo_root, ["describe", "--tags", "--abbrev=0", "--match", pattern, f"{head_ref}~1"]) or "").strip()
         if tag:
             return tag, f"latest release tag `{tag}`"
