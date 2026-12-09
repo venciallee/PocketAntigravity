@@ -143,9 +143,11 @@ public final class AntigravitySessionStore {
     public var selectedWorkspaceUri: String
 
     // MARK: - Conversations, Automations & Context State (`UE01`, `UE06`, `UE06B`, `UE06C`, `UE08`)
+    public internal(set) var cachedActiveSummary: CascadeSummary? = nil
     public var summaries: [CascadeSummary] {
         didSet {
             sidebarSnapshotRevision &+= 1
+            refreshCachedActiveSummary()
             recordKnownCloudIds(from: summaries)
             syncSubagentWaitingStepsFromSummaries(summaries)
         }
@@ -174,6 +176,7 @@ public final class AntigravitySessionStore {
     // MARK: - Active Trajectory & Message List State (`UE07`)
     public var activeCascadeId: String {
         didSet {
+            refreshCachedActiveSummary()
             guard !isApplyingPersistedDraftMutation else { return }
             let oldKey = Self.canonicalDraftCascadeKey(oldValue)
             let newKey = Self.canonicalDraftCascadeKey(activeCascadeId)
@@ -2351,6 +2354,7 @@ public final class AntigravitySessionStore {
         self.planChanges = planChanges
         self.planComments = planComments
         self.activeCascadeId = activeCascadeId
+        self.cachedActiveSummary = Self.resolveSummary(for: activeCascadeId, in: summaries)
         var mergedSteps = stepsByCascadeId
         if !activeCascadeId.isEmpty && mergedSteps[activeCascadeId] == nil && !activeSteps.isEmpty {
             mergedSteps[activeCascadeId] = activeSteps

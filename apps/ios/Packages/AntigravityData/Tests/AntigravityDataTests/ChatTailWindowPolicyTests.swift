@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import Testing
 @testable import AntigravityData
 
@@ -328,5 +329,62 @@ struct ChatTailWindowPolicyTests {
         // Switching positive -> negative keeps dictionary count == 1, yet still bumps revision.
         store.toggleStepFeedback(for: step, kind: .negative)
         #expect(store.timelineInteractionRevision == afterPositive + 1)
+    }
+
+    @Test
+    @MainActor
+    func activeSummaryDoesNotInvalidateObserversWhenUnrelatedSummaryMutates() {
+        final class FlagBox: @unchecked Sendable {
+            var value = false
+        }
+
+        let store = AntigravitySessionStore.makeESDDVerificationStore()
+        let activeId = store.activeCascadeId
+        #expect(!activeId.isEmpty)
+        #expect(store.activeSummary?.cascadeId == activeId)
+
+        let invalidatedOnUnrelated = FlagBox()
+        withObservationTracking {
+            _ = store.activeSummary
+            _ = store.activeSubagentWaitingSteps
+        } onChange: {
+            invalidatedOnUnrelated.value = true
+        }
+
+        // Mutating an unrelated background conversation in `summaries` must NOT invalidate
+        // active-chat observers reading `activeSummary` or `activeSubagentWaitingSteps`.
+        let unrelated = CascadeSummary(
+            cascadeId: "cas-unrelated-bg-update",
+            title: "Background task",
+            projectSlug: "demo-repo",
+            workspaceUri: "file:///Users/dev/demo-repo",
+            status: .inProgress,
+            stepCount: 4,
+            updatedAt: Date()
+        )
+        store.summaries = store.summaries + [unrelated]
+        #expect(!invalidatedOnUnrelated.value)
+        #expect(store.activeSummary?.cascadeId == activeId)
+
+        // Updating the active conversation's own summary MUST invalidate observers cleanly.
+        let invalidatedOnActive = FlagBox()
+        withObservationTracking {
+            _ = store.activeSummary
+        } onChange: {
+            invalidatedOnActive.value = true
+        }
+        var updated = store.summaries
+        if let idx = updated.firstIndex(where: { $0.cascadeId == activeId }) {
+            var modified = updated[idx]
+            modified.stepCount += 1
+            updated[idx] = modified
+        }
+        store.summaries = updated
+        #expect(invalidatedOnActive.value)
+        #expect(store.activeSummary?.cascadeId == activeId)
+
+        // Switching `activeCascadeId` updates `activeSummary` immediately.
+        store.activeCascadeId = "cas-unrelated-bg-update"
+        #expect(store.activeSummary?.cascadeId == "cas-unrelated-bg-update")
     }
 }

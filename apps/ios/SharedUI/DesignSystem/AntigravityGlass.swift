@@ -151,13 +151,39 @@ public struct AntigravityRunningArcIndicatorView: View {
 
     public var body: some View {
         if isAnimated && !reduceMotion {
-            TimelineView(.periodic(from: .now, by: 0.033)) { context in
-                let angle = (context.date.timeIntervalSinceReferenceDate * 270.0)
-                    .truncatingRemainder(dividingBy: 360.0)
-                arcRing(angleDegrees: angle - 85.0)
-            }
+            AnimatedArcRing(size: size)
         } else {
             arcRing(angleDegrees: -85.0)
+        }
+    }
+
+    private struct AnimatedArcRing: View {
+        let size: CGFloat
+        @State private var isSpinning: Bool = false
+
+        var body: some View {
+            let trackWidth = max(1.6, size * (2.0 / 15.0))
+            let arcWidth = max(1.8, size * (2.2 / 15.0))
+            ZStack {
+                Circle()
+                    .stroke(AntigravityTheme.ringTrack, lineWidth: trackWidth)
+                    .frame(width: size, height: size)
+                Circle()
+                    .trim(from: 0.0, to: 0.32)
+                    .stroke(
+                        AntigravityTheme.statusRunning,
+                        style: StrokeStyle(lineWidth: arcWidth, lineCap: .round)
+                    )
+                    .frame(width: size, height: size)
+                    .rotationEffect(.degrees(isSpinning ? 275.0 : -85.0))
+                    .animation(
+                        .linear(duration: 1.33).repeatForever(autoreverses: false),
+                        value: isSpinning
+                    )
+            }
+            .onAppear {
+                isSpinning = true
+            }
         }
     }
 
@@ -201,13 +227,34 @@ public struct AntigravityThinSpinnerView: View {
 
     public var body: some View {
         if isAnimated {
-            TimelineView(.periodic(from: .now, by: 0.025)) { context in
-                let angle = (context.date.timeIntervalSinceReferenceDate * 380.0)
-                    .truncatingRemainder(dividingBy: 360.0)
-                spinnerArc(angleDegrees: angle - 90.0)
-            }
+            AnimatedSpinnerArc(size: size, lineWidth: lineWidth, tint: tint)
         } else {
             spinnerArc(angleDegrees: -90.0)
+        }
+    }
+
+    private struct AnimatedSpinnerArc: View {
+        let size: CGFloat
+        let lineWidth: CGFloat
+        let tint: Color
+        @State private var isSpinning: Bool = false
+
+        var body: some View {
+            Circle()
+                .trim(from: 0.0, to: 0.68)
+                .stroke(
+                    tint,
+                    style: StrokeStyle(lineWidth: lineWidth, lineCap: .round)
+                )
+                .frame(width: size, height: size)
+                .rotationEffect(.degrees(isSpinning ? 270.0 : -90.0))
+                .animation(
+                    .linear(duration: 0.95).repeatForever(autoreverses: false),
+                    value: isSpinning
+                )
+                .onAppear {
+                    isSpinning = true
+                }
         }
     }
 

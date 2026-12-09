@@ -139,27 +139,7 @@ public struct AntigravityPullToRefreshOrbView: View {
     @ViewBuilder
     private var refreshingArc: some View {
         if isAnimated && !reduceMotion {
-            TimelineView(.periodic(from: .now, by: 1.0 / 60.0)) { context in
-                let t = context.date.timeIntervalSinceReferenceDate
-                let angle = (t * 360.0).truncatingRemainder(dividingBy: 360.0) - 90.0
-                // Gentle sinusoidal breathing sweep (0.24...0.72) for fluid, refined motion.
-                let breath = 0.5 + 0.5 * sin(t * 2.8)
-                let sweep = CGFloat(0.24 + 0.48 * breath)
-                ZStack {
-                    Circle()
-                        .stroke(AntigravityTheme.ringTrack, lineWidth: 2.0)
-                        .frame(width: 18, height: 18)
-
-                    Circle()
-                        .trim(from: 0.0, to: sweep)
-                        .stroke(
-                            AntigravityTheme.accentPeriwinkle,
-                            style: StrokeStyle(lineWidth: 2.1, lineCap: .round)
-                        )
-                        .frame(width: 18, height: 18)
-                        .rotationEffect(.degrees(angle))
-                }
-            }
+            AntigravitySpinningRefreshArcView()
         } else {
             ZStack {
                 Circle()
@@ -175,6 +155,36 @@ public struct AntigravityPullToRefreshOrbView: View {
                     .frame(width: 18, height: 18)
                     .rotationEffect(.degrees(-90.0))
             }
+        }
+    }
+}
+
+/// GPU-driven repeating rotation arc for the pull-to-refresh orb.
+/// Avoids 60Hz `TimelineView` SwiftUI graph & Liquid Glass relayout churn on the Main Thread.
+private struct AntigravitySpinningRefreshArcView: View {
+    @State private var isSpinning: Bool = false
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .stroke(AntigravityTheme.ringTrack, lineWidth: 2.0)
+                .frame(width: 18, height: 18)
+
+            Circle()
+                .trim(from: 0.0, to: 0.62)
+                .stroke(
+                    AntigravityTheme.accentPeriwinkle,
+                    style: StrokeStyle(lineWidth: 2.1, lineCap: .round)
+                )
+                .frame(width: 18, height: 18)
+                .rotationEffect(.degrees(isSpinning ? 270.0 : -90.0))
+                .animation(
+                    .linear(duration: 0.95).repeatForever(autoreverses: false),
+                    value: isSpinning
+                )
+        }
+        .onAppear {
+            isSpinning = true
         }
     }
 }
