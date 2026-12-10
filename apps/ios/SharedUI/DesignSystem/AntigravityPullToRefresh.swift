@@ -262,9 +262,6 @@ public final class AntigravityRefreshControl: UIRefreshControl {
             if subview.layer.opacity != 0 {
                 subview.layer.opacity = 0
             }
-            if subview.transform != CGAffineTransform(scaleX: 0.001, y: 0.001) {
-                subview.transform = CGAffineTransform(scaleX: 0.001, y: 0.001)
-            }
         }
     }
 
@@ -346,11 +343,11 @@ public final class AntigravityRefreshControl: UIRefreshControl {
     }
 }
 
-/// Bridges `AntigravityRefreshControl` onto the enclosing `UIScrollView` for SwiftUI `ScrollView`s
-/// without altering SwiftUI view identity or interrupting scroll position.
-private struct AntigravityScrollViewPullToRefreshBridge: UIViewRepresentable {
+/// Skins SwiftUI's native `.refreshable` `UIRefreshControl` on the enclosing `UIScrollView` with
+/// `AntigravityPullToRefreshOrbView` without replacing `scrollView.refreshControl` (which iOS 18–26
+/// `HostingScrollView` resets whenever SwiftUI updates `ScrollView` configuration).
+private struct AntigravityScrollViewRefreshSkinBridge: UIViewRepresentable {
     let isEnabled: Bool
-    let action: @MainActor () async -> Void
 
     final class ProbeView: UIView {
         var onHierarchyChanged: (() -> Void)?
@@ -369,71 +366,150 @@ private struct AntigravityScrollViewPullToRefreshBridge: UIViewRepresentable {
     @MainActor
     final class Coordinator: NSObject {
         var isEnabled: Bool
-        var action: @MainActor () async -> Void
-        let refreshControl = AntigravityRefreshControl()
-        weak var attachedScrollView: UIScrollView?
-        private var refreshTask: Task<Void, Never>?
+        private let visualState = AntigravityRefreshVisualState()
+        private var hostingController: UIHostingController<AntigravityPullToRefreshOrbHostView>?
+        private weak var observedScrollView: UIScrollView?
+        private weak var skinnedRefreshControl: UIRefreshControl?
+        private var scrollViewRefreshControlObs: NSKeyValueObservation?
+        private var refreshControlBoundsObs: NSKeyValueObservation?
+        private var hasTriggeredThresholdHaptic: Bool = false
 
-        init(
-            isEnabled: Bool,
-            action: @escaping @MainActor () async -> Void
-        ) {
+        init(isEnabled: Bool) {
             self.isEnabled = isEnabled
-            self.action = action
             super.init()
-            refreshControl.addTarget(self, action: #selector(handleValueChanged), for: .valueChanged)
         }
 
         func sync(from probeView: UIView) {
             if let resolvedScrollView = findEnclosingScrollView(from: probeView),
-               attachedScrollView !== resolvedScrollView {
-                if attachedScrollView?.refreshControl === refreshControl {
-                    attachedScrollView?.refreshControl = nil
+               observedScrollView !== resolvedScrollView {
+                scrollViewRefreshControlObs?.invalidate()
+                scrollViewRefreshControlObs = nil
+                detachSkinFromRefreshControl()
+                observedScrollView = resolvedScrollView
+                scrollViewRefreshControlObs = resolvedScrollView.observe(\.refreshControl, options: [.initial, .new]) { [weak self] scrollView, _ in
+                    Task { @MainActor [weak self, weak scrollView] in
+                        guard let self, let scrollView else { return }
+                        self.attachSkin(to: scrollView.refreshControl)
+                    }
                 }
-                attachedScrollView = resolvedScrollView
             }
-            guard let scrollView = attachedScrollView else { return }
-            if isEnabled {
-                if !scrollView.alwaysBounceVertical {
-                    scrollView.alwaysBounceVertical = true
-                }
-                if scrollView.refreshControl !== refreshControl {
-                    scrollView.refreshControl = refreshControl
-                }
-            } else if !refreshControl.isRefreshing {
-                if scrollView.refreshControl === refreshControl {
-                    scrollView.refreshControl = nil
-                }
+            if let scrollView = observedScrollView {
+                attachSkin(to: scrollView.refreshControl)
             }
         }
 
         func detach() {
-            refreshTask?.cancel()
-            refreshTask = nil
-            if refreshControl.isRefreshing {
-                refreshControl.endRefreshing()
+            scrollViewRefreshControlObs?.invalidate()
+            scrollViewRefreshControlObs = nil
+            observedScrollView = nil
+            detachSkinFromRefreshControl()
+        }
+
+        private func detachSkinFromRefreshControl() {
+            refreshControlBoundsObs?.invalidate()
+            refreshControlBoundsObs = nil
+            if let current = skinnedRefreshControl {
+                current.removeTarget(self, action: #selector(handleValueChanged), for: .valueChanged)
             }
-            if attachedScrollView?.refreshControl === refreshControl {
-                attachedScrollView?.refreshControl = nil
+            hostingController?.view.removeFromSuperview()
+            hostingController = nil
+            skinnedRefreshControl = nil
+            visualState.isRefreshing = false
+            visualState.isVisible = false
+            visualState.progress = 0
+            hasTriggeredThresholdHaptic = false
+        }
+
+        private func attachSkin(to refreshControl: UIRefreshControl?) {
+            guard isEnabled, let refreshControl else {
+                detachSkinFromRefreshControl()
+                return
             }
-            attachedScrollView = nil
+            if refreshControl is AntigravityRefreshControl {
+                return
+            }
+            if skinnedRefreshControl !== refreshControl {
+                detachSkinFromRefreshControl()
+                skinnedRefreshControl = refreshControl
+                refreshControl.tintColor = .clear
+                refreshControl.backgroundColor = .clear
+                refreshControl.clipsToBounds = false
+
+                let host = UIHostingController(rootView: AntigravityPullToRefreshOrbHostView(state: visualState))
+                host.view.backgroundColor = .clear
+                host.view.isOpaque = false
+                host.view.isUserInteractionEnabled = false
+                host.view.clipsToBounds = false
+                host.safeAreaRegions = []
+                refreshControl.addSubview(host.view)
+                hostingController = host
+
+                refreshControl.addTarget(self, action: #selector(handleValueChanged), for: .valueChanged)
+                refreshControlBoundsObs = refreshControl.observe(\.bounds, options: [.initial, .new]) { [weak self] _, _ in
+                    Task { @MainActor [weak self] in
+                        self?.updateSkinMetrics()
+                    }
+                }
+            }
+            updateSkinMetrics()
         }
 
         @objc private func handleValueChanged() {
-            guard isEnabled, refreshTask == nil else {
-                refreshControl.endRefreshing()
-                return
-            }
-            let runAction = action
-            refreshTask = Task { @MainActor [weak self] in
-                defer {
-                    self?.refreshTask = nil
-                    self?.refreshControl.endRefreshing()
-                    if let self, !self.isEnabled, self.attachedScrollView?.refreshControl === self.refreshControl {
-                        self.attachedScrollView?.refreshControl = nil
-                    }
+            visualState.isRefreshing = true
+            visualState.isVisible = true
+            visualState.progress = 1.0
+            updateSkinMetrics()
+        }
+
+        private func updateSkinMetrics() {
+            guard let refreshControl = skinnedRefreshControl,
+                  let hostView = hostingController?.view else { return }
+
+            for subview in refreshControl.subviews where subview !== hostView {
+                if !subview.isHidden {
+                    subview.isHidden = true
                 }
-                await runAction()
+                if subview.alpha != 0 {
+                    subview.alpha = 0
+                }
+                if subview.layer.opacity != 0 {
+                    subview.layer.opacity = 0
+                }
+            }
+
+            let orbCanvasSize: CGFloat = 56
+            let centerY = max(refreshControl.bounds.midY, orbCanvasSize * 0.5)
+            let desiredFrame = CGRect(
+                x: refreshControl.bounds.midX - orbCanvasSize * 0.5,
+                y: centerY - orbCanvasSize * 0.5,
+                width: orbCanvasSize,
+                height: orbCanvasSize
+            )
+            if hostView.frame != desiredFrame {
+                hostView.frame = desiredFrame
+            }
+            refreshControl.bringSubviewToFront(hostView)
+
+            let pullDistance = max(0, max(refreshControl.bounds.height, -refreshControl.frame.origin.y))
+            let nextProgress = AntigravityPullToRefreshMetrics.progress(forPullDistance: pullDistance)
+            let activeRefreshing = refreshControl.isRefreshing
+            let nextVisible = activeRefreshing || pullDistance > 2.0
+
+            if !activeRefreshing && nextProgress >= 1.0 && !hasTriggeredThresholdHaptic {
+                hasTriggeredThresholdHaptic = true
+                AntigravityHaptics.lightImpact()
+            } else if !activeRefreshing && pullDistance <= 4.0 {
+                hasTriggeredThresholdHaptic = false
+            }
+
+            if visualState.isRefreshing != activeRefreshing {
+                visualState.isRefreshing = activeRefreshing
+            }
+            if visualState.isVisible != nextVisible {
+                visualState.isVisible = nextVisible
+            }
+            if abs(visualState.progress - nextProgress) > 0.005 {
+                visualState.progress = nextProgress
             }
         }
 
@@ -450,7 +526,7 @@ private struct AntigravityScrollViewPullToRefreshBridge: UIViewRepresentable {
     }
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(isEnabled: isEnabled, action: action)
+        Coordinator(isEnabled: isEnabled)
     }
 
     func makeUIView(context: Context) -> ProbeView {
@@ -467,7 +543,6 @@ private struct AntigravityScrollViewPullToRefreshBridge: UIViewRepresentable {
 
     func updateUIView(_ uiView: ProbeView, context: Context) {
         context.coordinator.isEnabled = isEnabled
-        context.coordinator.action = action
         context.coordinator.sync(from: uiView)
     }
 
@@ -479,22 +554,15 @@ private struct AntigravityScrollViewPullToRefreshBridge: UIViewRepresentable {
 #endif
 
 public extension View {
-    /// Attaches the platform-native `AntigravityRefreshControl` (Liquid Glass on iOS 26+, frosted
-    /// material on iOS 18–25) to the enclosing `ScrollView` instead of the legacy system spinner.
-    /// Apply inside the `ScrollView`'s content container so the probe locates the enclosing `UIScrollView`.
+    /// Applies SwiftUI's native `.refreshable` trigger directly onto a `ScrollView` when `isEnabled`
+    /// is true so iOS 18–26 `HostingScrollView` owns the `UIRefreshControl` lifecycle reliably.
+    /// Pair with `.antigravityPullToRefreshStyle(isEnabled:)` inside the `ScrollView` content to
+    /// skin the native `UIRefreshControl` with `AntigravityPullToRefreshOrbView`.
     @ViewBuilder
-    func antigravityPullToRefresh(
+    func antigravityRefreshable(
         isEnabled: Bool = true,
         action: @escaping @MainActor () async -> Void
     ) -> some View {
-        #if canImport(UIKit) && os(iOS)
-        self.background(
-            AntigravityScrollViewPullToRefreshBridge(
-                isEnabled: isEnabled,
-                action: action
-            )
-        )
-        #else
         if isEnabled {
             self.refreshable {
                 await action()
@@ -502,6 +570,19 @@ public extension View {
         } else {
             self
         }
+    }
+
+    /// Skins the enclosing `ScrollView`'s native `.refreshable` `UIRefreshControl` with
+    /// `AntigravityPullToRefreshOrbView` (Liquid Glass on iOS 26+, frosted material on iOS 18–25).
+    /// Apply inside the `ScrollView`'s content container.
+    @ViewBuilder
+    func antigravityPullToRefreshStyle(isEnabled: Bool = true) -> some View {
+        #if canImport(UIKit) && os(iOS)
+        self.background(
+            AntigravityScrollViewRefreshSkinBridge(isEnabled: isEnabled)
+        )
+        #else
+        self
         #endif
     }
 }

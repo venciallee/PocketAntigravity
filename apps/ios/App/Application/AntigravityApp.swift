@@ -35,6 +35,12 @@ public struct AntigravityApp: App {
             initialStore.activeRoute = .pairingSettings
             initialStore.isInitialSessionCheckComplete = true
         } else {
+            if ProcessInfo.processInfo.environment["ANTIGRAVITY_UITEST_RESET_STATE"] == "1" {
+                let defaults = UserDefaults.standard
+                defaults.removeObject(forKey: "antigravity.ios.composerDrafts.v1")
+                defaults.removeObject(forKey: "antigravity.ios.selectedProjectByScope.v1")
+                defaults.removeObject(forKey: "antigravity.kmp.composerDrafts.v1")
+            }
             initialStore = AntigravitySessionStore.makeLiveStore()
             Self.attachLiveWebKitCookieBridge(to: initialStore)
             initialStore.prepareFastLaunchSessionState()

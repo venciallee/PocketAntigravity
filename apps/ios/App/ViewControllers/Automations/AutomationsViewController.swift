@@ -121,11 +121,12 @@ public struct AutomationsViewController: View {
             .padding(.horizontal, 16)
             .padding(.top, 6)
             .padding(.bottom, 28)
-            .antigravityPullToRefresh {
-                await store.reconnectNow(userInitiated: true, includeAutomations: true)
-            }
+            .antigravityPullToRefreshStyle()
         }
         .scrollBounceBehavior(.always, axes: .vertical)
+        .antigravityRefreshable {
+            await store.reconnectNow(userInitiated: true, includeAutomations: true)
+        }
         .background(AntigravityTheme.canvasObsidian.ignoresSafeArea())
         .task {
             guard isLiveMode else { return }

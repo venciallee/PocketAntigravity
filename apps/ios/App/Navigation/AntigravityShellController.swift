@@ -1549,6 +1549,8 @@ private struct SidebarDrawerOverlayMountHost<PanelContent: View>: View {
                         )
                     }
                     .ignoresSafeArea(.keyboard, edges: .bottom)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("sidebar-drawer-panel")
                     .modifier(
                         SidebarDrawerPanelSlideModifier(
                             store: store,
@@ -1557,8 +1559,6 @@ private struct SidebarDrawerOverlayMountHost<PanelContent: View>: View {
                             layoutDirection: layoutDirection
                         )
                     )
-                    .accessibilityElement(children: .contain)
-                    .accessibilityIdentifier("sidebar-drawer-panel")
                     .zIndex(50)
             }
         }

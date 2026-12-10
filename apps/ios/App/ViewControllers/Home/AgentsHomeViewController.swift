@@ -1699,6 +1699,7 @@ public struct AgentsSidebarDrawerView: View {
                     dismissDrawer()
                 }
                 .accessibilityIdentifier("sidebar-drawer-scrim")
+                .accessibilityHidden(clampedProgress <= 0.01)
 
                 // Left Sidebar Drawer Panel — full-height edge-to-edge straight edge (iOS HIG)
                 AgentsSidebarDrawerPanelView(
@@ -1745,6 +1746,7 @@ public struct AgentsSidebarDrawerView: View {
                 .allowsHitTesting(clampedProgress > 0.01)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("sidebar-drawer-panel")
+                .accessibilityHidden(clampedProgress <= 0.01)
             }
         }
         .ignoresSafeArea(.keyboard, edges: .bottom)
@@ -2846,13 +2848,14 @@ public struct AgentsSidebarDrawerPanelView: View {
                 }
                 .padding(.bottom, 16)
                 .coordinateSpace(name: Self.drawerContentCoordinateSpace)
-                .antigravityPullToRefresh(isEnabled: usesLiveData && store.hasPairedBackend) {
-                    guard usesLiveData, store.hasPairedBackend else { return }
-                    if store.isLiveBackendConnected || store.isCloudOnline {
-                        _ = await store.refreshConversationsForHostScope(store.selectedHostScope, forceFullSync: true)
-                    } else {
-                        await store.reconnectNow(userInitiated: true)
-                    }
+                .antigravityPullToRefreshStyle(isEnabled: usesLiveData && store.hasPairedBackend)
+            }
+            .antigravityRefreshable(isEnabled: usesLiveData && store.hasPairedBackend) {
+                guard usesLiveData, store.hasPairedBackend else { return }
+                if store.isLiveBackendConnected || store.isCloudOnline {
+                    _ = await store.refreshConversationsForHostScope(store.selectedHostScope, forceFullSync: true)
+                } else {
+                    await store.reconnectNow(userInitiated: true)
                 }
             }
             .id(drawerScrollResetKey)
