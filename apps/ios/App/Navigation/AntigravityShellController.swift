@@ -1531,6 +1531,7 @@ private struct SidebarDrawerOverlayMountHost<PanelContent: View>: View {
                 SidebarDrawerScrimView(
                     store: store,
                     motion: motion,
+                    drawerWidth: drawerWidth,
                     colorScheme: colorScheme,
                     designProfile: designProfile,
                     onTapScrim: onTapScrim
@@ -1566,6 +1567,7 @@ private struct SidebarDrawerOverlayMountHost<PanelContent: View>: View {
 private struct SidebarDrawerScrimView: View {
     let store: AntigravitySessionStore
     let motion: SidebarDrawerMotionState
+    let drawerWidth: CGFloat
     let colorScheme: ColorScheme
     let designProfile: AntigravityDesignProfile
     let onTapScrim: () -> Void
@@ -1575,13 +1577,27 @@ private struct SidebarDrawerScrimView: View {
             let clampedProgress = min(max(motion.progress, 0.0), 1.0)
             let isInteractive = (store.isSidebarPresented || motion.isDragging)
                 && clampedProgress > 0.01
-            Color.black.opacity(designProfile.drawerScrimOpacity(for: colorScheme))
-                .ignoresSafeArea()
-                .opacity(clampedProgress)
-                .contentShape(Rectangle())
+            ZStack(alignment: .trailing) {
+                Color.black.opacity(designProfile.drawerScrimOpacity(for: colorScheme))
+                    .ignoresSafeArea()
+                    .opacity(clampedProgress)
+                    .allowsHitTesting(false)
+
+                // Expose the tappable dismiss Button strictly across the visible trailing strip
+                // outside `drawerWidth` so both user taps and VoiceOver/XCUITest scrim taps never
+                // land underneath the drawer panel or get ignored by Color.onTapGesture.
+                Button(action: onTapScrim) {
+                    Color.clear
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
                 .allowsHitTesting(isInteractive)
-                .onTapGesture(perform: onTapScrim)
+                .accessibilityLabel("Close sidebar")
                 .accessibilityIdentifier("sidebar-drawer-scrim")
+                .padding(.leading, drawerWidth)
+                .ignoresSafeArea()
+            }
         }
     }
 }

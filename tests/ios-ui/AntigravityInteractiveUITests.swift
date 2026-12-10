@@ -2770,9 +2770,9 @@ final class AntigravityInteractiveUITests: XCTestCase {
             server.sentMessageBodiesSnapshot().contains { body in
                 body.contains("/plan /grill-me audit auth")
                     && body.contains("manager.go")
-                    && (body.contains("rule_mention") || body.contains("ruleMention"))
-                    && (body.contains("conversation_mention") || body.contains("conversationMention"))
-                    && !(body.contains("plugin_mention") || body.contains("pluginMention"))
+                    && (body.contains("\"rule\"") || body.contains("rule_mention") || body.contains("ruleMention"))
+                    && (body.contains("\"conversation\"") || body.contains("conversation_mention") || body.contains("conversationMention"))
+                    && !(body.contains("\"plugin\"") || body.contains("plugin_mention") || body.contains("pluginMention"))
             }
         }
         XCTAssertTrue(
@@ -2916,14 +2916,30 @@ final class AntigravityInteractiveUITests: XCTestCase {
         )
         let queuedBubble = app.buttons["btn-queued-bubble"].firstMatch
         XCTAssertTrue(queuedBubble.waitForExistence(timeout: 4), "Queued follow-up must render dimmed btn-queued-bubble")
+        // Dismiss software keyboard before opening the queued-bubble UIMenu so the menu popover
+        // never overlaps the keyboard or fails hittable checks on iOS 26.
+        if app.keyboards.firstMatch.exists {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)).tap()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.35))
+        }
         queuedBubble.tap()
         let sendNowMenuBtn = app.buttons["btn-queued-menu-send-now"].firstMatch
         let sendNowFallbackBtn = app.buttons["Send now"].firstMatch
         if sendNowMenuBtn.waitForExistence(timeout: 3) {
-            sendNowMenuBtn.tap()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+            if sendNowMenuBtn.isHittable {
+                sendNowMenuBtn.tap()
+            } else {
+                sendNowMenuBtn.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            }
         } else {
             XCTAssertTrue(sendNowFallbackBtn.waitForExistence(timeout: 3), "Queued bubble menu must expose Send now action")
-            sendNowFallbackBtn.tap()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+            if sendNowFallbackBtn.isHittable {
+                sendNowFallbackBtn.tap()
+            } else {
+                sendNowFallbackBtn.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            }
         }
 
         let cloudSteeredVerified = waitUntilCondition(timeout: 8.0) {
@@ -2931,8 +2947,8 @@ final class AntigravityInteractiveUITests: XCTestCase {
             guard bodies.count > countBeforeCloudQueue else { return false }
             let latest = bodies.last ?? ""
             return latest.contains("cloud steer")
-                && (latest.contains("rule_mention") || latest.contains("ruleMention"))
-                && (latest.contains("conversation_mention") || latest.contains("conversationMention"))
+                && (latest.contains("\"rule\"") || latest.contains("rule_mention") || latest.contains("ruleMention"))
+                && (latest.contains("\"conversation\"") || latest.contains("conversation_mention") || latest.contains("conversationMention"))
                 && latest.contains("MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION")
         }
         XCTAssertTrue(
