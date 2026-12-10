@@ -737,10 +737,35 @@ final class AntigravityInteractiveUITests: XCTestCase {
         app.launchEnvironment["ANTIGRAVITY_CSRF_TOKEN"] = "uitest-csrf-token"
         app.launchEnvironment["ANTIGRAVITY_HOST_NAME"] = hostName
         app.launchEnvironment["ANTIGRAVITY_UITEST_SKIP_TCC_PROMPT"] = "1"
+        app.launchEnvironment["ANTIGRAVITY_UITEST_RESET_STATE"] = "1"
         app.launchEnvironment["NO_PROXY"] = "127.0.0.1,localhost,::1"
         app.launchEnvironment["no_proxy"] = "127.0.0.1,localhost,::1"
         app.launch()
         return app
+    }
+
+    private func switchHomeHostScope(
+        in app: XCUIApplication,
+        toMenuItemTitle menuTitle: String,
+        expectedProjectScopeValue: String? = nil
+    ) {
+        let hostPill = app.buttons["host-switcher-pill"].firstMatch
+        XCTAssertTrue(hostPill.waitForExistence(timeout: 6), "Home host-switcher-pill must exist")
+        hostPill.tap()
+        let option = app.buttons[menuTitle].firstMatch
+        XCTAssertTrue(option.waitForExistence(timeout: 5), "Host switcher menu must expose '\(menuTitle)'")
+        option.tap()
+        if let expectedProjectScopeValue {
+            let projectSelector = app.descendants(matching: .any)["home-project-selector"].firstMatch
+            XCTAssertTrue(
+                waitUntilCondition(timeout: 6) {
+                    (projectSelector.value as? String) == expectedProjectScopeValue
+                },
+                "Home project selector must settle to scope '\(expectedProjectScopeValue)' after selecting '\(menuTitle)'"
+            )
+        } else {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.35))
+        }
     }
 
     private func dismissSpringboardAlerts(
@@ -1136,6 +1161,9 @@ final class AntigravityInteractiveUITests: XCTestCase {
                 RunLoop.current.run(until: Date().addingTimeInterval(0.25))
                 if scrollToBottomButton.exists { break }
             }
+            // Interactive timeline scroll dismisses the keyboard; re-focus composer before typing.
+            composerInput.tap()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
             composerInput.typeText("历史会话追问自动滚底验证")
             let chatSendBtn = app.buttons["composer-btn-send"]
             if chatSendBtn.waitForExistence(timeout: 3), chatSendBtn.isEnabled {
@@ -2533,9 +2561,14 @@ final class AntigravityInteractiveUITests: XCTestCase {
         // Wait for live GetCustomizationsCatalog hydration to populate workspace rules, skills & plugins
         RunLoop.current.run(until: Date().addingTimeInterval(0.6))
 
-        // 0. EmbeddedDesktopMockServer's newest session is Cloud (`cid-arch-research`), so Home initially selects
-        //    the Cloud project: verify Home Cloud Guard hides Plugins and skips SearchWorkspaceFiles, then switch
-        //    Home to local Desktop project `sample_app_ai` for full Local `/` & `@` E2E verification.
+        // 0. Switch Home host scope to Antigravity (Cloud) to verify Home Cloud Guard hides Plugins and
+        //    skips SearchWorkspaceFiles, then return to All Hosts and select local Desktop project
+        //    `sample_app_ai` for full Local `/` & `@` E2E verification.
+        switchHomeHostScope(
+            in: app,
+            toMenuItemTitle: "Antigravity (Cloud)",
+            expectedProjectScopeValue: "cloud"
+        )
         let searchCountOnCloudHomeBefore = server.searchWorkspaceFilesCount()
         composerInput.tap()
         RunLoop.current.run(until: Date().addingTimeInterval(0.35))
@@ -2551,6 +2584,7 @@ final class AntigravityInteractiveUITests: XCTestCase {
         )
         clearComposerText(composerInput)
 
+        switchHomeHostScope(in: app, toMenuItemTitle: "All Hosts (Cloud & Local)")
         let projectSelector = app.descendants(matching: .any)["home-project-selector"].firstMatch
         XCTAssertTrue(projectSelector.waitForExistence(timeout: 5))
         projectSelector.tap()
@@ -2651,16 +2685,14 @@ final class AntigravityInteractiveUITests: XCTestCase {
         permDone.tap()
         XCTAssertTrue(waitForNonExistence(permDone, timeout: 4))
 
-        // `/voice` from popup opens Voice Mode sheet
+        // Retired `/voice` shortcut must NOT appear in slash autocomplete (purged in PR #335)
         clearComposerText(composerInput)
         composerInput.typeText("/voi")
-        let voiceSlashRow = app.buttons["composer-slash-item-voice"].firstMatch
-        XCTAssertTrue(voiceSlashRow.waitForExistence(timeout: 4))
-        voiceSlashRow.tap()
-        let voiceSheet = app.descendants(matching: .any)["sheet_voice_mode"].firstMatch
-        XCTAssertTrue(voiceSheet.waitForExistence(timeout: 5), "Selecting /voice must open Voice Mode sheet")
-        app.buttons["btn_end_voice_mode"].firstMatch.tap()
-        XCTAssertTrue(waitForNonExistence(voiceSheet, timeout: 4))
+        RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+        XCTAssertFalse(
+            app.buttons["composer-slash-item-voice"].exists,
+            "Retired /voice command must not appear in slash autocomplete"
+        )
 
         // 3. Composable `/` chaining + combined `@` mention selection (Rule, File, Conversation, Plugin) + chip removal + Send
         clearComposerText(composerInput)
@@ -3252,8 +3284,13 @@ final class AntigravityInteractiveUITests: XCTestCase {
         XCTAssertTrue(heroGreeting.waitForExistence(timeout: 12))
         RunLoop.current.run(until: Date().addingTimeInterval(0.6))
 
-        // 0. EmbeddedDesktopMockServer defaults Home to the newest Cloud project (`cid-arch-research`):
-        //    verify Cloud Add Context shows Photos, Device Files, Mentions, Actions, Browser and HIDES Files/Folder/Drive.
+        // 0. Switch Home host scope to Antigravity (Cloud) to verify Cloud Add Context shows
+        //    Photos, Device Files, Mentions, Actions, Browser and HIDES Files/Folder/Drive.
+        switchHomeHostScope(
+            in: app,
+            toMenuItemTitle: "Antigravity (Cloud)",
+            expectedProjectScopeValue: "cloud"
+        )
         let addContextButton = app.descendants(matching: .any)["composer-btn-add-context"].firstMatch
         XCTAssertTrue(addContextButton.waitForExistence(timeout: 5))
         addContextButton.tap()
@@ -3272,7 +3309,8 @@ final class AntigravityInteractiveUITests: XCTestCase {
         closeAddContext.tap()
         XCTAssertTrue(waitForNonExistence(app.descendants(matching: .any)["add-context-live-menu"].firstMatch, timeout: 4))
 
-        // Switch Home to local Desktop project `sample_app_ai` for full Remote Control Add Context parity
+        // Switch Home back to All Hosts and select local Desktop project `sample_app_ai`
+        switchHomeHostScope(in: app, toMenuItemTitle: "All Hosts (Cloud & Local)")
         let projectSelector = app.descendants(matching: .any)["home-project-selector"].firstMatch
         XCTAssertTrue(projectSelector.waitForExistence(timeout: 5))
         projectSelector.tap()
@@ -3282,6 +3320,7 @@ final class AntigravityInteractiveUITests: XCTestCase {
         RunLoop.current.run(until: Date().addingTimeInterval(0.3))
 
         // 1. Open '+' Add Context live menu on Desktop and verify all Remote Control Web-parity items
+        //    (Drive stays hidden while the Google Drive plugin is unconfigured on the host; PR #337)
         addContextButton.tap()
         XCTAssertTrue(app.descendants(matching: .any)["add-context-live-menu"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["ctx-row-pick-photos"].exists)
@@ -3291,7 +3330,10 @@ final class AntigravityInteractiveUITests: XCTestCase {
         XCTAssertTrue(app.buttons["ctx-menu-mentions"].exists)
         XCTAssertTrue(app.buttons["ctx-menu-actions"].exists)
         XCTAssertTrue(app.buttons["ctx-menu-browser"].exists)
-        XCTAssertTrue(app.buttons["ctx-menu-drive"].exists)
+        XCTAssertFalse(
+            app.buttons["ctx-menu-drive"].exists,
+            "Desktop Add Context must hide unconfigured Google Drive row when plugin is not enabled"
+        )
 
         // 2. Drill into Files -> live SearchWorkspaceFiles -> select manager.go -> Add to message
         app.buttons["ctx-menu-files"].tap()
@@ -3320,9 +3362,10 @@ final class AntigravityInteractiveUITests: XCTestCase {
         let mentionPopup = app.descendants(matching: .any)["composer-mention-popup"].firstMatch
         XCTAssertTrue(mentionPopup.waitForExistence(timeout: 6), "Tapping Mentions must open live floating @ mention popup")
         app.buttons["mention-filter-plugins"].firstMatch.tap()
-        XCTAssertTrue(
-            app.buttons["mention-row-google-drive"].waitForExistence(timeout: 4),
-            "Desktop @ mention popup must expose Google Drive integration row"
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        XCTAssertFalse(
+            app.buttons["mention-row-google-drive"].exists,
+            "Desktop @ mention popup must hide unconfigured Google Drive row when plugin is not enabled"
         )
         app.buttons["mention-filter-conversations"].firstMatch.tap()
         let convRow = app.buttons["mention-row-conv:cid-arch-research"].firstMatch
@@ -3359,31 +3402,31 @@ final class AntigravityInteractiveUITests: XCTestCase {
                     && body.contains("internal/tag/manager.go")
                     && body.contains("internal/tag/")
                     && body.contains("cid-arch-research")
-                    && (body.contains("conversation_mention") || body.contains("conversationMention"))
+                    && (body.contains("\"conversation\"")
+                        || body.contains("conversation_mention")
+                        || body.contains("conversationMention"))
             }
         }
         XCTAssertTrue(
             sentVerified,
-            "Sending with Add Context chips must dispatch /browser + /plan + file + folder + conversation_mention, got: \(server.sentMessageBodiesSnapshot())"
+            "Sending with Add Context chips must dispatch /browser + /plan + file + folder + conversation mention, got: \(server.sentMessageBodiesSnapshot())"
         )
 
-        // 7. Tap Drive [Set up] in Chat -> navigates cleanly to Global Customizations and Back returns to Chat
+        // 7. Inside Chat: Add Context live menu opens cleanly and keeps Drive hidden while unconfigured (PR #337)
         let chatAddContext = app.descendants(matching: .any)["composer-btn-add-context"].firstMatch
         XCTAssertTrue(chatAddContext.waitForExistence(timeout: 6))
         chatAddContext.tap()
-        let driveRow = app.buttons["ctx-menu-drive"].firstMatch
-        XCTAssertTrue(driveRow.waitForExistence(timeout: 5))
-        driveRow.tap()
         XCTAssertTrue(
-            waitForTextContaining("Customizations", in: app, timeout: 6) || waitForTextContaining("自定义", in: app, timeout: 6),
-            "Tapping Drive [Set up] must navigate to Global Customizations"
+            app.descendants(matching: .any)["add-context-live-menu"].waitForExistence(timeout: 5),
+            "Tapping '+' in Chat must open Add Context live menu"
         )
-        let backButton = app.buttons["btn-back"].firstMatch
-        XCTAssertTrue(backButton.waitForExistence(timeout: 5), "Global Customizations must expose back button")
-        backButton.tap()
-        XCTAssertTrue(
-            chatAddContext.waitForExistence(timeout: 6),
-            "Returning from Global Customizations opened inside Chat must restore the active Chat screen"
+        XCTAssertFalse(
+            app.buttons["ctx-menu-drive"].exists,
+            "Chat Add Context must keep Drive hidden while Google Drive plugin is unconfigured"
         )
+        let closeChatAddContext = app.buttons["btn-close-add-context"].firstMatch
+        XCTAssertTrue(closeChatAddContext.waitForExistence(timeout: 4))
+        closeChatAddContext.tap()
+        XCTAssertTrue(waitForNonExistence(app.descendants(matching: .any)["add-context-live-menu"].firstMatch, timeout: 4))
     }
 }
