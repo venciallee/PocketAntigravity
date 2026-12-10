@@ -764,7 +764,19 @@ final class AntigravityInteractiveUITests: XCTestCase {
                 "Home project selector must settle to scope '\(expectedProjectScopeValue)' after selecting '\(menuTitle)'"
             )
         } else {
-            RunLoop.current.run(until: Date().addingTimeInterval(0.35))
+            RunLoop.current.run(until: Date().addingTimeInterval(0.45))
+        }
+    }
+
+    private func focusComposerInput(_ input: XCUIElement, in app: XCUIApplication) {
+        for _ in 0..<3 {
+            input.tap()
+            if waitUntilCondition(timeout: 1.5, predicate: {
+                app.keyboards.firstMatch.exists && app.keyboards.firstMatch.frame.height > 40
+            }) {
+                return
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
         }
     }
 
@@ -2570,8 +2582,7 @@ final class AntigravityInteractiveUITests: XCTestCase {
             expectedProjectScopeValue: "cloud"
         )
         let searchCountOnCloudHomeBefore = server.searchWorkspaceFilesCount()
-        composerInput.tap()
-        RunLoop.current.run(until: Date().addingTimeInterval(0.35))
+        focusComposerInput(composerInput, in: app)
         composerInput.typeText("@")
         XCTAssertTrue(mentionPopup.waitForExistence(timeout: 5), "Typing '@' on Cloud Home must open mention popup")
         XCTAssertTrue(app.buttons["mention-filter-rules"].waitForExistence(timeout: 4))
@@ -2594,8 +2605,7 @@ final class AntigravityInteractiveUITests: XCTestCase {
         RunLoop.current.run(until: Date().addingTimeInterval(0.3))
 
         // 1. Home bare `/` floats above branch selector, shows Actions + enabled custom Skill, hides disabled skill & /compact & /new
-        composerInput.tap()
-        RunLoop.current.run(until: Date().addingTimeInterval(0.35))
+        focusComposerInput(composerInput, in: app)
         let softwareKeyboard = app.keyboards.firstMatch
         if softwareKeyboard.exists && softwareKeyboard.frame.height > 80 {
             XCTAssertLessThanOrEqual(

@@ -1549,8 +1549,6 @@ private struct SidebarDrawerOverlayMountHost<PanelContent: View>: View {
                         )
                     }
                     .ignoresSafeArea(.keyboard, edges: .bottom)
-                    .accessibilityElement(children: .contain)
-                    .accessibilityIdentifier("sidebar-drawer-panel")
                     .modifier(
                         SidebarDrawerPanelSlideModifier(
                             store: store,
@@ -1573,18 +1571,18 @@ private struct SidebarDrawerScrimView: View {
     let onTapScrim: () -> Void
 
     var body: some View {
-        let clampedProgress = min(max(motion.progress, 0.0), 1.0)
-        let isInteractive = !motion.isSettledClosed
-            && (store.isSidebarPresented || motion.isDragging)
-            && clampedProgress > 0.01
-        Color.black.opacity(designProfile.drawerScrimOpacity(for: colorScheme))
-            .ignoresSafeArea()
-            .opacity(motion.isSettledClosed ? 0.0 : clampedProgress)
-            .contentShape(Rectangle())
-            .allowsHitTesting(isInteractive)
-            .accessibilityHidden(motion.isSettledClosed)
-            .onTapGesture(perform: onTapScrim)
-            .accessibilityIdentifier("sidebar-drawer-scrim")
+        if !motion.isSettledClosed {
+            let clampedProgress = min(max(motion.progress, 0.0), 1.0)
+            let isInteractive = (store.isSidebarPresented || motion.isDragging)
+                && clampedProgress > 0.01
+            Color.black.opacity(designProfile.drawerScrimOpacity(for: colorScheme))
+                .ignoresSafeArea()
+                .opacity(clampedProgress)
+                .contentShape(Rectangle())
+                .allowsHitTesting(isInteractive)
+                .onTapGesture(perform: onTapScrim)
+                .accessibilityIdentifier("sidebar-drawer-scrim")
+        }
     }
 }
 
@@ -1639,6 +1637,8 @@ private struct SidebarDrawerPanelSlideModifier: ViewModifier {
             .modifier(VisualHorizontalSlideModifier(offsetX: dragOffsetX))
             .opacity(motion.isSettledClosed ? 0.0 : 1.0)
             .allowsHitTesting(isInteractive)
+            .accessibilityElement(children: motion.isSettledClosed ? .ignore : .contain)
+            .accessibilityIdentifier(motion.isSettledClosed ? "" : "sidebar-drawer-panel")
             .accessibilityHidden(motion.isSettledClosed)
     }
 }
