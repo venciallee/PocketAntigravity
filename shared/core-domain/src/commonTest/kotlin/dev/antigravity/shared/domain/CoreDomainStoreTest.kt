@@ -10453,6 +10453,19 @@ class CoreDomainStoreTest {
                 assertEquals(0, full.first().stepIndex)
                 assertEquals(101, full.last().stepIndex)
                 assertTrue(0 in offsetMutex.withLock { requestedOffsets.toList() })
+
+                // 4. Soft-TTL SWR revalidation (e.g. after foreground resume) runs lightweight incremental
+                // binary delta (offset = 101) without forcing a stepOffset = 0 full reload.
+                offsetMutex.withLock {
+                    serverStepCount = 103
+                    requestedOffsets.clear()
+                }
+                coordinator.chatStore.markAllFreshnessStaleForRevalidation()
+                val revalidated = coordinator.syncSteps(cascadeId = cid, knownStepCount = 102)
+                assertEquals(103, revalidated.size)
+                assertEquals("Reply #102", revalidated.last().plannerResponse?.response)
+                assertEquals(listOf(101), offsetMutex.withLock { requestedOffsets.toList() })
+                assertFalse(coordinator.chatState.value.isLoadingSteps)
             } finally {
                 coordinator.close()
             }

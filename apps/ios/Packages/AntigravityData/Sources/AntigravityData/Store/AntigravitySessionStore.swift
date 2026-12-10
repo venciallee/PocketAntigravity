@@ -1000,6 +1000,8 @@ public final class AntigravitySessionStore {
     }
 
     @ObservationIgnored internal var syncedStepsMarkerByCascadeId: [String: (stepCount: Int, updatedAt: Date)] = [:]
+    @ObservationIgnored internal var stepCacheValidatedAtByCascadeId: [String: Date] = [:]
+    internal var stepCacheSoftTtlSeconds: TimeInterval = 120.0
     @ObservationIgnored internal var pendingOptimisticTurnsByCascadeId: [String: [PendingOptimisticUserTurn]] = [:]
     @ObservationIgnored internal var confirmedServerStepsByCascadeId: [String: [CascadeStep]] = [:]
     @ObservationIgnored internal var inFlightSwiftOutboxIds: Set<UUID> = []
@@ -1916,6 +1918,7 @@ public final class AntigravitySessionStore {
                     stepCount: self.summaries[sumIdx].stepCount,
                     updatedAt: self.summaries[sumIdx].updatedAt
                 )
+                self.stepCacheValidatedAtByCascadeId[cid] = Date()
             }
             let belongsToActiveHost = !self.summaries[sumIdx].isCloud && (
                 self.summaries[sumIdx].originInstanceUuid == nil

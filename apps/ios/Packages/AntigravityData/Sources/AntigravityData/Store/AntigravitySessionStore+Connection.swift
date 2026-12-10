@@ -2048,6 +2048,9 @@ extension AntigravitySessionStore {
         let backgroundElapsed = lastBackgroundedAt.map { Date().timeIntervalSince($0) } ?? .infinity
         lastBackgroundedAt = nil
         isNetworkingSuspended = false
+        if backgroundElapsed >= 15.0 {
+            markAllStepCachesStaleForRevalidation()
+        }
         recordConnectionDiagnostic(code: "fg-resume", detail: "Resuming foreground networking (wasSuspended=\(wasSuspended))")
         startNetworkPathMonitoringIfNeeded()
 

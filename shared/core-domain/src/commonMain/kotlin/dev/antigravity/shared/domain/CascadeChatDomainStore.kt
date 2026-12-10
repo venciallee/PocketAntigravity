@@ -244,7 +244,10 @@ public class CascadeChatDomainStore(
     private data class SyncedTrajectoryMarker(
         val stepCount: Int,
         val summaryUpdatedAtEpochMs: Long,
+        val validatedAtEpochMs: Long = currentTimeMillis(),
     )
+
+    internal var stepCacheSoftTtlMs: Long = DEFAULT_STEP_CACHE_SOFT_TTL_MS
 
     private data class PendingOptimisticUserTurn(
         val id: String,
@@ -1393,6 +1396,22 @@ public class CascadeChatDomainStore(
         }
     }
 
+    /**
+     * Marks all in-session trajectory markers stale for Stale-While-Revalidate (SWR) without
+     * discarding cached messages. Called on app foreground resume so the next entry into any
+     * cached conversation paints in 0ms while silently running a lightweight incremental delta
+     * check against the server.
+     */
+    public fun markAllFreshnessStaleForRevalidation() {
+        syncedMarkersByCascadeId.update { prev ->
+            if (prev.isEmpty()) {
+                prev
+            } else {
+                prev.mapValues { (_, marker) -> marker.copy(validatedAtEpochMs = 0L) }
+            }
+        }
+    }
+
     private suspend fun executeCoalescedStepFetch(
         cascadeId: String,
         forceNewRequest: Boolean = false,
@@ -1819,13 +1838,18 @@ public class CascadeChatDomainStore(
             !hasActiveOrPendingSteps(existingSteps) &&
             !hasUnansweredUserTurn
         ) {
+            val nowMs = currentTimeMillis()
             val updatedAtUnchanged = marker == null ||
                 summaryUpdatedAtEpochMs <= 0L ||
                 marker.summaryUpdatedAtEpochMs >= summaryUpdatedAtEpochMs
-            if (updatedAtUnchanged) {
+            val withinSoftTtl = marker == null ||
+                stepCacheSoftTtlMs <= 0L ||
+                (nowMs - marker.validatedAtEpochMs) < stepCacheSoftTtlMs
+            if (updatedAtUnchanged && withinSoftTtl) {
                 val nextMarker = SyncedTrajectoryMarker(
                     stepCount = maxOf(knownStepCount, existingExtent),
                     summaryUpdatedAtEpochMs = maxOf(marker?.summaryUpdatedAtEpochMs ?: 0L, summaryUpdatedAtEpochMs),
+                    validatedAtEpochMs = marker?.validatedAtEpochMs ?: nowMs,
                 )
                 syncedMarkersByCascadeId.update { it + (cascadeId to nextMarker) }
                 _state.update {
@@ -3951,6 +3975,7 @@ public class CascadeChatDomainStore(
     }
 
     public companion object {
+        public const val DEFAULT_STEP_CACHE_SOFT_TTL_MS: Long = 120_000L
         internal const val KEY_COMPOSER_DRAFTS: String = "antigravity.kmp.composerDrafts.v1"
         internal const val MAX_PERSISTED_CONVERSATION_DRAFTS: Int = 50
         internal const val MAX_PERSISTED_DRAFT_CHARS: Int = 16_000

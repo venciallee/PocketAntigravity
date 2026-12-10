@@ -2460,14 +2460,16 @@ public class AntigravityCoreCoordinator(
                             knownStepCount = currentSummary?.stepCount ?: 0,
                             isCloud = resolvedIsCloud,
                             instanceUuidOverride = targetUuid,
-                            forceRefresh = isRunning,
+                            forceRefresh = false,
+                            bypassIdleCache = true,
+                            preferTailOnly = true,
                         )
                         if (synced.isNotEmpty()) {
                             _liveChatUpdates.tryEmit(
                                 AgentStateLiveUpdate(
                                     cascadeId = cascadeId,
                                     steps = synced,
-                                    totalLength = synced.size,
+                                    totalLength = CascadeStep.coveredStepExtent(synced),
                                     runStatus = derivedTerminalRunStatus(synced),
                                     isSnapshotComplete = true,
                                 )
@@ -6538,6 +6540,9 @@ public class AntigravityCoreCoordinator(
         markLiveTasksAcknowledged()
         connectionStore.onForeground()
         if (isVerificationMode) return
+        if (backgroundElapsedMs >= 15_000L) {
+            chatStore.markAllFreshnessStaleForRevalidation()
+        }
         try {
             hydratePersistedDeliveryState()
         } catch (c: CancellationException) {

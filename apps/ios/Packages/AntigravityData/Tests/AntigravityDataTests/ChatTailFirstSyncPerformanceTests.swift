@@ -364,4 +364,223 @@ final class ChatTailFirstSyncPerformanceTests: XCTestCase {
             "Renderable tail slice must clear isLoadingSteps immediately even when the tail contains no USER_INPUT"
         )
     }
+
+    func testHardDiskStepCacheTtlPurgesExpiredFilesWhilePreservingFreshOnes() async throws {
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pocketion-ttl-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let cidExpired = "ttl-expired-chat"
+        let cidFresh = "ttl-fresh-chat"
+        let writer = LocalProjectionStore(
+            storageDirectory: tempRoot,
+            maxStepCacheAgeSeconds: 60.0
+        )
+        let sampleSteps = [
+            CascadeStep(cascadeId: cidExpired, stepIndex: 0, type: .userInput, status: .done, userInput: "Old prompt"),
+            CascadeStep(cascadeId: cidExpired, stepIndex: 1, type: .plannerResponse, status: .done, plannerResponse: PlannerResponsePayload(response: "Old reply"))
+        ]
+        await writer.saveProjectedSteps(sampleSteps, for: cidExpired)
+        await writer.saveProjectedSteps(sampleSteps, for: cidFresh)
+
+        // Backdate the expired step file past the 60s TTL.
+        let expiredFile = tempRoot
+            .appendingPathComponent("AntigravityProjections", isDirectory: true)
+            .appendingPathComponent("steps_\(cidExpired).json")
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date().addingTimeInterval(-120.0)],
+            ofItemAtPath: expiredFile.path
+        )
+
+        let reader = LocalProjectionStore(
+            storageDirectory: tempRoot,
+            maxStepCacheAgeSeconds: 60.0
+        )
+        let loadedExpired = await reader.loadProjectedSteps(cascadeId: cidExpired)
+        let loadedFresh = await reader.loadProjectedSteps(cascadeId: cidFresh)
+        XCTAssertTrue(loadedExpired.isEmpty, "Expired disk step cache file must be purged on load")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: expiredFile.path), "Expired step cache file must be removed from disk")
+        XCTAssertEqual(loadedFresh.count, 2, "Fresh disk step cache file must still load intact")
+    }
+
+    @MainActor
+    func testSoftTtlSwrRevalidatesViaIncrementalDeltaWithoutBlockingSpinner() async throws {
+        let cid = "swr-revalidate-tail-1"
+        let engine = DeltaRecordingKmpEngine()
+        let store = AntigravitySessionStore.makeESDDVerificationStore()
+        store.isVerificationMode = false
+        store.hasPairedBackend = true
+        store.isLiveBackendConnected = true
+        store.isDeviceNetworkReachable = true
+        store.kmpEngine = engine
+        store.stepCacheSoftTtlSeconds = 120.0
+        store.activeHost = RemoteHostInstance(
+            instanceId: "inst-demo-mac",
+            hostname: "Dev Mac",
+            version: "2.36.0",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/inst-demo-mac")!,
+            isOnline: true
+        )
+        store.availableRelayInstances = [
+            RelayInstanceInfo(uuid: "inst-demo-mac", name: "Dev Mac", version: "2.36.0", status: .connected)
+        ]
+        let summaryUpdated = Date(timeIntervalSince1970: 1_750_000_000)
+        store.summaries = [
+            CascadeSummary(
+                cascadeId: cid,
+                title: "SWR Revalidate Session",
+                projectSlug: "demo",
+                workspaceUri: "file:///Users/dev/demo",
+                status: .done,
+                stepCount: 100,
+                updatedAt: summaryUpdated,
+                originInstanceUuid: "inst-demo-mac",
+                originHostName: "Dev Mac",
+                hasResolvedTitle: true
+            )
+        ]
+        let cachedTail = (52..<100).map { idx in
+            CascadeStep(
+                cascadeId: cid,
+                stepIndex: idx,
+                type: .plannerResponse,
+                status: .done,
+                plannerResponse: PlannerResponsePayload(response: "Reply #\(idx)")
+            )
+        }
+        store.stepsByCascadeId[cid] = cachedTail
+        store.confirmedServerStepsByCascadeId[cid] = cachedTail
+        store.syncedStepsMarkerByCascadeId[cid] = (stepCount: 100, updatedAt: summaryUpdated)
+        store.stepCacheValidatedAtByCascadeId[cid] = Date()
+
+        // 1. Fresh within 120s soft TTL -> 0-RTT fast-path
+        XCTAssertTrue(store.isIdleCachedTrajectoryFresh(cascadeId: cid, cachedSteps: cachedTail, summary: store.summaries.first))
+
+        // 2. Mark stale (simulates foreground resume or >120s elapsed) -> SWR triggers incremental delta with isLoadingSteps=false
+        store.markAllStepCachesStaleForRevalidation()
+        XCTAssertFalse(store.isIdleCachedTrajectoryFresh(cascadeId: cid, cachedSteps: cachedTail, summary: store.summaries.first))
+
+        let updatedDelta = [
+            CascadeStep(
+                cascadeId: cid,
+                stepIndex: 99,
+                type: .plannerResponse,
+                status: .done,
+                plannerResponse: PlannerResponsePayload(response: "Reply #99")
+            ),
+            CascadeStep(
+                cascadeId: cid,
+                stepIndex: 100,
+                type: .plannerResponse,
+                status: .done,
+                plannerResponse: PlannerResponsePayload(response: "Server-verified fresh reply #100")
+            )
+        ]
+        await engine.configure(delta: updatedDelta, full: [])
+
+        store.activeCascadeId = cid
+        store.activeRoute = .cascadeChat(cid)
+        store.syncStepsForCascade(cid, pollUntilIdle: false, forceRefresh: false)
+        XCTAssertFalse(store.isLoadingSteps, "SWR revalidation on cached chat must not show blocking spinner")
+
+        for _ in 0..<80 where (store.stepsByCascadeId[cid]?.last?.stepIndex ?? 0) < 100 {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let deltas = await engine.deltaRequests
+        let fullForces = await engine.forceSyncRequests
+        XCTAssertEqual(deltas.count, 1, "SWR must revalidate via lightweight incremental binary delta")
+        XCTAssertEqual(deltas.first?.startIndex, 99)
+        XCTAssertTrue(fullForces.isEmpty, "SWR must not fall back to full 0..N forceSyncSteps")
+        XCTAssertEqual(store.stepsByCascadeId[cid]?.last?.plannerResponse?.response, "Server-verified fresh reply #100")
+        XCTAssertTrue(
+            store.isIdleCachedTrajectoryFresh(cascadeId: cid, cachedSteps: store.stepsByCascadeId[cid] ?? [], summary: store.summaries.first),
+            "Validation timestamp must refresh after SWR completes"
+        )
+    }
+
+    @MainActor
+    func testBypassIdleCachePushWakeUsesIncrementalBinaryDeltaWithoutFullReload() async throws {
+        let cid = "push-wake-delta-1"
+        let engine = DeltaRecordingKmpEngine()
+        let store = AntigravitySessionStore.makeESDDVerificationStore()
+        store.isVerificationMode = false
+        store.hasPairedBackend = true
+        store.isLiveBackendConnected = true
+        store.isDeviceNetworkReachable = true
+        store.kmpEngine = engine
+        store.activeHost = RemoteHostInstance(
+            instanceId: "inst-demo-mac",
+            hostname: "Dev Mac",
+            version: "2.36.0",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/inst-demo-mac")!,
+            isOnline: true
+        )
+        store.availableRelayInstances = [
+            RelayInstanceInfo(uuid: "inst-demo-mac", name: "Dev Mac", version: "2.36.0", status: .connected)
+        ]
+        let summaryUpdated = Date(timeIntervalSince1970: 1_750_000_000)
+        store.summaries = [
+            CascadeSummary(
+                cascadeId: cid,
+                title: "Push Wake Session",
+                projectSlug: "demo",
+                workspaceUri: "file:///Users/dev/demo",
+                status: .done,
+                stepCount: 100,
+                updatedAt: summaryUpdated,
+                originInstanceUuid: "inst-demo-mac",
+                originHostName: "Dev Mac",
+                hasResolvedTitle: true
+            )
+        ]
+        let cachedTail = (52..<100).map { idx in
+            CascadeStep(
+                cascadeId: cid,
+                stepIndex: idx,
+                type: .plannerResponse,
+                status: .done,
+                plannerResponse: PlannerResponsePayload(response: "Reply #\(idx)")
+            )
+        }
+        store.stepsByCascadeId[cid] = cachedTail
+        store.confirmedServerStepsByCascadeId[cid] = cachedTail
+        store.syncedStepsMarkerByCascadeId[cid] = (stepCount: 100, updatedAt: summaryUpdated)
+        store.stepCacheValidatedAtByCascadeId[cid] = Date()
+
+        let pushedDelta = [
+            CascadeStep(
+                cascadeId: cid,
+                stepIndex: 99,
+                type: .plannerResponse,
+                status: .done,
+                plannerResponse: PlannerResponsePayload(response: "Reply #99")
+            ),
+            CascadeStep(
+                cascadeId: cid,
+                stepIndex: 100,
+                type: .plannerResponse,
+                status: .done,
+                plannerResponse: PlannerResponsePayload(response: "Live pushed reply #100")
+            )
+        ]
+        await engine.configure(delta: pushedDelta, full: [])
+
+        store.activeCascadeId = cid
+        store.activeRoute = .cascadeChat(cid)
+        // Simulate summary push / host online reconnect wake (bypasses 0-RTT cache without wiping local steps)
+        store.syncStepsForCascade(cid, pollUntilIdle: false, forceRefresh: false, bypassIdleCache: true)
+
+        for _ in 0..<80 where (store.stepsByCascadeId[cid]?.last?.stepIndex ?? 0) < 100 {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let deltas = await engine.deltaRequests
+        let fullForces = await engine.forceSyncRequests
+        XCTAssertEqual(deltas.count, 1, "Push wake with bypassIdleCache must use fast incremental binary delta")
+        XCTAssertEqual(deltas.first?.startIndex, 99)
+        XCTAssertTrue(fullForces.isEmpty, "Push wake must not fall back to full 0..N forceSyncSteps when delta succeeds")
+        XCTAssertEqual(store.stepsByCascadeId[cid]?.last?.plannerResponse?.response, "Live pushed reply #100")
+    }
 }

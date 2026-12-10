@@ -446,6 +446,7 @@ class AndroidProjectionStorage(
     context: Context,
     private val maxPersistedStepFiles: Int = DEFAULT_MAX_PERSISTED_STEP_FILES,
     private val maxPersistedStepsBytes: Long = DEFAULT_MAX_PERSISTED_STEPS_BYTES,
+    private val maxStepCacheAgeMs: Long = DEFAULT_MAX_STEP_CACHE_AGE_MS,
 ) : ProjectionStoragePort {
     private val projectionsDir: File = File(context.applicationContext.filesDir, "projections")
     private val effectiveMaxPersistedStepFiles: Int = maxPersistedStepFiles.coerceAtLeast(4)
@@ -539,9 +540,19 @@ class AndroidProjectionStorage(
         }
         val fileName = stepsFileName(cascadeId)
         return withContext(Dispatchers.IO) {
-            lockFor(fileName).withLock {
+            var expiredPurged = false
+            val loaded = lockFor(fileName).withLock {
                 synchronized(stepsCacheLock) {
                     stepsMemoryCache[cascadeId]?.let { return@withLock it }
+                }
+                val targetFile = resolveFile(fileName)
+                if (targetFile.exists() && maxStepCacheAgeMs > 0L) {
+                    val ageMs = System.currentTimeMillis() - targetFile.lastModified()
+                    if (ageMs > maxStepCacheAgeMs) {
+                        runCatching { targetFile.delete() }
+                        expiredPurged = true
+                        return@withLock emptyList()
+                    }
                 }
                 val raw = readText(fileName) ?: return@withLock emptyList()
                 val decoded = runCatching { PlatformJson.decodeFromString<List<CascadeStep>>(raw) }
@@ -554,6 +565,12 @@ class AndroidProjectionStorage(
                 }
                 decoded
             }
+            if (expiredPurged) {
+                stepsPruneLock.withLock {
+                    persistedStepFileBytesByName?.remove(fileName)
+                }
+            }
+            loaded
         }
     }
 
@@ -621,20 +638,29 @@ class AndroidProjectionStorage(
             val files = projectionsDir.listFiles { file ->
                 file.isFile && file.name.startsWith("steps_") && file.name.endsWith(".json")
             } ?: return@withLock
+            val nowMs = System.currentTimeMillis()
+            val survivingFiles = ArrayList<File>(files.size)
             val refreshed = HashMap<String, Long>(files.size)
             totalBytes = 0L
             for (file in files) {
+                val isExpired = maxStepCacheAgeMs > 0L &&
+                    file.name != protectingFileName &&
+                    (nowMs - file.lastModified()) > maxStepCacheAgeMs
+                if (isExpired && runCatching { file.delete() }.getOrDefault(false)) {
+                    continue
+                }
                 val len = file.length()
                 refreshed[file.name] = len
                 totalBytes += len
+                survivingFiles.add(file)
             }
-            remainingCount = files.size
+            remainingCount = survivingFiles.size
             if (remainingCount <= effectiveMaxPersistedStepFiles && totalBytes <= effectiveMaxPersistedStepsBytes) {
                 persistedStepFileBytesByName = refreshed
                 return@withLock
             }
 
-            val sortedOldestFirst = files.sortedWith(
+            val sortedOldestFirst = survivingFiles.sortedWith(
                 compareBy<File> { it.lastModified() }.thenBy { it.name },
             )
             for (file in sortedOldestFirst) {
@@ -790,6 +816,7 @@ class AndroidProjectionStorage(
         private const val MAX_CACHED_CONVERSATIONS = 48
         const val DEFAULT_MAX_PERSISTED_STEP_FILES = 80
         const val DEFAULT_MAX_PERSISTED_STEPS_BYTES = 40L * 1024L * 1024L
+        const val DEFAULT_MAX_STEP_CACHE_AGE_MS = 7L * 24L * 60L * 60L * 1000L
     }
 }
 
