@@ -2707,7 +2707,12 @@ public struct CascadeChatViewController: View {
                 // `•••` Overflow Menu (aligned with Antigravity Browser titlebar-more-actions + Overview)
                 Menu {
                     Button {
-                        store.presentedSheet = .conversationOverview
+                        // Defer sheet presentation past UIKit's UIMenu collapse animation on iOS 26
+                        // so presenting the modal never races with menu dismissal.
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .milliseconds(140))
+                            store.presentedSheet = .conversationOverview
+                        }
                     } label: {
                         Label(lang.t("Conversation Overview", "对话概览"), systemImage: "sidebar.right")
                     }

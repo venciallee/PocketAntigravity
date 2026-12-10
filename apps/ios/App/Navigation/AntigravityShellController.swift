@@ -1531,7 +1531,6 @@ private struct SidebarDrawerOverlayMountHost<PanelContent: View>: View {
                 SidebarDrawerScrimView(
                     store: store,
                     motion: motion,
-                    drawerWidth: drawerWidth,
                     colorScheme: colorScheme,
                     designProfile: designProfile,
                     onTapScrim: onTapScrim
@@ -1560,6 +1559,7 @@ private struct SidebarDrawerOverlayMountHost<PanelContent: View>: View {
                     )
                     .zIndex(50)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         }
     }
 }
@@ -1567,38 +1567,26 @@ private struct SidebarDrawerOverlayMountHost<PanelContent: View>: View {
 private struct SidebarDrawerScrimView: View {
     let store: AntigravitySessionStore
     let motion: SidebarDrawerMotionState
-    let drawerWidth: CGFloat
     let colorScheme: ColorScheme
     let designProfile: AntigravityDesignProfile
     let onTapScrim: () -> Void
 
     var body: some View {
-        if !motion.isSettledClosed {
-            let clampedProgress = min(max(motion.progress, 0.0), 1.0)
-            let isInteractive = (store.isSidebarPresented || motion.isDragging)
-                && clampedProgress > 0.01
-            ZStack(alignment: .trailing) {
-                Color.black.opacity(designProfile.drawerScrimOpacity(for: colorScheme))
-                    .ignoresSafeArea()
-                    .opacity(clampedProgress)
-                    .allowsHitTesting(false)
-
-                // Expose the tappable dismiss Button strictly across the visible trailing strip
-                // outside `drawerWidth` so both user taps and VoiceOver/XCUITest scrim taps never
-                // land underneath the drawer panel or get ignored by Color.onTapGesture.
-                Button(action: onTapScrim) {
-                    Color.clear
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .allowsHitTesting(isInteractive)
-                .accessibilityLabel("Close sidebar")
-                .accessibilityIdentifier("sidebar-drawer-scrim")
-                .padding(.leading, drawerWidth)
-                .ignoresSafeArea()
-            }
-        }
+        let clampedProgress = min(max(motion.progress, 0.0), 1.0)
+        let isInteractive = !motion.isSettledClosed
+            && (store.isSidebarPresented || motion.isDragging)
+            && clampedProgress > 0.01
+        // Keep the scrim permanently mounted while `motion.isMounted` is true (never conditionally
+        // omitted via `if !motion.isSettledClosed`) so the overlay `ZStack` keeps full-screen
+        // hit-test bounds from prewarm and `.onTapGesture` is never dropped when opening.
+        Color.black.opacity(designProfile.drawerScrimOpacity(for: colorScheme))
+            .ignoresSafeArea()
+            .opacity(motion.isSettledClosed ? 0.0 : clampedProgress)
+            .contentShape(Rectangle())
+            .allowsHitTesting(isInteractive)
+            .onTapGesture(perform: onTapScrim)
+            .accessibilityIdentifier(motion.isSettledClosed ? "" : "sidebar-drawer-scrim")
+            .accessibilityHidden(motion.isSettledClosed)
     }
 }
 
