@@ -6058,21 +6058,35 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("composer-pill-permissions").performClick()
         composeRule.onNodeWithTag("permissions-preset-popover").assertIsDisplayed()
         composeRule.onNodeWithTag("preset-option-auto").performClick()
-        composeRule.waitForIdle()
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodes(
+                hasTestTag("composer-pill-permissions").and(hasStateDescription("auto")),
+            ).fetchSemanticsNodes().isNotEmpty()
+        }
         composeRule.onNodeWithTag("composer-pill-permissions").assert(hasStateDescription("auto"))
         composeRule.onNodeWithContentDescription("Permissions Auto").assertIsDisplayed()
 
         // Switch to Turbo -> composer permissions trigger updates live
         composeRule.onNodeWithTag("composer-pill-permissions").performClick()
+        composeRule.onNodeWithTag("permissions-preset-popover").assertIsDisplayed()
         composeRule.onNodeWithTag("preset-option-turbo").performClick()
-        composeRule.waitForIdle()
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodes(
+                hasTestTag("composer-pill-permissions").and(hasStateDescription("turbo")),
+            ).fetchSemanticsNodes().isNotEmpty()
+        }
         composeRule.onNodeWithTag("composer-pill-permissions").assert(hasStateDescription("turbo"))
         composeRule.onNodeWithContentDescription("Permissions Turbo").assertIsDisplayed()
 
         // Switch to Request Review -> composer permissions trigger updates live
         composeRule.onNodeWithTag("composer-pill-permissions").performClick()
+        composeRule.onNodeWithTag("permissions-preset-popover").assertIsDisplayed()
         composeRule.onNodeWithTag("preset-option-request_review").performClick()
-        composeRule.waitForIdle()
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodes(
+                hasTestTag("composer-pill-permissions").and(hasStateDescription("request_review")),
+            ).fetchSemanticsNodes().isNotEmpty()
+        }
         composeRule.onNodeWithTag("composer-pill-permissions").assert(hasStateDescription("request_review"))
         composeRule.onNodeWithContentDescription("Permissions Request Review").assertIsDisplayed()
 

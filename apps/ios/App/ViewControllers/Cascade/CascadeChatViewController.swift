@@ -687,7 +687,6 @@ public struct CascadeChatViewController: View {
                 Spacer(minLength: 0)
                 Button {
                     guard !isLoading else { return }
-                    isAutoScrollPinnedToBottom = false
                     scrollBookkeeping.isAutoScrollPinnedSnapshot = false
                     store.isAutoScrollPinnedToBottom = false
                     store.loadFullHistoryForCascade(store.activeCascadeId)
@@ -714,7 +713,7 @@ public struct CascadeChatViewController: View {
                     .background(AntigravityTheme.surfaceElevated.opacity(0.9), in: Capsule())
                     .overlay(
                         Capsule()
-                            .stroke(AntigravityTheme.hairlineSubtle.opacity(0.65), lineWidth: 0.75)
+                            .stroke(AntigravityTheme.glassHairline.opacity(0.65), lineWidth: 0.75)
                     )
                 }
                 .buttonStyle(.plain)
@@ -1189,28 +1188,26 @@ public struct CascadeChatViewController: View {
                                         }
                                     },
                                     cellContent: { entry in
-                                        AnyView(
-                                            timelineCellView(
-                                                for: entry,
-                                                scrollProxy: scrollProxy,
-                                                allItemIds: allItemIds,
-                                                hiddenPrefixCount: hiddenPrefixCount,
-                                                firstRenderedItemId: renderedItems.first?.id
-                                            )
-                                            .environment(\.antigravityInspectArtifact) { uri in
-                                                inspectedArtifactURI = uri
-                                            }
-                                            .environment(\.antigravityOpenImagePreview) { presentation in
-                                                imagePreviewPresentation = presentation
-                                            }
-                                            .environment(\.antigravityShowDesktopOnlyLinkNotice) { kind in
-                                                desktopOnlyLinkNotice = kind
-                                            }
-                                            // `UIHostingConfiguration` cells don't inherit custom SwiftUI
-                                            // environment, so forward the Duo profile for the 720pt readable measure.
-                                            .antigravityReadableContentWidth()
-                                            .environment(\.antigravityDuoLayoutProfile, duoLayout)
+                                        timelineCellView(
+                                            for: entry,
+                                            scrollProxy: scrollProxy,
+                                            allItemIds: allItemIds,
+                                            hiddenPrefixCount: hiddenPrefixCount,
+                                            firstRenderedItemId: renderedItems.first?.id
                                         )
+                                        .environment(\.antigravityInspectArtifact) { uri in
+                                            inspectedArtifactURI = uri
+                                        }
+                                        .environment(\.antigravityOpenImagePreview) { presentation in
+                                            imagePreviewPresentation = presentation
+                                        }
+                                        .environment(\.antigravityShowDesktopOnlyLinkNotice) { kind in
+                                            desktopOnlyLinkNotice = kind
+                                        }
+                                        // `UIHostingConfiguration` cells don't inherit custom SwiftUI
+                                        // environment, so forward the Duo profile for the 720pt readable measure.
+                                        .antigravityReadableContentWidth()
+                                        .environment(\.antigravityDuoLayoutProfile, duoLayout)
                                     }
                                 )
                             } else {
@@ -3981,7 +3978,7 @@ private final class ChatTimelineViewController: UIViewController, UICollectionVi
     var onUserScrollingChanged: (@MainActor (Bool) -> Void)?
     var onAutoScrollPinnedChanged: (@MainActor (Bool) -> Void)?
     var onTriggerLoadOlder: (@MainActor (String?) -> Void)?
-    var cellContentBuilder: (@MainActor (ChatTimelineEntry) -> AnyView)?
+    var configureCell: (@MainActor (UICollectionViewCell, ChatTimelineEntry) -> Void)?
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -4020,17 +4017,11 @@ private final class ChatTimelineViewController: UIViewController, UICollectionVi
     }
 
     private func applyContentConfiguration(to cell: UICollectionViewCell, itemId: String) {
-        guard let entry = entriesById[itemId], let builder = cellContentBuilder else {
+        guard let entry = entriesById[itemId], let configureCell else {
             cell.contentConfiguration = nil
             return
         }
-        cell.backgroundConfiguration = UIBackgroundConfiguration.clear()
-        cell.contentConfiguration = UIHostingConfiguration {
-            builder(entry)
-                .id(entry.id)
-        }
-        .margins(.all, 0)
-        .background(Color.clear)
+        configureCell(cell, entry)
     }
 
     private static func makeLayout() -> UICollectionViewCompositionalLayout {
@@ -4508,7 +4499,7 @@ private final class ChatTimelineViewController: UIViewController, UICollectionVi
     }
 }
 
-private struct ChatTimelineCollectionView: UIViewControllerRepresentable {
+private struct ChatTimelineCollectionView<CellContent: View>: UIViewControllerRepresentable {
     let cascadeId: String
     let entries: [ChatTimelineEntry]
     let renderFingerprint: Int
@@ -4524,7 +4515,20 @@ private struct ChatTimelineCollectionView: UIViewControllerRepresentable {
     let onUserScrollingChanged: @MainActor (Bool) -> Void
     let onAutoScrollPinnedChanged: @MainActor (Bool) -> Void
     let onTriggerLoadOlder: @MainActor (String?) -> Void
-    let cellContent: @MainActor (ChatTimelineEntry) -> AnyView
+    @ViewBuilder let cellContent: @MainActor (ChatTimelineEntry) -> CellContent
+
+    private func makeCellConfigurator() -> @MainActor (UICollectionViewCell, ChatTimelineEntry) -> Void {
+        let builder = cellContent
+        return { cell, entry in
+            cell.backgroundConfiguration = UIBackgroundConfiguration.clear()
+            cell.contentConfiguration = UIHostingConfiguration {
+                builder(entry)
+                    .id(entry.id)
+            }
+            .margins(.all, 0)
+            .background(Color.clear)
+        }
+    }
 
     func makeUIViewController(context: Context) -> ChatTimelineViewController {
         let controller = ChatTimelineViewController()
@@ -4533,7 +4537,7 @@ private struct ChatTimelineCollectionView: UIViewControllerRepresentable {
         controller.onUserScrollingChanged = onUserScrollingChanged
         controller.onAutoScrollPinnedChanged = onAutoScrollPinnedChanged
         controller.onTriggerLoadOlder = onTriggerLoadOlder
-        controller.cellContentBuilder = cellContent
+        controller.configureCell = makeCellConfigurator()
         onAttachController(controller)
         return controller
     }
@@ -4544,7 +4548,7 @@ private struct ChatTimelineCollectionView: UIViewControllerRepresentable {
         uiViewController.onUserScrollingChanged = onUserScrollingChanged
         uiViewController.onAutoScrollPinnedChanged = onAutoScrollPinnedChanged
         uiViewController.onTriggerLoadOlder = onTriggerLoadOlder
-        uiViewController.cellContentBuilder = cellContent
+        uiViewController.configureCell = makeCellConfigurator()
         onAttachController(uiViewController)
         uiViewController.update(
             cascadeId: cascadeId,
@@ -4565,7 +4569,7 @@ private struct ChatTimelineCollectionView: UIViewControllerRepresentable {
         uiViewController.onUserScrollingChanged = nil
         uiViewController.onAutoScrollPinnedChanged = nil
         uiViewController.onTriggerLoadOlder = nil
-        uiViewController.cellContentBuilder = nil
+        uiViewController.configureCell = nil
     }
 }
 #else
