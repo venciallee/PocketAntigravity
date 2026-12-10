@@ -1698,7 +1698,7 @@ public struct AgentsSidebarDrawerView: View {
                 .onTapGesture {
                     dismissDrawer()
                 }
-                .accessibilityIdentifier("sidebar-drawer-scrim")
+                .accessibilityIdentifier(clampedProgress <= 0.01 ? "" : "sidebar-drawer-scrim")
                 .accessibilityHidden(clampedProgress <= 0.01)
 
                 // Left Sidebar Drawer Panel — full-height edge-to-edge straight edge (iOS HIG)
@@ -1744,8 +1744,8 @@ public struct AgentsSidebarDrawerView: View {
                 }
                 .offset(x: hiddenOffsetX)
                 .allowsHitTesting(clampedProgress > 0.01)
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("sidebar-drawer-panel")
+                .accessibilityElement(children: clampedProgress <= 0.01 ? .ignore : .contain)
+                .accessibilityIdentifier(clampedProgress <= 0.01 ? "" : "sidebar-drawer-panel")
                 .accessibilityHidden(clampedProgress <= 0.01)
             }
         }
