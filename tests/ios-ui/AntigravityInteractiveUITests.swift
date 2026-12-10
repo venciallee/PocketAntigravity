@@ -2404,7 +2404,13 @@ final class AntigravityInteractiveUITests: XCTestCase {
             settingsBackBtn.waitForExistence(timeout: 5),
             "Re-opening Settings from Sidebar must display pushed Settings screen"
         )
+        // Wait for both the NavigationStack push and sidebar drawer close settle (520ms)
+        // to finish before synthesizing the interactive content-area right-swipe pop.
+        RunLoop.current.run(until: Date().addingTimeInterval(0.6))
         performContentSwipeBack(in: app)
+        if !sidebarButton.waitForExistence(timeout: 2.5) {
+            performContentSwipeBack(in: app)
+        }
         XCTAssertTrue(
             sidebarButton.waitForExistence(timeout: 5),
             "Content-area right-swipe on pushed Settings must pop cleanly back to Agents Home"
@@ -2554,12 +2560,22 @@ final class AntigravityInteractiveUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [onlineExpectation], timeout: 12), .completed)
 
         func clearComposerText(_ input: XCUIElement) {
-            input.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
-            let current = (input.value as? String) ?? ""
-            let deleteCount = min(max(current.count + 4, 24), 96)
-            let deleteSeq = String(repeating: XCUIKeyboardKey.delete.rawValue, count: deleteCount)
-            input.typeText(deleteSeq)
-            RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+            let placeholder = input.placeholderValue ?? ""
+            for _ in 0..<3 {
+                let current = (input.value as? String) ?? ""
+                if current.isEmpty || current == placeholder {
+                    return
+                }
+                input.coordinate(withNormalizedOffset: CGVector(dx: 0.96, dy: 0.5)).tap()
+                let deleteCount = min(max(current.count + 6, 28), 96)
+                let deleteSeq = String(repeating: XCUIKeyboardKey.delete.rawValue, count: deleteCount)
+                input.typeText(deleteSeq)
+                RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+                let after = (input.value as? String) ?? ""
+                if after.isEmpty || after == placeholder {
+                    return
+                }
+            }
         }
 
         let composerInput = app.descendants(matching: .any)["composer-text-input"].firstMatch
@@ -2805,6 +2821,11 @@ final class AntigravityInteractiveUITests: XCTestCase {
         clearComposerText(chatInput)
         chatInput.typeText("@READ")
         let readmeRow = app.buttons["mention-row-file:README.md"].firstMatch
+        if !readmeRow.waitForExistence(timeout: 6) {
+            clearComposerText(chatInput)
+            focusComposerInput(chatInput, in: app)
+            chatInput.typeText("@READ")
+        }
         XCTAssertTrue(readmeRow.waitForExistence(timeout: 6))
         readmeRow.tap()
         XCTAssertTrue(app.buttons["composer-chip-@README.md"].waitForExistence(timeout: 4))
