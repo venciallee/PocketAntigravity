@@ -72,6 +72,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -2571,6 +2572,7 @@ public class AntigravityKmpRpcClient(
                     var syncUnregisteredError = false
                     val targetUuidForSync = if (!allowCrossHostFallback && isSelectedOnline) selectedUuid else null
                     val includeLocalForSync = isSelectedOnline || allowCrossHostFallback
+                    val handshakeTrajectoryUuids = mutableSetOf<String>()
                     val synced = if (skipInitialSyncForBudget) {
                         recordHandshakeTrace("sync:skipBudget")
                         null
@@ -2589,6 +2591,7 @@ public class AntigravityKmpRpcClient(
                                     prewarmProjectsDeferred = prewarmProjectsDeferred,
                                     prewarmSummariesDeferred = prewarmSummariesDeferred,
                                     isInitialHandshake = true,
+                                    outTrajectorySucceededUuids = handshakeTrajectoryUuids,
                                 )
                             }
                         } catch (e: CancellationException) {
@@ -2616,10 +2619,12 @@ public class AntigravityKmpRpcClient(
                                 .map { it.uuid }
                                 .toSet()
                         }
-                        val authoritativeSet = synced.effectiveAuthoritativeSummaryInstanceUuids().toSet()
+                        val hydratedSet = handshakeTrajectoryUuids.ifEmpty {
+                            synced.effectiveAuthoritativeSummaryInstanceUuids().toSet()
+                        }
                         val allTargetedReachableHydrated = expectedReachableUuids.isEmpty() ||
-                            expectedReachableUuids.all { it in authoritativeSet }
-                        initialSyncCompleted = (authoritativeSet.isNotEmpty() || synced.cloudSucceeded) &&
+                            expectedReachableUuids.all { it in hydratedSet }
+                        initialSyncCompleted = (hydratedSet.isNotEmpty() || synced.cloudSucceeded) &&
                             allTargetedReachableHydrated
                         recordHandshakeTrace("sync:ok(sum=${synced.summaries.size},ws=${synced.workspaces.size})")
                         val currentSelected = selectedUuid
@@ -2634,6 +2639,7 @@ public class AntigravityKmpRpcClient(
                         var prewarmProjects = emptyList<ProjectWorkspace>()
                         var prewarmSummaries = emptyList<CascadeSummary>()
                         var prewarmSucceeded = false
+                        var prewarmHasMorePages = false
                         if (syncUnregisteredError && selectedUuid != null) {
                             val downgraded = markRelayInstancesDisconnected(setOf(selectedUuid!!))
                             if (downgraded.isNotEmpty()) {
@@ -2655,6 +2661,7 @@ public class AntigravityKmpRpcClient(
                             if (prewarmSumRes != null) {
                                 prewarmSummaries = prewarmSumRes.first
                                 prewarmSucceeded = prewarmSumRes.second
+                                prewarmHasMorePages = prewarmSumRes.third
                             }
                             recordHandshakeTrace("sync:deferred(cloudSum=${prewarmSummaries.size},cloudProj=${prewarmProjects.size})")
                         }
@@ -2665,7 +2672,7 @@ public class AntigravityKmpRpcClient(
                             availableRelayInstances = allRelayInstances,
                             cloudSucceeded = prewarmSucceeded,
                             latencyMs = max(1L, currentTimeMillis() - startMs).toInt(),
-                            hasMoreCloudPages = prewarmSucceeded && hasPendingCloudConversationsPage(),
+                            hasMoreCloudPages = prewarmSucceeded && (prewarmHasMorePages || hasPendingCloudConversationsPage()),
                             authoritativeSummaryInstanceUuids = emptyList(),
                             authoritativeWorkspaceInstanceUuids = emptyList(),
                         )
@@ -2682,7 +2689,7 @@ public class AntigravityKmpRpcClient(
                 targetInstanceUuid = null,
                 includeLocal = true,
                 includeCloud = true,
-                includeJetboxSnapshot = false,
+                includeJetboxSnapshot = true,
             )
         }
 
@@ -3732,12 +3739,13 @@ public class AntigravityKmpRpcClient(
         perCallTimeoutMs: Long?,
         lightweightPoll: Boolean,
         prewarmProjectsDeferred: kotlinx.coroutines.Deferred<Pair<List<ProjectWorkspace>, Boolean>?>? = null,
-        prewarmSummariesDeferred: kotlinx.coroutines.Deferred<Pair<List<CascadeSummary>, Boolean>?>? = null,
+        prewarmSummariesDeferred: kotlinx.coroutines.Deferred<Triple<List<CascadeSummary>, Boolean, Boolean>?>? = null,
         isInitialHandshake: Boolean = false,
+        outTrajectorySucceededUuids: MutableSet<String>? = null,
     ): FederatedWorkspaceSyncResult {
         val startMs = currentTimeMillis()
         if (channel == RemoteConnectionChannel.DIRECT_HOST) {
-            val (wsOk, workspaces, summaries) = coroutineScope {
+            val (wsOk, workspaces, trajSummaries, jbOutcome) = coroutineScope {
                 val wsDeferred = async {
                     try {
                         true to getWorkspaceInfos(originHostName = host.hostname, perCallTimeoutMs = perCallTimeoutMs)
@@ -3751,6 +3759,19 @@ public class AntigravityKmpRpcClient(
                 }
                 val sumDeferred = async {
                     getAllCascadeTrajectories(originHostName = host.hostname, perCallTimeoutMs = perCallTimeoutMs)
+                }
+                val directJetboxTimeoutMs = minOf(perCallTimeoutMs ?: 4_000L, 4_000L).coerceAtLeast(2_500L)
+                val jbDeferred = async {
+                    if (includeJetboxSnapshot) {
+                        fetchJetboxSummariesSnapshot(
+                            cloud = false,
+                            instanceUuidOverride = null,
+                            originHostName = host.hostname,
+                            timeoutMs = directJetboxTimeoutMs,
+                        )
+                    } else {
+                        JetboxSnapshotOutcome(emptyList(), JetboxSnapshotStatus.SKIPPED)
+                    }
                 }
                 val localProjBudgetMs = minOf(perCallTimeoutMs ?: 3_000L, 3_000L).coerceAtLeast(1_000L)
                 val localProjDeferred = async {
@@ -3773,9 +3794,23 @@ public class AntigravityKmpRpcClient(
                 }
                 val (wsSucceeded, wsResult) = wsDeferred.await()
                 val sumResult = sumDeferred.await()
+                val jbResult = jbDeferred.await()
                 localProjDeferred.await()
-                Triple(wsSucceeded, wsResult, sumResult)
+                DirectHostFetchOutcome(wsSucceeded, wsResult, sumResult, jbResult)
             }
+            val mergedDirectSummaries = linkedMapOf<String, CascadeSummary>()
+            for (s in trajSummaries + jbOutcome.summaries) {
+                mergeSummaryInto(s, mergedDirectSummaries)
+            }
+            val summaries = mergedDirectSummaries.values.sortedWith(
+                compareByDescending<CascadeSummary> { it.updatedAtEpochMs }.thenBy { it.cascadeId }
+            )
+            val hasAuthoritativeSummaries = isAuthoritativeLocalSummarySync(
+                trajSucceeded = true,
+                trajIsEmpty = trajSummaries.isEmpty(),
+                jbOutcome = jbOutcome,
+            )
+            outTrajectorySucceededUuids?.add(host.instanceId)
             val elapsedMs = max(1L, currentTimeMillis() - startMs).toInt()
             recordObservedLocalProjects(workspaces = workspaces, summaries = summaries, defaultInstanceUuid = host.instanceId)
             val enrichedWorkspaces = enrichLocalWorkspacesFromCache(
@@ -3790,7 +3825,7 @@ public class AntigravityKmpRpcClient(
                 succeededInstanceUuids = listOf(host.instanceId),
                 cloudSucceeded = enrichedSummaries.any { it.isCloud },
                 latencyMs = elapsedMs,
-                authoritativeSummaryInstanceUuids = listOf(host.instanceId),
+                authoritativeSummaryInstanceUuids = if (hasAuthoritativeSummaries) listOf(host.instanceId) else emptyList(),
                 authoritativeWorkspaceInstanceUuids = if (wsOk) listOf(host.instanceId) else emptyList(),
             )
         }
@@ -3880,7 +3915,7 @@ public class AntigravityKmpRpcClient(
             val wsOk: Boolean,
             val workspaces: List<WorkspaceInfo>,
             val trajResult: Result<List<CascadeSummary>>,
-            val jbSummaries: List<CascadeSummary>,
+            val jbOutcome: JetboxSnapshotOutcome,
             val wsError: Throwable?,
         )
 
@@ -3944,7 +3979,7 @@ public class AntigravityKmpRpcClient(
                 }
             }
             val cloudSummariesDeferred = async {
-                if (!includeCloud) return@async emptyList<CascadeSummary>() to false
+                if (!includeCloud) return@async Triple(emptyList<CascadeSummary>(), false, false)
                 if (prewarmSummariesDeferred != null) {
                     val prewarmed = withSafeTimeoutOrNull(cloudSummariesBudgetMs) {
                         prewarmSummariesDeferred.await()
@@ -3954,7 +3989,7 @@ public class AntigravityKmpRpcClient(
                             return@async prewarmed
                         }
                     } else if (isInitialHandshake) {
-                        return@async emptyList<CascadeSummary>() to false
+                        return@async Triple(emptyList<CascadeSummary>(), false, false)
                     }
                 }
                 if (reachableInstances.isNotEmpty() || canDirectCloud) {
@@ -3966,9 +4001,9 @@ public class AntigravityKmpRpcClient(
                             perCallTimeoutMs = cloudSummariesBudgetMs,
                             maxRetries = cloudMaxRetries,
                         )
-                    } ?: (emptyList<CascadeSummary>() to false)
+                    } ?: Triple(emptyList<CascadeSummary>(), false, false)
                 } else {
-                    emptyList<CascadeSummary>() to false
+                    Triple(emptyList<CascadeSummary>(), false, false)
                 }
             }
             val localDeferreds = targets.map { inst ->
@@ -3983,8 +4018,8 @@ public class AntigravityKmpRpcClient(
                 } else {
                     boundedTrajectoriesTimeoutMs
                 }
-                val shouldFetchLocalJetbox = includeJetboxSnapshot &&
-                    (targets.size <= 1 || inst.uuid == primaryLocalUuid)
+                val instJetboxTimeoutMs = minOf(instTrajectoriesTimeoutMs, 5_000L).coerceAtLeast(3_000L)
+                val shouldFetchLocalJetbox = includeJetboxSnapshot
                 async {
                     val fetchedOutcome = withSafeTimeoutOrNull(maxOf(instCallTimeoutMs, instTrajectoriesTimeoutMs) + 250L) {
                         coroutineScope {
@@ -4036,10 +4071,10 @@ public class AntigravityKmpRpcClient(
                                         cloud = false,
                                         instanceUuidOverride = inst.uuid,
                                         originHostName = inst.name,
-                                        timeoutMs = 2_000L,
+                                        timeoutMs = instJetboxTimeoutMs,
                                     )
                                 } else {
-                                    emptyList()
+                                    JetboxSnapshotOutcome(emptyList(), JetboxSnapshotStatus.SKIPPED)
                                 }
                             }
                             val localProjBudgetMs = if (isInitialHandshake) {
@@ -4069,9 +4104,9 @@ public class AntigravityKmpRpcClient(
                             }
                             val (wsOk, wsList, wsErr) = wsDeferred.await()
                             val trajRes = trajDeferred.await()
-                            val jbList = jbDeferred.await()
+                            val jbResult = jbDeferred.await()
                             localProjDeferred.await()
-                            LocalInstanceFetchOutcome(inst, wsOk, wsList, trajRes, jbList, wsErr)
+                            LocalInstanceFetchOutcome(inst, wsOk, wsList, trajRes, jbResult, wsErr)
                         }
                     }
                     fetchedOutcome ?: LocalInstanceFetchOutcome(
@@ -4081,14 +4116,14 @@ public class AntigravityKmpRpcClient(
                         trajResult = Result.failure(
                             AntigravityRpcError.HttpError(504, "ProxyCommand timed out for ${inst.name}")
                         ),
-                        jbSummaries = emptyList(),
+                        jbOutcome = JetboxSnapshotOutcome(emptyList(), JetboxSnapshotStatus.PARTIAL_OR_FAILED),
                         wsError = AntigravityRpcError.HttpError(504, "ProxyCommand timed out for ${inst.name}"),
                     )
                 }
             }
             Triple(localDeferreds.awaitAll(), cloudProjectsDeferred.await(), cloudSummariesDeferred.await())
         }
-        val (cloudSummaries, cloudSummariesSucceeded) = cloudSummariesPair
+        val (cloudSummaries, cloudSummariesSucceeded, cloudHasMorePages) = cloudSummariesPair
 
         val definitelyOfflineUuids = mutableSetOf<String>()
         val transientFailedUuids = mutableSetOf<String>()
@@ -4107,8 +4142,13 @@ public class AntigravityKmpRpcClient(
             }
 
             val trajList = outcome.trajResult.getOrNull()
-            val hasAuthoritativeSummaries = trajList != null && (trajList.isNotEmpty() || outcome.jbSummaries.isEmpty())
-            val instOk = outcome.wsOk || trajList != null || outcome.jbSummaries.isNotEmpty()
+            val jbSummaries = outcome.jbOutcome.summaries
+            val hasAuthoritativeSummaries = isAuthoritativeLocalSummarySync(
+                trajSucceeded = trajList != null,
+                trajIsEmpty = trajList?.isEmpty() == true,
+                jbOutcome = outcome.jbOutcome,
+            )
+            val instOk = outcome.wsOk || trajList != null || jbSummaries.isNotEmpty()
             val originalMarkedOffline = latestAfterFetch.any { it.uuid == outcome.inst.uuid && !it.status.isReachable }
             val activeAfterFailover = if (originalMarkedOffline) {
                 currentActiveRelayInstance()?.takeIf { it.status.isReachable && it.uuid != outcome.inst.uuid }
@@ -4120,6 +4160,9 @@ public class AntigravityKmpRpcClient(
 
             if (instOk) {
                 succeededUuids.add(effectiveInstUuid)
+                if (trajList != null || hasAuthoritativeSummaries) {
+                    outTrajectorySucceededUuids?.add(effectiveInstUuid)
+                }
                 if (hasAuthoritativeSummaries) {
                     authoritativeSummaryUuids.add(effectiveInstUuid)
                 }
@@ -4147,7 +4190,7 @@ public class AntigravityKmpRpcClient(
                     mergedWorkspaces[wsKey] = remappedWs
                 }
             }
-            for (s in (trajList.orEmpty() + outcome.jbSummaries)) {
+            for (s in (trajList.orEmpty() + jbSummaries)) {
                 val remapped = if (activeAfterFailover != null && !s.isCloud) {
                     s.copy(originInstanceUuid = effectiveInstUuid, originHostName = effectiveInstName)
                 } else {
@@ -4196,7 +4239,7 @@ public class AntigravityKmpRpcClient(
 
         val syncedLocalHostNames = linkedMapOf<String, String>()
         for (outcome in perInstanceResults) {
-            if (outcome.wsOk || outcome.trajResult.isSuccess || outcome.jbSummaries.isNotEmpty()) {
+            if (outcome.wsOk || outcome.trajResult.isSuccess || outcome.jbOutcome.summaries.isNotEmpty()) {
                 val originalMarkedOffline = latestAfterFetch.any { it.uuid == outcome.inst.uuid && !it.status.isReachable }
                 val activeAfterFailover = if (originalMarkedOffline) {
                     currentActiveRelayInstance()?.takeIf { it.status.isReachable && it.uuid != outcome.inst.uuid }
@@ -4237,7 +4280,7 @@ public class AntigravityKmpRpcClient(
             succeededInstanceUuids = succeededUuids,
             cloudSucceeded = resolvedCloudSucceeded,
             latencyMs = elapsedMs,
-            hasMoreCloudPages = resolvedCloudSucceeded && hasPendingCloudConversationsPage(),
+            hasMoreCloudPages = resolvedCloudSucceeded && (cloudHasMorePages || hasPendingCloudConversationsPage()),
             authoritativeSummaryInstanceUuids = authoritativeSummaryUuids,
             authoritativeWorkspaceInstanceUuids = authoritativeWorkspaceUuids,
         )
@@ -4368,12 +4411,51 @@ public class AntigravityKmpRpcClient(
         )
     }
 
+    private enum class JetboxSnapshotStatus {
+        COMPLETE,
+        METHOD_UNSUPPORTED,
+        PARTIAL_OR_FAILED,
+        SKIPPED,
+    }
+
+    private data class JetboxSnapshotOutcome(
+        val summaries: List<CascadeSummary>,
+        val status: JetboxSnapshotStatus,
+    )
+
+    private data class DirectHostFetchOutcome(
+        val wsOk: Boolean,
+        val workspaces: List<WorkspaceInfo>,
+        val trajSummaries: List<CascadeSummary>,
+        val jbOutcome: JetboxSnapshotOutcome,
+    )
+
+    private sealed class JetboxFrameSignal {
+        class Batch(val summaries: List<CascadeSummary>) : JetboxFrameSignal()
+        object Completed : JetboxFrameSignal()
+        class Failed(val error: Throwable) : JetboxFrameSignal()
+    }
+
+    private fun isAuthoritativeLocalSummarySync(
+        trajSucceeded: Boolean,
+        trajIsEmpty: Boolean,
+        jbOutcome: JetboxSnapshotOutcome,
+    ): Boolean = when (jbOutcome.status) {
+        JetboxSnapshotStatus.COMPLETE ->
+            jbOutcome.summaries.isNotEmpty() || (trajSucceeded && trajIsEmpty)
+        JetboxSnapshotStatus.METHOD_UNSUPPORTED ->
+            trajSucceeded
+        JetboxSnapshotStatus.PARTIAL_OR_FAILED,
+        JetboxSnapshotStatus.SKIPPED ->
+            false
+    }
+
     private suspend fun fetchJetboxSummariesSnapshot(
         cloud: Boolean,
         instanceUuidOverride: String? = null,
         originHostName: String? = null,
-        timeoutMs: Long = 2_000L,
-    ): List<CascadeSummary> {
+        timeoutMs: Long = 4_000L,
+    ): JetboxSnapshotOutcome {
         val collected = linkedMapOf<String, CascadeSummary>()
         val body = if (cloud) {
             buildJsonObject { put("backend", "BACKEND_TYPE_REMOTE_AICODE") }
@@ -4382,36 +4464,129 @@ public class AntigravityKmpRpcClient(
         }
         val effectiveUuid = instanceUuidOverride ?: currentResolvedInstanceUuid()
         val effectiveHost = if (cloud) "Antigravity" else (originHostName ?: host.hostname)
-        try {
-            withSafeTimeoutOrNull(timeoutMs) {
-                subscribeEnvelopeStream(
-                    method = "JetboxSubscribeToSummaries",
-                    body = body,
-                    instanceUuidOverride = instanceUuidOverride,
-                    allowCrossHostFailover = cloud,
-                ).collect { jsonObj ->
-                    val event = JsonStepAndSummaryDecoder.decodeJetboxSummariesEvent(
-                        obj = jsonObj,
-                        forceCloud = cloud,
-                        originInstanceUuid = effectiveUuid,
-                        originHostName = effectiveHost,
-                    )
-                    for (s in event.summaries) {
-                        mergeSummaryInto(s, collected)
+        val fullChunkSettleMs = 800L
+        val tailChunkSettleMs = 150L
+        val deadlineMs = currentTimeMillis() + max(500L, timeoutMs)
+        var status = JetboxSnapshotStatus.PARTIAL_OR_FAILED
+
+        coroutineScope {
+            val frames = Channel<JetboxFrameSignal>(Channel.UNLIMITED)
+            val collectorJob = launch {
+                try {
+                    subscribeEnvelopeStream(
+                        method = "JetboxSubscribeToSummaries",
+                        body = body,
+                        instanceUuidOverride = instanceUuidOverride,
+                        allowCrossHostFailover = cloud,
+                    ).collect { jsonObj ->
+                        val event = JsonStepAndSummaryDecoder.decodeJetboxSummariesEvent(
+                            obj = jsonObj,
+                            forceCloud = cloud,
+                            originInstanceUuid = effectiveUuid,
+                            originHostName = effectiveHost,
+                        )
+                        if (event.summaries.isNotEmpty()) {
+                            frames.trySend(JetboxFrameSignal.Batch(event.summaries))
+                        }
                     }
-                    if (collected.isNotEmpty()) {
-                        throw SnapshotCompleteSignal()
-                    }
+                    frames.trySend(JetboxFrameSignal.Completed)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    frames.trySend(JetboxFrameSignal.Failed(e))
+                } finally {
+                    frames.close()
                 }
             }
-        } catch (_: SnapshotCompleteSignal) {
-            // Snapshot received cleanly; close stream immediately.
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Throwable) {
-            // Best-effort snapshot fallback; primary GetAllCascadeTrajectories handles hard errors.
+            try {
+                var receivedAny = false
+                var lastChunkSize = 0
+                var tailSettleDeadlineMs: Long? = null
+                while (true) {
+                    val nowMs = currentTimeMillis()
+                    val remainingMs = deadlineMs - nowMs
+                    if (remainingMs <= 0L) {
+                        status = if (receivedAny && lastChunkSize < 100) {
+                            JetboxSnapshotStatus.COMPLETE
+                        } else {
+                            JetboxSnapshotStatus.PARTIAL_OR_FAILED
+                        }
+                        break
+                    }
+                    val waitMs: Long
+                    val idleBounded: Boolean
+                    if (!receivedAny) {
+                        waitMs = remainingMs
+                        idleBounded = false
+                    } else if (tailSettleDeadlineMs != null) {
+                        val tailRemaining = tailSettleDeadlineMs - nowMs
+                        if (tailRemaining <= 0L) {
+                            status = JetboxSnapshotStatus.COMPLETE
+                            break
+                        }
+                        waitMs = minOf(remainingMs, tailRemaining)
+                        idleBounded = tailRemaining <= remainingMs
+                    } else {
+                        waitMs = minOf(remainingMs, fullChunkSettleMs)
+                        idleBounded = fullChunkSettleMs <= remainingMs
+                    }
+                    val received = withSafeTimeoutOrNull(waitMs) {
+                        frames.receiveCatching()
+                    }
+                    if (received == null) {
+                        status = if (receivedAny && (idleBounded || lastChunkSize < 100)) {
+                            JetboxSnapshotStatus.COMPLETE
+                        } else {
+                            JetboxSnapshotStatus.PARTIAL_OR_FAILED
+                        }
+                        break
+                    }
+                    val signal = received.getOrNull()
+                    if (signal == null) {
+                        status = JetboxSnapshotStatus.COMPLETE
+                        break
+                    }
+                    when (signal) {
+                        is JetboxFrameSignal.Batch -> {
+                            for (s in signal.summaries) {
+                                mergeSummaryInto(s, collected)
+                            }
+                            receivedAny = true
+                            lastChunkSize = signal.summaries.size
+                            if (signal.summaries.size >= 100) {
+                                tailSettleDeadlineMs = null
+                            } else if (tailSettleDeadlineMs == null) {
+                                tailSettleDeadlineMs = currentTimeMillis() + tailChunkSettleMs
+                            }
+                        }
+                        JetboxFrameSignal.Completed -> {
+                            status = JetboxSnapshotStatus.COMPLETE
+                            break
+                        }
+                        is JetboxFrameSignal.Failed -> {
+                            val err = signal.error
+                            val isUnsupported = err is AntigravityRpcError.HttpError &&
+                                (err.statusCode in setOf(404, 405, 415, 501) ||
+                                    ProtocolCompatibilityEngine.isMethodUnimplementedResponse(err.statusCode, err.body)) &&
+                                !ProtocolCompatibilityEngine.isInstanceNotRegisteredError(err)
+                            status = if (isUnsupported && !receivedAny) {
+                                JetboxSnapshotStatus.METHOD_UNSUPPORTED
+                            } else {
+                                JetboxSnapshotStatus.PARTIAL_OR_FAILED
+                            }
+                            break
+                        }
+                    }
+                }
+            } finally {
+                collectorJob.cancel()
+                frames.close()
+            }
         }
-        return collected.values.toList()
+        return JetboxSnapshotOutcome(
+            summaries = collected.values.toList(),
+            status = status,
+        )
     }
 
     private class SnapshotCompleteSignal : Exception()
@@ -4522,7 +4697,7 @@ public class AntigravityKmpRpcClient(
         allowApiKeyRefresh: Boolean = true,
         perCallTimeoutMs: Long = 20_000L,
         maxRetries: Int = 3,
-    ): Pair<List<CascadeSummary>, Boolean> {
+    ): Triple<List<CascadeSummary>, Boolean, Boolean> {
         if (channel == RemoteConnectionChannel.CLOUD_RELAY && !stateMutex.withLock { directOnePlatformCloudUnsupported }) {
             val startMs = currentTimeMillis()
             val cloudProjectsSnapshot = stateMutex.withLock { cachedCloudProjectsById.toMap() }
@@ -4578,14 +4753,14 @@ public class AntigravityKmpRpcClient(
 
             if (succeededDirect) {
                 logStepSyncDiag("CloudList(directCloud) OK count=${combined.size} pages=1 more=$hasMorePages t=${currentTimeMillis() - startMs}ms")
-                return combined.values.toList() to true
+                return Triple(combined.values.toList(), true, hasMorePages)
             } else if (fallbackReason.isNotEmpty()) {
                 logStepSyncDiag("CloudList(directCloud) failed reason=$fallbackReason t=${currentTimeMillis() - startMs}ms")
             }
         }
 
         if (!shouldFallbackCloudToDesktopRelay()) {
-            return emptyList<CascadeSummary>() to false
+            return Triple(emptyList(), false, false)
         }
 
         for (inst in candidates) {
@@ -4597,8 +4772,8 @@ public class AntigravityKmpRpcClient(
                             cloud = true,
                             instanceUuidOverride = inst.uuid,
                             originHostName = "Antigravity",
-                            timeoutMs = 2_000L,
-                        )
+                            timeoutMs = 3_500L,
+                        ).summaries
                     } else {
                         emptyList()
                     }
@@ -4611,10 +4786,10 @@ public class AntigravityKmpRpcClient(
                 mergeSummaryInto(s, combined)
             }
             if (combined.isNotEmpty()) {
-                return combined.values.toList() to true
+                return Triple(combined.values.toList(), true, false)
             }
         }
-        return emptyList<CascadeSummary>() to false
+        return Triple(emptyList(), false, false)
     }
 
     // MARK: - Trajectory Steps (Binary-First + Adaptive JSON Ceiling)

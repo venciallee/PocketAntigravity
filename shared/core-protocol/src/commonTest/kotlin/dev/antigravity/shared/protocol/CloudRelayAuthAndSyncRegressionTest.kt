@@ -2608,4 +2608,258 @@ class CloudRelayAuthAndSyncRegressionTest {
             budgetClient.close()
         }
     }
+
+    @Test
+    fun testMultiFrameJetboxSnapshotRecoversAllPinnedConversationsAcrossCloudRelayAndDirectHost() = runTest {
+        withContext(Dispatchers.Default) {
+            fun buildUpdatesJson(startIdx: Int, count: Int, pinnedCount: Int): String {
+                val entries = (0 until count).joinToString(",") { offset ->
+                    val idx = startIdx + offset
+                    val pinned = offset < pinnedCount
+                    """"conv-$idx":{"summary":"Task $idx","status":"CASCADE_RUN_STATUS_IDLE","stepCount":4,"lastModifiedTime":"2026-04-01T10:00:00Z","annotations":{"pinned":$pinned,"title":"Task $idx"},"workspaces":[{"workspaceFolderAbsoluteUri":"file:///Users/dev/sample-svc"}]}"""
+                }
+                return """{"updates":{$entries}}"""
+            }
+
+            // Simulate live Antigravity Desktop:
+            // - GetAllCascadeTrajectories returns only a partial subset (2 items, 1 pinned).
+            // - JetboxSubscribeToSummaries streams 3 frames (100 + 100 + 25 = 225 items, 24 pinned).
+            val partialGactJson = """{"trajectorySummaries":{"conv-0":{"summary":"Task 0","status":"CASCADE_RUN_STATUS_IDLE","stepCount":4,"lastModifiedTime":"2026-04-01T10:00:00Z","annotations":{"pinned":true,"title":"Task 0"},"workspaces":[{"workspaceFolderAbsoluteUri":"file:///Users/dev/sample-svc"}]},"conv-1":{"summary":"Task 1","status":"CASCADE_RUN_STATUS_IDLE","stepCount":4,"lastModifiedTime":"2026-04-01T10:00:00Z","annotations":{"pinned":false,"title":"Task 1"},"workspaces":[{"workspaceFolderAbsoluteUri":"file:///Users/dev/sample-svc"}]}}}"""
+            val frame0 = ConnectEnvelope.encode(buildUpdatesJson(startIdx = 0, count = 100, pinnedCount = 10).encodeToByteArray())
+            val frame1 = ConnectEnvelope.encode(buildUpdatesJson(startIdx = 100, count = 100, pinnedCount = 8).encodeToByteArray())
+            val frame2 = ConnectEnvelope.encode(buildUpdatesJson(startIdx = 200, count = 25, pinnedCount = 6).encodeToByteArray())
+            val endFrame = ConnectEnvelope.encode("{}".encodeToByteArray(), flags = ConnectEnvelopeFlags.END_STREAM)
+
+            val relayBoqBody = """[["${ByteString.of(*frame0).base64()}",[["content-type","application/connect+json"]]],["${ByteString.of(*frame1).base64()}"],["${ByteString.of(*frame2).base64()}"],["${ByteString.of(*endFrame).base64()}"]]"""
+            val hostUuid = "inst-pinned-multi-frame"
+            val validKey = "AI" + "zaSyPINNEDMULTIFRAME00000000000000000"
+            val modeMutex = Mutex()
+            var jetboxMode = "ok"
+
+            val relayEngine = MockEngine { request ->
+                val path = request.url.encodedPath
+                when {
+                    path.endsWith("/ListInstances") -> respond(
+                        content = """[[["$hostUuid",["dev-workstation-alpha","2.38.0",true],1,[1740000000,0]]],5]""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                    )
+                    path.endsWith("/ProxyCommand") -> {
+                        val unique = request.url.parameters["\$unique"].orEmpty()
+                        val bodyText = request.body.toByteArray().decodeToString()
+                        val isTraj = unique == "GetAllCascadeTrajectories" || bodyText.contains("GetAllCascadeTrajectories")
+                        val payloadJson = if (isTraj) {
+                            partialGactJson
+                        } else {
+                            """{"workspaceInfos":[{"workspaceUri":"file:///Users/dev/sample-svc"}]}"""
+                        }
+                        val b64 = ByteString.of(*payloadJson.encodeToByteArray()).base64()
+                        respond(
+                            content = """["$b64",[["content-type","application/json"]]]""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                        )
+                    }
+                    path.endsWith("/StreamProxyCommand") -> when (modeMutex.withLock { jetboxMode }) {
+                        "ok" -> respond(
+                            content = relayBoqBody,
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                        )
+                        "transient503" -> respond(
+                            content = "unavailable",
+                            status = HttpStatusCode.ServiceUnavailable,
+                        )
+                        else -> respond(
+                            content = "not_found",
+                            status = HttpStatusCode.NotFound,
+                        )
+                    }
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+
+            val relayClient = AntigravityKmpRpcClient(
+                host = RemoteHostInstance(
+                    instanceId = hostUuid,
+                    hostname = "dev-workstation-alpha",
+                    channel = RemoteConnectionChannel.CLOUD_RELAY,
+                    endpointUrl = "https://antigravity.google.com/r/$hostUuid",
+                ),
+                sessionCookie = "SAPISID=test_sap; SID=test_sid",
+                authUser = "0",
+                resolvedInstanceUuid = hostUuid,
+                relayApiKey = validKey,
+                httpClientOverride = HttpClient(relayEngine),
+            )
+
+            // 1. Full Cloud Relay sync collects ALL 3 Jetbox frames (225 conversations, 24 pinned)
+            //    and marks the host authoritative.
+            val fullRelay = relayClient.fetchFederatedWorkspacesAndSummaries(
+                includeLocal = true,
+                includeCloud = false,
+                includeJetboxSnapshot = true,
+            )
+            assertEquals(225, fullRelay.summaries.size, "Must collect all 3 Jetbox snapshot frames instead of stopping at frame 0")
+            assertEquals(24, fullRelay.summaries.count { it.isPinned }, "All 24 pinned conversations across all frames must be preserved")
+            assertEquals(listOf(hostUuid), fullRelay.effectiveAuthoritativeSummaryInstanceUuids())
+
+            // 2. Handshake / skipped-Jetbox sync returns the partial GetAllCascadeTrajectories subset
+            //    but MUST NOT mark the host authoritative (so cached/streamed pinned items are never wiped).
+            val skippedJetbox = relayClient.fetchFederatedWorkspacesAndSummaries(
+                skipRelayListRefresh = true,
+                includeLocal = true,
+                includeCloud = false,
+                includeJetboxSnapshot = false,
+            )
+            assertEquals(2, skippedJetbox.summaries.size)
+            assertTrue(
+                skippedJetbox.effectiveAuthoritativeSummaryInstanceUuids().isEmpty(),
+                "Partial GetAllCascadeTrajectories with skipped Jetbox snapshot must NOT authorize pruning",
+            )
+
+            // 3. Transient Jetbox stream failure (503) MUST NOT authorize pruning based on partial GACT.
+            modeMutex.withLock { jetboxMode = "transient503" }
+            val failedJetbox = relayClient.fetchFederatedWorkspacesAndSummaries(
+                skipRelayListRefresh = true,
+                includeLocal = true,
+                includeCloud = false,
+                includeJetboxSnapshot = true,
+            )
+            assertEquals(2, failedJetbox.summaries.size)
+            assertTrue(
+                failedJetbox.effectiveAuthoritativeSummaryInstanceUuids().isEmpty(),
+                "Transient Jetbox failure must NOT authorize pruning cached pinned conversations",
+            )
+
+            // 4. Legacy host returning 404 (method unsupported) for Jetbox falls back to GACT as authoritative.
+            modeMutex.withLock { jetboxMode = "unsupported404" }
+            val legacyHost = relayClient.fetchFederatedWorkspacesAndSummaries(
+                skipRelayListRefresh = true,
+                includeLocal = true,
+                includeCloud = false,
+                includeJetboxSnapshot = true,
+            )
+            assertEquals(2, legacyHost.summaries.size)
+            assertEquals(
+                listOf(hostUuid),
+                legacyHost.effectiveAuthoritativeSummaryInstanceUuids(),
+                "Legacy host without JetboxSubscribeToSummaries (404) must preserve authoritative GACT fallback",
+            )
+            relayClient.close()
+
+            // 5. Direct Host mode also collects multi-frame JetboxSubscribeToSummaries snapshots.
+            val directStreamBytes = frame0 + frame1 + frame2 + endFrame
+            val directEngine = MockEngine { request ->
+                val path = request.url.encodedPath
+                when {
+                    path.endsWith("/GetWorkspaceInfos") -> respond(
+                        content = """{"workspaceInfos":[{"workspaceUri":"file:///Users/dev/sample-svc"}]}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                    path.endsWith("/GetAllCascadeTrajectories") -> respond(
+                        content = partialGactJson,
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                    path.endsWith("/JetboxSubscribeToSummaries") -> respond(
+                        content = directStreamBytes,
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/connect+json"),
+                    )
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+            val directClient = AntigravityKmpRpcClient(
+                host = RemoteHostInstance(
+                    instanceId = "direct-mac-01",
+                    hostname = "dev-workstation-direct",
+                    channel = RemoteConnectionChannel.DIRECT_HOST,
+                    endpointUrl = "http://127.0.0.1:41999",
+                ),
+                csrfToken = "test-csrf",
+                httpClientOverride = HttpClient(directEngine),
+            )
+            val directSync = directClient.fetchFederatedWorkspacesAndSummaries(
+                includeLocal = true,
+                includeCloud = false,
+                includeJetboxSnapshot = true,
+            )
+            assertEquals(225, directSync.summaries.size, "Direct host must merge all Jetbox snapshot frames")
+            assertEquals(24, directSync.summaries.count { it.isPinned }, "Direct host must recover all 24 pinned items")
+            assertEquals(listOf("direct-mac-01"), directSync.effectiveAuthoritativeSummaryInstanceUuids())
+            directClient.close()
+        }
+    }
+
+    @Test
+    fun testLightweightCloudPollWithNextPageTokenPreservesHasMoreCloudPages() = runTest {
+        withContext(Dispatchers.Default) {
+            fun pbVarint(v: Int): ByteArray {
+                val out = mutableListOf<Byte>()
+                var n = v
+                while (n >= 0x80) {
+                    out.add(((n and 0x7F) or 0x80).toByte())
+                    n = n ushr 7
+                }
+                out.add(n.toByte())
+                return out.toByteArray()
+            }
+            fun pbBytes(field: Int, data: ByteArray): ByteArray =
+                pbVarint((field shl 3) or 2) + pbVarint(data.size) + data
+            fun pbStr(field: Int, s: String): ByteArray = pbBytes(field, s.encodeToByteArray())
+
+            val convMsg = pbStr(1, "Recent cloud chat") + pbStr(4, "v1/default/jetski_remote_agents_3p_devbox/cloud-1")
+            val listResp = pbBytes(1, convMsg) + pbStr(2, "next-page-token-2")
+            val validKey = "AI" + "zaSyCLOUDLIGHTWEIGHT00000000000000000"
+
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                when {
+                    path.endsWith("/ListConversations") -> respond(
+                        content = listResp,
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/x-protobuf"),
+                    )
+                    path.endsWith("/ListProjects") -> respond(
+                        content = ByteArray(0),
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/x-protobuf"),
+                    )
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+            val client = AntigravityKmpRpcClient(
+                host = RemoteHostInstance(
+                    instanceId = "offline-mac",
+                    hostname = "dev-workstation-alpha",
+                    channel = RemoteConnectionChannel.CLOUD_RELAY,
+                    endpointUrl = "https://antigravity.google.com/r/offline-mac",
+                    isOnline = false,
+                ),
+                sessionCookie = "SAPISID=test_sap; SID=test_sid",
+                authUser = "0",
+                relayApiKey = validKey,
+                httpClientOverride = HttpClient(engine),
+            )
+            val pollRes = client.fetchFederatedWorkspacesAndSummaries(
+                skipRelayListRefresh = true,
+                includeLocal = false,
+                includeCloud = true,
+                lightweightPoll = true,
+            )
+            assertTrue(pollRes.cloudSucceeded)
+            assertEquals(1, pollRes.summaries.size)
+            assertTrue(
+                pollRes.hasMoreCloudPages,
+                "lightweightPoll with non-empty nextPageToken must report hasMoreCloudPages=true so older cached Cloud conversations are preserved",
+            )
+            assertFalse(
+                client.hasPendingCloudConversationsPage(),
+                "lightweightPoll must not overwrite backfill pendingCloudNextPageToken",
+            )
+            client.close()
+        }
+    }
 }

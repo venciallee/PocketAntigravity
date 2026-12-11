@@ -856,6 +856,7 @@ extension AntigravityRPCClient {
                 self.cachedCloudProjectsById.removeAll()
                 self.directCloudMissingCascadeIds.removeAll()
                 self.pendingCloudNextPageToken = nil
+                self.lastCloudListHadMorePages = false
             }
             resolvedName = resolution.selected.name
             selectedUuid = resolution.selected.uuid
@@ -962,9 +963,12 @@ extension AntigravityRPCClient {
                             .map(\.uuid)
                     )
                 }()
+                let hydratedUuids = self.lastTrajectorySucceededInstanceUuids.isEmpty
+                    ? softResult.authoritativeSummaryInstanceUuids
+                    : self.lastTrajectorySucceededInstanceUuids
                 let allTargetedReachableHydrated = expectedReachableUuids.isEmpty
-                    || expectedReachableUuids.isSubset(of: softResult.authoritativeSummaryInstanceUuids)
-                initialSyncCompleted = (!softResult.authoritativeSummaryInstanceUuids.isEmpty || softResult.cloudSucceeded)
+                    || expectedReachableUuids.isSubset(of: hydratedUuids)
+                initialSyncCompleted = (!hydratedUuids.isEmpty || softResult.cloudSucceeded)
                     && allTargetedReachableHydrated
                 handshakeDiagBox.record("sync:ok(sum=\(softResult.summaries.count),ws=\(softResult.workspaces.count))")
                 if let currentSelected = selectedUuid,
@@ -1035,7 +1039,7 @@ extension AntigravityRPCClient {
                 targetInstanceUuid: nil,
                 includeLocal: true,
                 includeCloud: true,
-                includeJetboxSnapshot: false
+                includeJetboxSnapshot: true
             )
         }
         if let selectedUuid, channel == .cloudRelay {
@@ -1106,7 +1110,7 @@ extension AntigravityRPCClient {
             hostCapabilities: activeProfile,
             succeededInstanceUuids: Array(federated.succeededInstanceUuids).sorted(),
             initialSyncCompleted: initialSyncCompleted,
-            hasMoreCloudPages: federated.cloudSucceeded && hasPendingCloudConversationsPage(),
+            hasMoreCloudPages: federated.cloudSucceeded && hasMoreCloudPagesInLatestSync(),
             authoritativeSummaryInstanceUuids: Array(federated.authoritativeSummaryInstanceUuids).sorted(),
             cloudSummariesSucceeded: federated.cloudSucceeded
         )
@@ -1560,6 +1564,7 @@ extension AntigravityRPCClient {
         var mergedSummariesById: [String: CascadeSummary] = [:]
         var succeededInstanceUuids = Set<String>()
         var authoritativeSummaryInstanceUuids = Set<String>()
+        var trajectorySucceededInstanceUuids = Set<String>()
         var cloudSucceeded = false
         let cloudProjectOutcome: (projects: [ProjectWorkspace], warmingUp: Bool)
 
@@ -1598,6 +1603,7 @@ extension AntigravityRPCClient {
 
             struct LocalFetchEntry: Sendable {
                 let ok: Bool
+                let trajOk: Bool
                 let hasAuthoritativeSummaries: Bool
                 let ws: [WorkspaceInfo]
                 let mem: [CascadeSummary]
@@ -1618,8 +1624,8 @@ extension AntigravityRPCClient {
                         let instTrajectoriesTimeout: TimeInterval? = (isInitialHandshake && !isPrimaryTarget)
                             ? secondaryPeerHandshakeTimeout
                             : boundedTrajectoriesTimeout
+                        let instJetboxTimeout: TimeInterval = max(3.0, min(instTrajectoriesTimeout ?? 5.0, 5.0))
                         let shouldFetchLocalJetbox = includeJetboxSnapshot
-                            && (localInstancesToQuery.count <= 1 || inst.uuid == primaryLocalUuid)
                         group.addTask {
                             async let wsOutcomeTask = self.fetchWorkspaceInfosOutcome(
                                 instanceUuidOverride: inst.uuid,
@@ -1631,18 +1637,19 @@ extension AntigravityRPCClient {
                                 originHostName: inst.name,
                                 timeoutInterval: instTrajectoriesTimeout
                             )
-                            async let jbLocalTask: [CascadeSummary] = shouldFetchLocalJetbox
-                                ? self.fetchJetboxSummariesSnapshot(
+                            async let jbLocalTask: JetboxSnapshotOutcome = shouldFetchLocalJetbox
+                                ? self.fetchJetboxSummariesSnapshotOutcome(
                                     cloud: false,
                                     instanceUuidOverride: inst.uuid,
                                     originHostName: inst.name,
-                                    snapshotTimeout: 2.0
+                                    snapshotTimeout: instJetboxTimeout
                                 )
-                                : []
+                                : JetboxSnapshotOutcome(summaries: [], status: .skipped)
 
                             let wsOutcome = await wsOutcomeTask
                             let memOutcome = await memTask
-                            let jbLocal = await jbLocalTask
+                            let jbOutcome = await jbLocalTask
+                            let jbLocal = jbOutcome.summaries
                             let memList: [CascadeSummary]
                             let memOk: Bool
                             let memUnregistered: Bool
@@ -1663,10 +1670,15 @@ extension AntigravityRPCClient {
                                     memAuthError = nil
                                 }
                             }
-                            let hasAuthoritativeSummaries = memOk && (!memList.isEmpty || jbLocal.isEmpty)
+                            let hasAuthoritativeSummaries = Self.isAuthoritativeLocalSummarySync(
+                                trajSucceeded: memOk,
+                                trajIsEmpty: memList.isEmpty,
+                                jbOutcome: jbOutcome
+                            )
                             let instOk = wsOutcome.ok || memOk || !jbLocal.isEmpty
                             let entry = LocalFetchEntry(
                                 ok: instOk,
+                                trajOk: memOk,
                                 hasAuthoritativeSummaries: hasAuthoritativeSummaries,
                                 ws: wsOutcome.ws,
                                 mem: memList,
@@ -1717,6 +1729,9 @@ extension AntigravityRPCClient {
                     if entry.ok {
                         anyInstanceSucceeded = true
                         succeededInstanceUuids.insert(inst.uuid)
+                        if entry.trajOk || entry.hasAuthoritativeSummaries {
+                            trajectorySucceededInstanceUuids.insert(inst.uuid)
+                        }
                         if entry.hasAuthoritativeSummaries {
                             authoritativeSummaryInstanceUuids.insert(inst.uuid)
                         }
@@ -1798,6 +1813,13 @@ extension AntigravityRPCClient {
             // Direct LAN / Companion / Mock server mode
             async let workspacesTask = getWorkspaceInfosOptional(timeoutInterval: timeoutInterval)
             async let summariesTask = getAllCascadeTrajectories(timeoutInterval: timeoutInterval)
+            let directJetboxTimeout = max(2.5, min(timeoutInterval ?? 4.0, 4.0))
+            async let localJetboxTask: JetboxSnapshotOutcome = includeJetboxSnapshot
+                ? self.fetchJetboxSummariesSnapshotOutcome(
+                    cloud: false,
+                    snapshotTimeout: directJetboxTimeout
+                )
+                : JetboxSnapshotOutcome(summaries: [], status: .skipped)
             async let cloudSummariesTask: [CascadeSummary] = (includeCloud && includeJetboxSnapshot)
                 ? self.fetchJetboxSummariesSnapshot(
                     cloud: true,
@@ -1807,10 +1829,19 @@ extension AntigravityRPCClient {
                 : []
             let workspaces = try await workspacesTask
             let summaries = try await summariesTask
+            let localJetboxOutcome = await localJetboxTask
             let directId = resolvedInstanceUuid ?? targetInstanceIdentifier
+            let directAuthoritative = Self.isAuthoritativeLocalSummarySync(
+                trajSucceeded: true,
+                trajIsEmpty: summaries.isEmpty,
+                jbOutcome: localJetboxOutcome
+            )
             if !directId.isEmpty {
                 succeededInstanceUuids.insert(directId)
-                authoritativeSummaryInstanceUuids.insert(directId)
+                trajectorySucceededInstanceUuids.insert(directId)
+                if directAuthoritative {
+                    authoritativeSummaryInstanceUuids.insert(directId)
+                }
             }
             cloudProjectOutcome = await cloudProjectsTask
             let cloudProjects = cloudProjectOutcome.projects
@@ -1836,7 +1867,7 @@ extension AntigravityRPCClient {
                     mergedWorkspacesByKey[wsKey] = w
                 }
             }
-            for s in summaries + cloudSummaries {
+            for s in summaries + localJetboxOutcome.summaries + cloudSummaries {
                 Self.mergeSummaryEntry(
                     s,
                     into: &mergedSummariesById,
@@ -1845,6 +1876,7 @@ extension AntigravityRPCClient {
                 )
             }
         }
+        self.lastTrajectorySucceededInstanceUuids = trajectorySucceededInstanceUuids
         let cloudProjects = cloudProjectOutcome.projects
 
         Self.reconcileBatchUnreadStates(&mergedSummariesById)
@@ -1946,7 +1978,7 @@ extension AntigravityRPCClient {
                 refreshedCloud: federated.cloudSucceeded,
                 targetReachable: anyTargetReachable,
                 latencyMs: elapsedMs,
-                hasMoreCloudPages: federated.cloudSucceeded && hasPendingCloudConversationsPage(),
+                hasMoreCloudPages: federated.cloudSucceeded && hasMoreCloudPagesInLatestSync(),
                 authoritativeSummaryLocalHostUuids: federated.authoritativeSummaryInstanceUuids,
                 authoritativeSummaryLocalHostNames: authoritativeNames
             )
@@ -1972,7 +2004,7 @@ extension AntigravityRPCClient {
                 refreshedCloud: federated.cloudSucceeded,
                 targetReachable: federated.cloudSucceeded,
                 latencyMs: elapsedMs,
-                hasMoreCloudPages: federated.cloudSucceeded && hasPendingCloudConversationsPage()
+                hasMoreCloudPages: federated.cloudSucceeded && hasMoreCloudPagesInLatestSync()
             )
 
         case .localHost(let requestedId, let requestedName):
@@ -2022,15 +2054,16 @@ extension AntigravityRPCClient {
                     originHostName: resolvedName,
                     timeoutInterval: perHostTimeout
                 )
-                async let jbLocalTask = self.fetchJetboxSummariesSnapshot(
+                async let jbLocalTask = self.fetchJetboxSummariesSnapshotOutcome(
                     cloud: false,
                     instanceUuidOverride: resolvedUuid,
                     originHostName: resolvedName,
-                    snapshotTimeout: min(perHostTimeout, 4.0)
+                    snapshotTimeout: max(3.0, min(perHostTimeout, 5.0))
                 )
 
                 let memOutcome = await memTask
-                let jbLocal = await jbLocalTask
+                let jbOutcome = await jbLocalTask
+                let jbLocal = jbOutcome.summaries
                 let memList: [CascadeSummary]
                 let memOk: Bool
                 switch memOutcome {
@@ -2048,7 +2081,11 @@ extension AntigravityRPCClient {
                     memList = []
                     memOk = false
                 }
-                let hasAuthoritativeSummaries = memOk && (!memList.isEmpty || jbLocal.isEmpty)
+                let hasAuthoritativeSummaries = Self.isAuthoritativeLocalSummarySync(
+                    trajSucceeded: memOk,
+                    trajIsEmpty: memList.isEmpty,
+                    jbOutcome: jbOutcome
+                )
                 if !jbLocal.isEmpty {
                     instOk = true
                 }
@@ -2174,6 +2211,10 @@ extension AntigravityRPCClient {
         pendingCloudNextPageToken?.isEmpty == false
     }
 
+    public func hasMoreCloudPagesInLatestSync() -> Bool {
+        hasPendingCloudConversationsPage() || lastCloudListHadMorePages
+    }
+
     /// Asynchronously backfills the next page of Cloud conversations (`boq-jetski` `backfillWalk`)
     /// without blocking initial handshake or foreground pull-to-refresh.
     public func fetchNextCloudConversationsPageIfAvailable(pageSize: Int = 100) async -> [CascadeSummary] {
@@ -2206,6 +2247,7 @@ extension AntigravityRPCClient {
                 Self.mergeSummaryEntry(s, into: &combined, cloudProjectsById: cloudProjectsSnapshot)
             }
             pendingCloudNextPageToken = decoded.nextPageToken.isEmpty ? nil : decoded.nextPageToken
+            lastCloudListHadMorePages = !decoded.nextPageToken.isEmpty
             return Array(combined.values)
         } catch {
             return []
@@ -2254,6 +2296,7 @@ extension AntigravityRPCClient {
                     )
                     succeededDirect = true
                     hasMorePages = !decoded.nextPageToken.isEmpty
+                    lastCloudListHadMorePages = hasMorePages
                     if !lightweightPoll {
                         pendingCloudNextPageToken = decoded.nextPageToken.isEmpty ? nil : decoded.nextPageToken
                     }
@@ -2918,14 +2961,57 @@ extension AntigravityRPCClient {
         }
     }
 
+    internal enum JetboxSnapshotStatus: Sendable {
+        case complete
+        case methodUnsupported
+        case partialOrFailed
+        case skipped
+    }
+
+    internal struct JetboxSnapshotOutcome: Sendable {
+        let summaries: [CascadeSummary]
+        let status: JetboxSnapshotStatus
+    }
+
+    internal static func isAuthoritativeLocalSummarySync(
+        trajSucceeded: Bool,
+        trajIsEmpty: Bool,
+        jbOutcome: JetboxSnapshotOutcome
+    ) -> Bool {
+        switch jbOutcome.status {
+        case .complete:
+            return !jbOutcome.summaries.isEmpty || (trajSucceeded && trajIsEmpty)
+        case .methodUnsupported:
+            return trajSucceeded
+        case .partialOrFailed, .skipped:
+            return false
+        }
+    }
+
     internal actor JetboxSnapshotAccumulator {
         private var byId: [String: CascadeSummary] = [:]
         private var finished: Bool = false
         private var recordedError: Error? = nil
+        private var lastFrameItemCount: Int = 0
+        private var lastFrameAt: Date? = nil
+        private var tailSettleDeadline: Date? = nil
 
-        func merge(_ items: [CascadeSummary], cloudProjectsById: [String: ProjectWorkspace]) {
+        func merge(
+            _ items: [CascadeSummary],
+            cloudProjectsById: [String: ProjectWorkspace],
+            tailSettleWindow: TimeInterval = 0.15
+        ) {
+            guard !items.isEmpty else { return }
             for item in items {
                 AntigravityRPCClient.mergeSummaryEntry(item, into: &byId, cloudProjectsById: cloudProjectsById)
+            }
+            let now = Date()
+            lastFrameItemCount = items.count
+            lastFrameAt = now
+            if items.count >= 100 {
+                tailSettleDeadline = nil
+            } else if tailSettleDeadline == nil {
+                tailSettleDeadline = now.addingTimeInterval(tailSettleWindow)
             }
         }
 
@@ -2936,8 +3022,15 @@ extension AntigravityRPCClient {
             }
         }
 
-        func status() -> (hasEntries: Bool, isFinished: Bool, error: Error?) {
-            (!byId.isEmpty, finished, recordedError)
+        func status() -> (
+            hasEntries: Bool,
+            isFinished: Bool,
+            error: Error?,
+            lastFrameItemCount: Int,
+            lastFrameAt: Date?,
+            tailSettleDeadline: Date?
+        ) {
+            (!byId.isEmpty, finished, recordedError, lastFrameItemCount, lastFrameAt, tailSettleDeadline)
         }
 
         func values() -> [CascadeSummary] {
@@ -3018,7 +3111,7 @@ extension AntigravityRPCClient {
         originHostName: String?,
         snapshotTimeout: TimeInterval,
         cloudProjectsSnapshot: [String: ProjectWorkspace]
-    ) async throws -> [CascadeSummary] {
+    ) async throws -> JetboxSnapshotOutcome {
         let stream = try subscribeEnvelopeStream(
             method: "JetboxSubscribeToSummaries",
             requestPayload: requestPayload,
@@ -3047,37 +3140,47 @@ extension AntigravityRPCClient {
         }
         defer { readerTask.cancel() }
 
+        let fullChunkSettle: TimeInterval = 0.80
         let deadline = Date().addingTimeInterval(max(0.5, snapshotTimeout))
         while Date() < deadline {
             let st = await accumulator.status()
-            if st.hasEntries {
-                // Allow a brief settle window so any back-to-back initial snapshot frames arrive together
-                let remaining = deadline.timeIntervalSinceNow
-                if !st.isFinished && remaining > 0.05 {
-                    let settleSeconds = min(0.22, remaining)
-                    try? await Task.sleep(nanoseconds: UInt64(settleSeconds * 1_000_000_000))
-                }
-                return await accumulator.values()
-            }
             if st.isFinished {
                 if let err = st.error {
+                    if st.hasEntries {
+                        return JetboxSnapshotOutcome(summaries: await accumulator.values(), status: .partialOrFailed)
+                    }
                     throw err
                 }
-                return await accumulator.values()
+                return JetboxSnapshotOutcome(summaries: await accumulator.values(), status: .complete)
             }
-            try? await Task.sleep(nanoseconds: 40_000_000)
+            if st.hasEntries {
+                let now = Date()
+                if let tailDeadline = st.tailSettleDeadline, now >= tailDeadline {
+                    return JetboxSnapshotOutcome(summaries: await accumulator.values(), status: .complete)
+                }
+                if st.tailSettleDeadline == nil,
+                   let lastAt = st.lastFrameAt,
+                   now.timeIntervalSince(lastAt) >= fullChunkSettle {
+                    return JetboxSnapshotOutcome(summaries: await accumulator.values(), status: .complete)
+                }
+            }
+            try? await Task.sleep(nanoseconds: 25_000_000)
         }
-        return await accumulator.values()
+        let finalStatus = await accumulator.status()
+        let items = await accumulator.values()
+        let settledTail = finalStatus.hasEntries && finalStatus.lastFrameItemCount < 100
+        return JetboxSnapshotOutcome(
+            summaries: items,
+            status: settledTail ? .complete : .partialOrFailed
+        )
     }
 
-    /// Reads the initial snapshot frame(s) emitted by `JetboxSubscribeToSummaries` (either local or `BACKEND_TYPE_REMOTE_AICODE` Cloud),
-    /// skipping empty initial ack frames and retrying `backendType` if the server rejects `"backend"`, then closes the temporary stream.
-    public func fetchJetboxSummariesSnapshot(
+    internal func fetchJetboxSummariesSnapshotOutcome(
         cloud: Bool,
         instanceUuidOverride: String? = nil,
         originHostName: String? = nil,
         snapshotTimeout: TimeInterval = 4.0
-    ) async -> [CascadeSummary] {
+    ) async -> JetboxSnapshotOutcome {
         let cloudProjectsSnapshot = self.cachedCloudProjectsById
         let primaryPayload: [String: JSONValue] = cloud
             ? ["backend": .string("BACKEND_TYPE_REMOTE_AICODE")]
@@ -3091,9 +3194,7 @@ extension AntigravityRPCClient {
                 snapshotTimeout: snapshotTimeout,
                 cloudProjectsSnapshot: cloudProjectsSnapshot
             )
-            if !primary.isEmpty || !cloud {
-                return primary
-            }
+            return primary
         } catch let AntigravityRPCError.httpError(_, body)
             where cloud && ProtocolCompatibilityEngine.extractUnknownProtoFieldName(from: body)?.lowercased() == "backend" {
             if let fallback = try? await readJetboxSnapshotOnce(
@@ -3106,10 +3207,34 @@ extension AntigravityRPCClient {
             ) {
                 return fallback
             }
+            return JetboxSnapshotOutcome(summaries: [], status: .partialOrFailed)
+        } catch let AntigravityRPCError.httpError(code, body) {
+            let isUnsupported = ([404, 405, 415, 501].contains(code)
+                || ProtocolCompatibilityEngine.isMethodUnimplementedResponse(statusCode: code, body: body))
+                && !ProtocolCompatibilityEngine.isInstanceNotRegisteredResponse(statusCode: code, body: body)
+            return JetboxSnapshotOutcome(
+                summaries: [],
+                status: isUnsupported ? .methodUnsupported : .partialOrFailed
+            )
         } catch {
-            return []
+            return JetboxSnapshotOutcome(summaries: [], status: .partialOrFailed)
         }
-        return []
+    }
+
+    /// Reads the initial snapshot frame(s) emitted by `JetboxSubscribeToSummaries` (either local or `BACKEND_TYPE_REMOTE_AICODE` Cloud),
+    /// skipping empty initial ack frames and retrying `backendType` if the server rejects `"backend"`, then closes the temporary stream.
+    public func fetchJetboxSummariesSnapshot(
+        cloud: Bool,
+        instanceUuidOverride: String? = nil,
+        originHostName: String? = nil,
+        snapshotTimeout: TimeInterval = 4.0
+    ) async -> [CascadeSummary] {
+        await fetchJetboxSummariesSnapshotOutcome(
+            cloud: cloud,
+            instanceUuidOverride: instanceUuidOverride,
+            originHostName: originHostName,
+            snapshotTimeout: snapshotTimeout
+        ).summaries
     }
 
     /// Decodes a `JetboxSubscribeToSummariesResponse` (`updates` map + `deletes` array, `trajectorySummaries` map, or mock `summaries` array).

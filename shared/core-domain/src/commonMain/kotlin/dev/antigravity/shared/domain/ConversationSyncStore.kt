@@ -306,8 +306,12 @@ public class ConversationSyncStore(
                     fallbackHostId = host.instanceId,
                     fallbackHostName = host.hostname,
                 )
-                refreshedSummaryKeys.add(directKey)
-                refreshedWorkspaceKeys.add(directKey)
+                if (authoritativeUuids.isNotEmpty()) {
+                    refreshedSummaryKeys.add(directKey)
+                }
+                if (authoritativeWorkspaceUuids.isNotEmpty()) {
+                    refreshedWorkspaceKeys.add(directKey)
+                }
                 if (result.summaries.any { it.isCloud }) {
                     refreshedSummaryKeys.add("cloud")
                     refreshedWorkspaceKeys.add("cloud")
