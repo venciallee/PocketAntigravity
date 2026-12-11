@@ -177,11 +177,28 @@ jobs:
           echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
           echo "build_number=${BUILD_NUM}" >> "$GITHUB_OUTPUT"
 
+      - name: Restore Cached Kotlin/Native Toolchain (~/.konan)
+        uses: actions/cache@v4
+        with:
+          path: ~/.konan
+          key: konan-macos-26-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml') }}
+          restore-keys: |
+            konan-macos-26-${{ runner.os }}-
+
+      - name: Set up JDK 21 for KMP Shared Core
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
       - name: Build Release KMP XCFramework & Generate Xcode Project
         run: |
           set -euo pipefail
           if ! command -v xcodegen >/dev/null 2>&1; then
-            brew install xcodegen
+            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install xcodegen
           fi
           bash scripts/sync-xcode.sh --release-kmp --require-kmp
 
@@ -307,11 +324,28 @@ jobs:
           echo "ASC_KEY_PATH=${KEY_PATH}" >> "$GITHUB_ENV"
           echo "EXPORT_OPTIONS_PLIST=${EXPORT_PLIST}" >> "$GITHUB_ENV"
 
+      - name: Restore Cached Kotlin/Native Toolchain (~/.konan)
+        uses: actions/cache@v4
+        with:
+          path: ~/.konan
+          key: konan-macos-26-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml') }}
+          restore-keys: |
+            konan-macos-26-${{ runner.os }}-
+
+      - name: Set up JDK 21 for KMP Shared Core
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
       - name: Build Release KMP XCFramework & Generate Xcode Project
         run: |
           set -euo pipefail
           if ! command -v xcodegen >/dev/null 2>&1; then
-            brew install xcodegen
+            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install xcodegen
           fi
           bash scripts/sync-xcode.sh --release-kmp --require-kmp
 
