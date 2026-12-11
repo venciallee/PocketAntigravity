@@ -326,22 +326,31 @@ jobs:
           set -euo pipefail
           ARCHIVE_PATH="${RUNNER_TEMP}/PocketIon.xcarchive"
           EXPORT_DIR="${RUNNER_TEMP}/export"
-          mkdir -p "${EXPORT_DIR}"
+          mkdir -p "${EXPORT_DIR}" "${HOME}/Library/Developer/Xcode/UserData/Provisioning Profiles"
 
-          xcodebuild archive \
-            -project PocketIon.xcodeproj \
-            -scheme PocketIon \
-            -configuration Release \
-            -destination "generic/platform=iOS" \
-            -archivePath "${ARCHIVE_PATH}" \
-            -derivedDataPath "${RUNNER_TEMP}/DerivedData" \
-            DEVELOPMENT_TEAM="${APPLE_TEAM_ID}" \
-            MARKETING_VERSION="${VERSION_NAME}" \
-            CURRENT_PROJECT_VERSION="${BUILD_NUM}" \
-            -authenticationKeyPath "${ASC_KEY_PATH}" \
-            -authenticationKeyID "${ASC_API_KEY_ID}" \
-            -authenticationKeyIssuerID "${ASC_API_ISSUER_ID}" \
-            -allowProvisioningUpdates
+          run_archive() {
+            xcodebuild archive \
+              -project PocketIon.xcodeproj \
+              -scheme PocketIon \
+              -configuration Release \
+              -destination "generic/platform=iOS" \
+              -archivePath "${ARCHIVE_PATH}" \
+              -derivedDataPath "${RUNNER_TEMP}/DerivedData" \
+              DEVELOPMENT_TEAM="${APPLE_TEAM_ID}" \
+              MARKETING_VERSION="${VERSION_NAME}" \
+              CURRENT_PROJECT_VERSION="${BUILD_NUM}" \
+              -authenticationKeyPath "${ASC_KEY_PATH}" \
+              -authenticationKeyID "${ASC_API_KEY_ID}" \
+              -authenticationKeyIssuerID "${ASC_API_ISSUER_ID}" \
+              -allowProvisioningUpdates
+          }
+
+          if ! run_archive; then
+            echo "::warning::Initial xcodebuild archive failed (Xcode parallel Provisioning Profiles race on fresh runner); retrying once with downloaded profiles & DerivedData..."
+            ls -la "${HOME}/Library/Developer/Xcode/UserData/Provisioning Profiles" || true
+            rm -rf "${ARCHIVE_PATH}"
+            run_archive
+          fi
 
           xcodebuild -exportArchive \
             -archivePath "${ARCHIVE_PATH}" \
