@@ -42,7 +42,7 @@ concurrency:
 jobs:
   capture-ios-watch:
     name: Capture iOS & Apple Watch Simulator Screenshots + Demo Video
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 75
     permissions:
       contents: read
@@ -53,25 +53,15 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Select latest stable Xcode on runner
-        run: |
-          set -euo pipefail
-          DEFAULT_VER="$(xcodebuild -version 2>/dev/null | head -n 1 || true)"
-          echo "Runner default: $DEFAULT_VER"
-          if ! echo "$DEFAULT_VER" | grep -qE '^Xcode 26\.([4-9]|[1-9][0-9])'; then
-            LATEST_XCODE="$(ls -d /Applications/Xcode_26*.app /Applications/Xcode_16*.app /Applications/Xcode*.app 2>/dev/null | grep -viE 'beta|rc' | sort -V | tail -n 1)"
-            if [ -n "$LATEST_XCODE" ]; then
-              sudo xcode-select -s "$LATEST_XCODE/Contents/Developer"
-            fi
-          fi
-          xcodebuild -version
+      - name: Select stable Xcode 27.x (iOS 27 SDK)
+        run: bash scripts/select-xcode.sh 27
 
       - name: Restore Cached KMP AntigravityShared.xcframework
         id: kmp-xcf-cache
         uses: actions/cache@v4
         with:
           path: shared/umbrella/build/XCFrameworks/debug/AntigravityShared.xcframework
-          key: kmp-xcframework-macos-26-${{ runner.os }}-${{ hashFiles('shared/**', 'gradle/**', 'settings.gradle.kts', 'build.gradle.kts', 'gradle.properties') }}
+          key: kmp-xcframework-xcode-27-${{ runner.os }}-${{ hashFiles('shared/**', 'gradle/**', 'settings.gradle.kts', 'build.gradle.kts', 'gradle.properties') }}
 
       - name: Set up JDK 21 for KMP Shared Core
         if: steps.kmp-xcf-cache.outputs.cache-hit != 'true'

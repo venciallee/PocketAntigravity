@@ -32,6 +32,7 @@ WATCH_WRAPPER = "PocketIonWatch.app"
 PREFERRED_WATCHES = [
     "Apple Watch Series 10 (46mm)",
     "Apple Watch Series 11 (46mm)",
+    "Apple Watch Series 12 (46mm)",
     "Apple Watch Ultra 3 (49mm)",
     "Apple Watch Ultra 2 (49mm)",
     "Apple Watch Series 10 (42mm)",

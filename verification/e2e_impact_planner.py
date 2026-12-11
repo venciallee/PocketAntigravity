@@ -78,6 +78,7 @@ GLOBAL_FULL_ESCALATION_PATTERNS: list[tuple[str, str]] = [
     ("apps/ios/Packages/AntigravityData/Sources/AntigravityData/Store/AntigravitySessionStore.swift", "Central session store root state changed"),
     ("apps/ios/Packages/AntigravityData/Sources/AntigravityData/Fixtures/ESDDVerificationFixtures.swift", "Shared ESDD fixtures changed"),
     ("verification/ios-simulator-runner.py", "iOS Simulator E2E runner changed"),
+    ("scripts/select-xcode.sh", "CI Xcode / iOS SDK toolchain selection changed"),
 ]
 
 
@@ -1598,7 +1599,7 @@ def run_self_tests() -> None:
     assert p21["mode"] == "scoped" and not p21["isRelease"]
     assert p21["gates"]["iosSimulatorMode"] == "scoped"
 
-    # 22. Dedicated iPhone Duo / release / history-guard workflow YAML edits never hijack macos-26 runner slots
+    # 22. Dedicated iPhone Duo / release / history-guard workflow YAML edits never hijack macOS runner slots
     p22 = build_verification_plan(
         changed_files=[
             ".github/workflows/ios-duo-e2e.yml",
@@ -1612,7 +1613,13 @@ def run_self_tests() -> None:
     assert not p22["gates"]["needsMacOS"]
     assert p22["gates"]["iosSimulatorMode"] == "skip"
 
-    print("✓ e2e_impact_planner self-test PASSED (22/22 scenarios + PR-fast lane + Watch/Android scoping + 8/8 release triggers + compat-guardrails scoping + XCUITest parity verified)")
+    # 23. A CI Xcode toolchain switch must prove the app still compiles (PR fast: Swift tests + build-only)
+    p23 = build_verification_plan(changed_files=["scripts/select-xcode.sh"], pr_fast=True)
+    assert p23["gates"]["needsMacOS"]
+    assert p23["gates"]["gate1SwiftDataTests"]
+    assert p23["gates"]["iosSimulatorMode"] == "build-only"
+
+    print("✓ e2e_impact_planner self-test PASSED (23/23 scenarios + PR-fast lane + Watch/Android scoping + 8/8 release triggers + compat-guardrails scoping + XCUITest parity verified)")
 
 
 def main() -> int:
