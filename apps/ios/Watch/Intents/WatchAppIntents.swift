@@ -34,8 +34,9 @@ public final class WatchLaunchRouteCoordinator {
 /// `W07_VOICE_INPUT` (`To: New task`) in launch-to-listen mode with zero extra taps.
 public struct StartWatchVoiceTaskIntent: AppIntent {
     public static let title: LocalizedStringResource = "Start Voice Task"
+    // App Store Connect rejects App Intent descriptions containing "Apple" (ITMS-90626).
     public static let description = IntentDescription(
-        "Opens PocketIon on Apple Watch directly into live voice input to start a new agent task."
+        "Opens PocketIon on your watch directly into live voice input to start a new agent task."
     )
     public static let openAppWhenRun: Bool = true
 
@@ -52,7 +53,7 @@ public struct StartWatchVoiceTaskIntent: AppIntent {
 public struct OpenWatchPendingApprovalIntent: AppIntent {
     public static let title: LocalizedStringResource = "Review Pending Approval"
     public static let description = IntentDescription(
-        "Opens PocketIon on Apple Watch to review and approve the latest waiting agent command."
+        "Opens PocketIon on your watch to review and approve the latest waiting agent command."
     )
     public static let openAppWhenRun: Bool = true
 

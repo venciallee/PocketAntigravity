@@ -45,8 +45,10 @@ targets:
         embed: true
       - target: PocketIonShare
         embed: true
-      - target: PocketIonWatch
-        embed: true
+      # PocketIonWatch is intentionally NOT embedded: the watch app is not shipped yet, and anything
+      # embedded here is uploaded and scanned by App Store Connect with every iOS build. To ship it,
+      # re-add `- target: PocketIonWatch` / `embed: true` and restore the Watch manifest checks in
+      # .github/workflows/ios-release.yml.
     info:
       path: apps/ios/App/Support/Info.plist
       properties:
