@@ -340,7 +340,7 @@ if not all_teams:
     sys.exit(0)
 
 team_active_profile_count = {t: 0 for t in all_teams}
-exact_prefixes_by_team = {}  # (team, prefix) -> set of matched suffixes ("", ".LiveActivity", ".Share")
+exact_prefixes_by_team = {}  # (team, prefix) -> set of matched suffixes ("", ".liveactivityext", ".shareext")
 wildcard_plans_by_team = {}  # team -> list[(rank, cand_prefix, reason)]
 
 for tid, pl in parsed_profiles:
@@ -381,7 +381,7 @@ for tid, pl in parsed_profiles:
             wildcard_plans_by_team.setdefault(tid, []).append((1, env_prefix, f"cached '{ns}.*' wildcard profile"))
     else:
         matched_ext = False
-        for suffix in (".LiveActivity", ".Share"):
+        for suffix in (".liveactivityext", ".shareext"):
             if pattern.endswith(suffix):
                 base_p = pattern[: -len(suffix)]
                 if not env_prefix or env_prefix == base_p:
@@ -410,7 +410,7 @@ def describe_team(tid: str, fallback: str) -> str:
 def enqueue_team_plans(tid: str, tier_label: str):
     # Exact cached 3-target profiles for this team first
     for (t, base_p), suffixes in exact_prefixes_by_team.items():
-        if t == tid and {"", ".LiveActivity", ".Share"}.issubset(suffixes):
+        if t == tid and {"", ".liveactivityext", ".shareext"}.issubset(suffixes):
             add_plan(tid, base_p, describe_team(tid, f"{tier_label} · cached exact profiles"))
     # Wildcard profiles for this team
     for _, cand_p, reason in sorted(wildcard_plans_by_team.get(tid, []), key=lambda x: x[0]):
