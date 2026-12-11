@@ -181,7 +181,7 @@ jobs:
         run: |
           set -euo pipefail
           if ! command -v xcodegen >/dev/null 2>&1; then
-            brew install xcodegen
+            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install xcodegen
           fi
           bash scripts/sync-xcode.sh --release-kmp --require-kmp
 
@@ -311,7 +311,7 @@ jobs:
         run: |
           set -euo pipefail
           if ! command -v xcodegen >/dev/null 2>&1; then
-            brew install xcodegen
+            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install xcodegen
           fi
           bash scripts/sync-xcode.sh --release-kmp --require-kmp
 

@@ -239,6 +239,14 @@ jobs:
           xcodebuild -version
           swift --version
 
+      - name: Restore Cached SwiftPM Build (AntigravityData)
+        uses: actions/cache@v4
+        with:
+          path: apps/ios/Packages/AntigravityData/.build
+          key: spm-antigravitydata-macos-26-${{ runner.os }}-${{ hashFiles('apps/ios/Packages/AntigravityData/**') }}
+          restore-keys: |
+            spm-antigravitydata-macos-26-${{ runner.os }}-
+
       - name: "[Gate 1] Swift 6 Package Compilation & XCTest Suite (AntigravityData)"
         run: |
           set -euo pipefail
@@ -252,6 +260,15 @@ jobs:
         with:
           path: shared/umbrella/build/XCFrameworks/debug/AntigravityShared.xcframework
           key: kmp-xcframework-macos-26-${{ runner.os }}-${{ hashFiles('shared/**', 'gradle/**', 'settings.gradle.kts', 'build.gradle.kts', 'gradle.properties') }}
+
+      - name: Restore Cached Kotlin/Native Toolchain (~/.konan)
+        if: needs.adaptive-gatekeeper.outputs.run_kmp_ios_tests == 'true' || needs.adaptive-gatekeeper.outputs.is_release == 'true' || steps.kmp-xcf-cache.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.konan
+          key: konan-macos-26-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml') }}
+          restore-keys: |
+            konan-macos-26-${{ runner.os }}-
 
       - name: Set up JDK 21 for KMP Shared Core
         if: needs.adaptive-gatekeeper.outputs.run_kmp_ios_tests == 'true' || needs.adaptive-gatekeeper.outputs.is_release == 'true' || steps.kmp-xcf-cache.outputs.cache-hit != 'true'
@@ -281,9 +298,9 @@ jobs:
               :shared:core-domain:iosSimulatorArm64Test \
               :shared:umbrella:iosSimulatorArm64Test \
               :shared:umbrella:assembleAntigravitySharedDebugXCFramework \
-              --no-daemon 2>&1 | tee verification/output/real-simulator/kmp-xcframework.log
+              --build-cache --no-daemon 2>&1 | tee verification/output/real-simulator/kmp-xcframework.log
           else
-            ./gradlew :shared:umbrella:assembleAntigravitySharedDebugXCFramework --no-daemon 2>&1 | tee verification/output/real-simulator/kmp-xcframework.log
+            ./gradlew :shared:umbrella:assembleAntigravitySharedDebugXCFramework --build-cache --no-daemon 2>&1 | tee verification/output/real-simulator/kmp-xcframework.log
           fi
           ls -la shared/umbrella/build/XCFrameworks/debug/AntigravityShared.xcframework
 
@@ -291,7 +308,7 @@ jobs:
         if: needs.adaptive-gatekeeper.outputs.run_ios_e2e == 'true' || needs.adaptive-gatekeeper.outputs.is_release == 'true'
         run: |
           if ! command -v xcodegen >/dev/null 2>&1; then
-            brew install xcodegen
+            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install xcodegen
           fi
           python3 -m pip install --break-system-packages --quiet pillow || pip3 install --quiet pillow
 
