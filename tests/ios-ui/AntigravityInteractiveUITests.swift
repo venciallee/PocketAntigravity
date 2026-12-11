@@ -2560,6 +2560,7 @@ final class AntigravityInteractiveUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [onlineExpectation], timeout: 12), .completed)
 
         func clearComposerText(_ input: XCUIElement) {
+            focusComposerInput(input, in: app)
             let placeholder = input.placeholderValue ?? ""
             for _ in 0..<3 {
                 let current = (input.value as? String) ?? ""
@@ -2841,7 +2842,7 @@ final class AntigravityInteractiveUITests: XCTestCase {
         XCTAssertTrue(attachOnlySent, "Sending with only an attached @ mention chip must dispatch fallback context prompt + file item")
 
         // Folder mention (`@tag/` -> `Kind.folder`) attach + live send wire verification
-        chatInput.tap()
+        focusComposerInput(chatInput, in: app)
         chatInput.typeText("@tag/")
         let folderRow = app.buttons["mention-row-file:internal/tag/"].firstMatch
         XCTAssertTrue(folderRow.waitForExistence(timeout: 6), "Typing '@tag/' must list folder internal/tag/ via SearchWorkspaceFiles")
@@ -2860,7 +2861,7 @@ final class AntigravityInteractiveUITests: XCTestCase {
         XCTAssertTrue(folderSent, "Sending with attached @tag/ folder chip must transmit folder URI on wire")
 
         // Attach a chip then trigger `/new` in Chat -> must clear stale chips and start a fresh empty conversation
-        chatInput.tap()
+        focusComposerInput(chatInput, in: app)
         chatInput.typeText("@READ")
         XCTAssertTrue(readmeRow.waitForExistence(timeout: 6))
         readmeRow.tap()
@@ -2889,7 +2890,7 @@ final class AntigravityInteractiveUITests: XCTestCase {
         XCTAssertTrue(chatInput.waitForExistence(timeout: 6))
 
         let searchCountBeforeCloud = server.searchWorkspaceFilesCount()
-        chatInput.tap()
+        focusComposerInput(chatInput, in: app)
         chatInput.typeText("/")
         XCTAssertTrue(slashPopup.waitForExistence(timeout: 4))
         XCTAssertTrue(app.buttons["composer-slash-item-plan"].waitForExistence(timeout: 4))
