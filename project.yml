@@ -61,6 +61,11 @@ targets:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
         NSUserActivityTypes:
@@ -201,7 +206,7 @@ targets:
     settings:
       base:
         PRODUCT_NAME: PocketIonLiveActivity
-        PRODUCT_BUNDLE_IDENTIFIER: $(ANTIGRAVITY_BUNDLE_PREFIX).LiveActivity
+        PRODUCT_BUNDLE_IDENTIFIER: $(ANTIGRAVITY_BUNDLE_PREFIX).LiveActivityIon
         INFOPLIST_KEY_CFBundleDisplayName: "PocketIon Live Activity"
         SKIP_INSTALL: YES
         MARKETING_VERSION: "0.0.1"
@@ -242,7 +247,7 @@ targets:
     settings:
       base:
         PRODUCT_NAME: PocketIonShare
-        PRODUCT_BUNDLE_IDENTIFIER: $(ANTIGRAVITY_BUNDLE_PREFIX).Share
+        PRODUCT_BUNDLE_IDENTIFIER: $(ANTIGRAVITY_BUNDLE_PREFIX).ShareIon
         INFOPLIST_KEY_CFBundleDisplayName: "Send to PocketIon"
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) ANTIGRAVITY_SHARE_EXTENSION"
         SKIP_INSTALL: YES
