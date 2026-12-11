@@ -175,6 +175,10 @@ def evaluate_batch_decision(
         should_run = True
         trigger_tier = "manual-batch"
         reason = "Manual Batch E2E requested via workflow_dispatch (mode=batch)"
+    elif last_failed_sha and head_sha and last_failed_sha == head_sha:
+        should_run = False
+        trigger_tier = "skip-awaiting-fix"
+        reason = f"HEAD ({head_sha[:8]}) already failed Batch E2E and is tracked in regression issue; waiting for fix commit"
     elif not baseline_reachable:
         should_run = True
         trigger_tier = "initial-baseline"
@@ -186,10 +190,6 @@ def evaluate_batch_decision(
             reason = f"No new commits on main since last green E2E ({last_green_sha[:8]})"
         else:
             reason = f"{total_commit_count} commit(s) since {last_green_sha[:8]} are docs/CI-only (0 runtime code MRs)"
-    elif last_failed_sha and head_sha and last_failed_sha == head_sha:
-        should_run = False
-        trigger_tier = "skip-awaiting-fix"
-        reason = f"HEAD ({head_sha[:8]}) already failed Batch E2E and is tracked in regression issue; waiting for fix commit"
     elif code_commit_count >= burst_mr_threshold:
         should_run = True
         trigger_tier = "burst"
@@ -518,7 +518,18 @@ def run_self_tests() -> None:
     assert d9["shouldRun"] is True and d9["triggerTier"] == "initial-baseline"
     assert all(d9["lanes"].values())
 
-    print("✓ adaptive_batch_gatekeeper self-test PASSED (9/9 adaptive batch & release scenarios verified)")
+    # 10. No prior green baseline yet, but HEAD already failed -> skip scheduled spam until fix commit
+    d10 = evaluate_batch_decision(
+        head_sha=head,
+        last_green_sha="",
+        last_failed_sha=head,
+        baseline_reachable=False,
+        commits=[],
+        now_epoch=now,
+    )
+    assert d10["shouldRun"] is False and d10["triggerTier"] == "skip-awaiting-fix"
+
+    print("✓ adaptive_batch_gatekeeper self-test PASSED (10/10 adaptive batch & release scenarios verified)")
 
 
 def main() -> int:

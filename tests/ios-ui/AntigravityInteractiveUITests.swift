@@ -28,6 +28,12 @@ private final class EmbeddedDesktopMockServer: @unchecked Sendable {
         return searchWorkspaceFilesRequests.count
     }
 
+    func searchWorkspaceFilesRequestsSnapshot() -> [[String: String]] {
+        lock.lock()
+        defer { lock.unlock() }
+        return searchWorkspaceFilesRequests
+    }
+
     func setSearchWorkspaceFilesServerError(_ failed: Bool) {
         lock.lock()
         searchWorkspaceFilesServerError = failed
@@ -103,7 +109,7 @@ private final class EmbeddedDesktopMockServer: @unchecked Sendable {
                 Darwin.bind(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_in>.size))
             }
         }
-        guard bindResult == 0, Darwin.listen(fd, 32) == 0 else {
+        guard bindResult == 0, Darwin.listen(fd, 128) == 0 else {
             Darwin.close(fd)
             throw NSError(domain: "EmbeddedDesktopMockServer", code: 2, userInfo: [NSLocalizedDescriptionKey: "bind/listen failed"])
         }
@@ -405,6 +411,8 @@ private final class EmbeddedDesktopMockServer: @unchecked Sendable {
             }
             var yes: Int32 = 1
             _ = Darwin.setsockopt(clientFD, SOL_SOCKET, SO_NOSIGPIPE, &yes, socklen_t(MemoryLayout<Int32>.size))
+            var recvTimeout = timeval(tv_sec: 5, tv_usec: 0)
+            _ = Darwin.setsockopt(clientFD, SOL_SOCKET, SO_RCVTIMEO, &recvTimeout, socklen_t(MemoryLayout<timeval>.size))
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 self?.handleClient(clientFD)
             }
@@ -2820,14 +2828,29 @@ final class AntigravityInteractiveUITests: XCTestCase {
 
         // Attachment-only send (empty text + `@README.md` chip)
         clearComposerText(chatInput)
-        chatInput.typeText("@READ")
+        chatInput.typeText("@read")
         let readmeRow = app.buttons["mention-row-file:README.md"].firstMatch
         if !readmeRow.waitForExistence(timeout: 6) {
             clearComposerText(chatInput)
             focusComposerInput(chatInput, in: app)
-            chatInput.typeText("@READ")
+            chatInput.typeText("@read")
         }
-        XCTAssertTrue(readmeRow.waitForExistence(timeout: 6))
+        let readmeFound = readmeRow.waitForExistence(timeout: 6)
+        if !readmeFound {
+            let inputVal = (chatInput.value as? String) ?? "<nil>"
+            let hostErr = app.descendants(matching: .any)["mention-host-error-banner"].exists
+            let hostUnsup = app.descendants(matching: .any)["mention-host-unsupported-banner"].exists
+            let visibleMentionIds = app.buttons.allElementsBoundByIndex
+                .map(\.identifier)
+                .filter { $0.hasPrefix("mention-") }
+            XCTFail(
+                "Expected mention-row-file:README.md after typing '@read' in Active Chat "
+                    + "(inputValue=\(inputVal), mentionPopupExists=\(mentionPopup.exists), "
+                    + "hostError=\(hostErr), hostUnsupported=\(hostUnsup), "
+                    + "visibleMentionButtons=\(visibleMentionIds), "
+                    + "searchReqs=\(server.searchWorkspaceFilesRequestsSnapshot()))"
+            )
+        }
         readmeRow.tap()
         XCTAssertTrue(app.buttons["composer-chip-@README.md"].waitForExistence(timeout: 4))
         let countBeforeAttachOnly = server.sentMessageBodiesSnapshot().count
@@ -2862,7 +2885,7 @@ final class AntigravityInteractiveUITests: XCTestCase {
 
         // Attach a chip then trigger `/new` in Chat -> must clear stale chips and start a fresh empty conversation
         focusComposerInput(chatInput, in: app)
-        chatInput.typeText("@READ")
+        chatInput.typeText("@read")
         XCTAssertTrue(readmeRow.waitForExistence(timeout: 6))
         readmeRow.tap()
         let staleReadmeChip = app.buttons["composer-chip-@README.md"].firstMatch
@@ -3066,7 +3089,13 @@ final class AntigravityInteractiveUITests: XCTestCase {
 
         let qrCloseButton = app.buttons["btn-qr-close"]
         XCTAssertTrue(qrCloseButton.waitForExistence(timeout: 6), "Pair via QR Code must present QR scanner sheet")
-        qrCloseButton.tap()
+        _ = waitUntilCondition(timeout: 3) { qrCloseButton.isHittable }
+        for _ in 0..<2 {
+            if !qrCloseButton.exists { break }
+            qrCloseButton.tap()
+            if waitForNonExistence(qrCloseButton, timeout: 3) { break }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.35))
+        }
         XCTAssertTrue(waitForNonExistence(qrCloseButton, timeout: 5), "QR scanner sheet must dismiss cleanly")
         XCTAssertTrue(getStartedButton.waitForExistence(timeout: 5) && getStartedButton.isHittable)
 
