@@ -163,7 +163,7 @@ jobs:
     name: Swift 6 XCTest + iOS Build (PR Fast Compile / Opt-in Full Simulator E2E)
     needs: plan-and-fast-gates
     if: needs.plan-and-fast-gates.outputs.needs_macos == 'true'
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 75
     permissions:
       contents: read
@@ -180,17 +180,10 @@ jobs:
           name: e2e-verification-plan
           path: verification/output
 
-      - name: Select latest stable Xcode 26.4+ on runner
+      - name: Select stable Xcode 27.x (iOS 27 SDK)
         run: |
-          ls -d /Applications/Xcode*.app
-          DEFAULT_VER="$(xcodebuild -version 2>/dev/null | head -n 1 || true)"
-          echo "Runner default: $DEFAULT_VER"
-          if ! echo "$DEFAULT_VER" | grep -qE '^Xcode 26\.([4-9]|[1-9][0-9])'; then
-            LATEST_XCODE="$(ls -d /Applications/Xcode_26*.app /Applications/Xcode_16*.app /Applications/Xcode*.app 2>/dev/null | grep -viE 'beta|rc' | sort -V | tail -n 1)"
-            echo "Switching to Xcode: $LATEST_XCODE"
-            sudo xcode-select -s "$LATEST_XCODE/Contents/Developer"
-          fi
-          xcodebuild -version
+          set -euo pipefail
+          bash scripts/select-xcode.sh 27
           swift --version
           xcrun simctl list runtimes | head -n 20
 
@@ -199,9 +192,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: apps/ios/Packages/AntigravityData/.build
-          key: spm-antigravitydata-macos-26-${{ runner.os }}-${{ hashFiles('apps/ios/Packages/AntigravityData/**') }}
+          key: spm-antigravitydata-xcode-27-${{ runner.os }}-${{ hashFiles('apps/ios/Packages/AntigravityData/**') }}
           restore-keys: |
-            spm-antigravitydata-macos-26-${{ runner.os }}-
+            spm-antigravitydata-xcode-27-${{ runner.os }}-
 
       - name: "[Gate 1] Swift 6 Package Compilation & XCTest Suite (AntigravityData)"
         if: needs.plan-and-fast-gates.outputs.run_gate1 == 'true'
@@ -216,15 +209,16 @@ jobs:
         uses: actions/cache@v4
         with:
           path: shared/umbrella/build/XCFrameworks/debug/AntigravityShared.xcframework
-          key: kmp-xcf-${{ needs.plan-and-fast-gates.outputs.run_ios_device_build == 'true' && 'full' || 'sim' }}-macos-26-${{ runner.os }}-${{ hashFiles('shared/**', 'gradle/**', 'settings.gradle.kts', 'build.gradle.kts', 'gradle.properties') }}
+          key: kmp-xcf-${{ needs.plan-and-fast-gates.outputs.run_ios_device_build == 'true' && 'full' || 'sim' }}-xcode-27-${{ runner.os }}-${{ hashFiles('shared/**', 'gradle/**', 'settings.gradle.kts', 'build.gradle.kts', 'gradle.properties') }}
 
       - name: Restore Cached Kotlin/Native Toolchain (~/.konan)
         if: needs.plan-and-fast-gates.outputs.run_gate3_ios_build == 'true' && (steps.kmp-xcf-cache.outputs.cache-hit != 'true' || needs.plan-and-fast-gates.outputs.is_release == 'true')
         uses: actions/cache@v4
         with:
           path: ~/.konan
-          key: konan-macos-26-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml') }}
+          key: konan-xcode-27-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml') }}
           restore-keys: |
+            konan-xcode-27-${{ runner.os }}-
             konan-macos-26-${{ runner.os }}-
 
       - name: Set up JDK 21 for KMP Shared Core
@@ -273,9 +267,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .build/DerivedData
-          key: xcode-deriveddata-macos-26-${{ runner.os }}-${{ hashFiles('project.yml', 'apps/ios/**') }}
+          key: xcode-deriveddata-xcode-27-${{ runner.os }}-${{ hashFiles('project.yml', 'apps/ios/**') }}
           restore-keys: |
-            xcode-deriveddata-macos-26-${{ runner.os }}-
+            xcode-deriveddata-xcode-27-${{ runner.os }}-
 
       - name: "[Gate 3-5] iOS Pure Compile (PR Fast) or Full Simulator XCUITest + Live App RPC + Screenshots"
         if: needs.plan-and-fast-gates.outputs.run_gate3_ios_build == 'true'

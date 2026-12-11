@@ -36,8 +36,12 @@ from pathlib import Path
 from typing import Any
 
 
+# Newest first. The `xcode-27` CI image ships iPhone 17/17e/18 Pro/Air/Duo (no iPhone 16/15).
 PREFERRED_IPHONES = [
+    "iPhone 18 Pro",
+    "iPhone 17 Pro",
     "iPhone 16 Pro",
+    "iPhone 17",
     "iPhone 16",
     "iPhone 15 Pro",
     "iPhone 15",
@@ -138,7 +142,7 @@ def select_iphone_simulator() -> tuple[str, str, str]:
     for runtime in runtimes:
         for dev in devices[runtime]:
             name = dev.get("name", "")
-            if dev.get("isAvailable") and "iPhone" in name and "SE" not in name:
+            if dev.get("isAvailable") and "iPhone" in name and "SE" not in name and "Duo" not in name:
                 return dev["udid"], name, runtime
 
     for runtime in runtimes:

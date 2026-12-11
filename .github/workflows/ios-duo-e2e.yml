@@ -29,17 +29,11 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Select Xcode 27.1+ & Inspect iPhone Duo Simulator Runtime
+      - name: Select stable Xcode 27.x & Inspect iPhone Duo Simulator Runtime
         id: xcode
         run: |
           set -euo pipefail
-          ls -d /Applications/Xcode*.app || true
-          LATEST_XCODE="$(ls -d /Applications/Xcode_27*.app /Applications/Xcode*.app 2>/dev/null | sort -V | tail -n 1)"
-          if [ -n "${LATEST_XCODE}" ] && [ -d "${LATEST_XCODE}/Contents/Developer" ]; then
-            echo "Selecting Xcode: ${LATEST_XCODE}"
-            sudo xcode-select -s "${LATEST_XCODE}/Contents/Developer"
-          fi
-          xcodebuild -version
+          bash scripts/select-xcode.sh 27
           swift --version
           echo "=== Installed Runtimes ==="
           xcrun simctl list runtimes
