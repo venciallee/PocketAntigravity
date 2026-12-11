@@ -493,8 +493,8 @@ def verify_local_signing_xcconfig(repo_root: Path) -> None:
         "PocketIon": "",
         "PocketIonWatch": ".watchkitapp",
         "PocketIonWatchWidgets": ".watchkitapp.widgets",
-        "PocketIonLiveActivity": ".liveactivityext",
-        "PocketIonShare": ".shareext",
+        "PocketIonLiveActivity": ".LiveActivityIon",
+        "PocketIonShare": ".ShareIon",
     }
 
     if local_xc.exists():

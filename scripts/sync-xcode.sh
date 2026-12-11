@@ -388,8 +388,8 @@ BUNDLE_PREFIX_RE = re.compile(r"^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$")
 DERIVED_BUNDLE_SUFFIXES = (
     ".watchkitapp.uitests",
     ".watchkitapp",
-    ".liveactivityext",
-    ".shareext",
+    ".LiveActivityIon",
+    ".ShareIon",
     ".uitests",
 )
 
