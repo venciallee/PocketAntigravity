@@ -150,7 +150,8 @@ public data class CascadeChatState(
 
     public fun pendingWaitingStepsFor(cascadeId: String): List<CascadeStep> {
         val merged = linkedMapOf<String, CascadeStep>()
-        for (step in CascadeStep.activeMainWaitingSteps(stepsByCascadeId[cascadeId].orEmpty())) {
+        val unconfirmedIndices = pendingOptimisticStepIndicesByCascadeId[cascadeId].orEmpty()
+        for (step in CascadeStep.activeMainWaitingSteps(stepsByCascadeId[cascadeId].orEmpty(), unconfirmedIndices)) {
             merged[step.waitingInteractionKey] = step
         }
         for (step in pendingSubagentWaitingStepsByCascadeId[cascadeId].orEmpty()) {
@@ -2021,10 +2022,20 @@ public class CascadeChatDomainStore(
                     val existingForChat = it.stepsByCascadeId[cascadeId].orEmpty()
                     val hasServerSteps = existingForChat.any { s -> s.type != CortexStepType.USER_INPUT }
                     val keepFailedSendError = it.lastFailedSendByCascadeId.containsKey(cascadeId) && !it.stepLoadErrorText.isNullOrBlank()
+                    val summaryExpectsUpdates = isActiveSummary ||
+                        knownStepCount > CascadeStep.coveredStepExtent(existingForChat)
+                    val stepsExpectUpdates = CascadeStep.hasUnansweredLatestUserTurn(existingForChat) ||
+                        CascadeStep.hasActiveTrailingStep(existingForChat) ||
+                        it.pendingWaitingStepsFor(cascadeId).isNotEmpty()
+                    val shouldSurfaceLoadError = forceRefresh ||
+                        showLatestSyncIndicator ||
+                        !hasServerSteps ||
+                        summaryExpectsUpdates ||
+                        stepsExpectUpdates
                     val nextErrorText = when {
                         keepFailedSendError -> it.stepLoadErrorText
                         hasServerSteps && isLocalHostOfflineError -> null
-                        forceRefresh || !hasServerSteps -> formatted
+                        shouldSurfaceLoadError -> formatted
                         else -> it.stepLoadErrorText
                     }
                     it.copy(

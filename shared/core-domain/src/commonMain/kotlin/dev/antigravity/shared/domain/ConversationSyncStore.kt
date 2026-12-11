@@ -1333,17 +1333,15 @@ public class ConversationSyncStore(
         withinOptimisticSendWindow: Boolean = false,
         pendingWaitingSteps: List<CascadeStep> = emptyList(),
         hasWaitingStepsUpdate: Boolean = false,
+        ignoringOptimisticStepIndices: Set<Int> = emptySet(),
     ): Boolean {
         if (cascadeId.isEmpty()) return false
         val terminalTurnStatus = CascadeStep.latestTurnTerminalStatus(steps)
         val lastUserIdx = steps.indexOfLast { it.type == CortexStepType.USER_INPUT }
-        val turnTail = if (lastUserIdx >= 0) steps.subList(lastUserIdx + 1, steps.size) else steps
         val waitingStep = if (terminalTurnStatus == CortexStepStatus.ERROR || terminalTurnStatus == CortexStepStatus.CANCELLED) {
             null
         } else {
-            turnTail.lastOrNull {
-                it.status == CortexStepStatus.WAITING || it.status == CortexStepStatus.BLOCKED
-            }
+            CascadeStep.activeMainWaitingSteps(steps, ignoringOptimisticStepIndices).lastOrNull()
         }
         val extraWaitingSteps = pendingWaitingSteps.filter { it.isWaitingForUser }
         val hasActiveTrailingStep = CascadeStep.hasActiveTrailingStep(steps)

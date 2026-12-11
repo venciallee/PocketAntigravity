@@ -2659,6 +2659,7 @@ public class AntigravityCoreCoordinator(
         hasWaitingStepsUpdate: Boolean = false,
     ): Boolean {
         val withinOptimistic = (optimisticSendActiveUntilMsByCascadeId.value[cascadeId] ?: 0L) > currentTimeMillis()
+        val unconfirmedOptimisticIndices = chatStore.state.value.pendingOptimisticStepIndicesByCascadeId[cascadeId].orEmpty()
         val isRunning = conversationSyncStore.reconcileLiveRunStatus(
             cascadeId = cascadeId,
             steps = steps,
@@ -2670,10 +2671,9 @@ public class AntigravityCoreCoordinator(
             withinOptimisticSendWindow = withinOptimistic,
             pendingWaitingSteps = pendingWaitingSteps,
             hasWaitingStepsUpdate = hasWaitingStepsUpdate,
+            ignoringOptimisticStepIndices = unconfirmedOptimisticIndices,
         )
-        val lastUserIdx = steps.indexOfLast { it.type == CortexStepType.USER_INPUT }
-        val turnTail = if (lastUserIdx >= 0) steps.subList(lastUserIdx + 1, steps.size) else steps
-        val hasWaiting = turnTail.any { it.status == CortexStepStatus.WAITING || it.status == CortexStepStatus.BLOCKED } ||
+        val hasWaiting = CascadeStep.activeMainWaitingSteps(steps, unconfirmedOptimisticIndices).isNotEmpty() ||
             pendingWaitingSteps.any { it.isWaitingForUser }
         if (!isRunning || hasWaiting || CascadeStep.hasTerminalTurnOutcome(steps)) {
             optimisticSendActiveUntilMsByCascadeId.update { it - cascadeId }
@@ -4027,11 +4027,13 @@ public class AntigravityCoreCoordinator(
     ): SendMessageOutcome? {
         val targetCid = cascadeId.ifBlank { chatStore.state.value.activeCascadeId }
         if (targetCid.isBlank() || isCascadeActivelyStreaming(targetCid)) return null
+        if (chatStore.state.value.pendingWaitingStepsFor(targetCid).isNotEmpty()) return null
         val connState = connectionStore.state.value
         if (!connState.isDeviceNetworkReachable) return null
         val summary = conversationSyncStore.state.value.summaries.firstOrNull {
             it.cascadeId == targetCid || AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, targetCid)
         }
+        if (summary?.status == CortexStepStatus.WAITING || summary?.status == CortexStepStatus.BLOCKED) return null
         val resolvedCloud = isCloud ?: isSummaryCloudRuntime(targetCid, summary)
         if (!isVerificationMode && connState.hasPairedBackend) {
             val hostOnline = if (resolvedCloud) {

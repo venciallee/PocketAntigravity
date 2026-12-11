@@ -991,7 +991,11 @@ extension AntigravitySessionStore {
     public func pendingWaitingSteps(for cascadeId: String) -> [CascadeStep] {
         var out: [CascadeStep] = []
         var seen = Set<String>()
-        for step in CascadeStep.activeMainWaitingSteps(in: stepsByCascadeId[cascadeId] ?? []) {
+        let ignoredOptimisticIndices = unconfirmedOptimisticStepIndices(for: cascadeId)
+        for step in CascadeStep.activeMainWaitingSteps(
+            in: stepsByCascadeId[cascadeId] ?? [],
+            ignoringStepIndices: ignoredOptimisticIndices
+        ) {
             if seen.insert(step.waitingInteractionKey).inserted {
                 out.append(step)
             }
@@ -2315,6 +2319,9 @@ extension AntigravitySessionStore {
             stepsByCascadeId[cascadeId] = aliasSteps
         }
         let didChangeCascade = cascadeId != activeCascadeId
+        if didChangeCascade && !prioritizeLatestRefresh {
+            pendingPrioritizedRefreshCascadeId = nil
+        }
         if didChangeCascade && !activeCascadeId.isEmpty {
             flushPendingStepsPersistence(for: activeCascadeId)
         }
@@ -2435,6 +2442,9 @@ extension AntigravitySessionStore {
                     && !isActivelyConnecting
                     && !isCloudTarget
                     && !isSummaryHostOnline(selectedSummary)
+                if !isConfirmedOfflineLocal {
+                    pendingPrioritizedRefreshCascadeId = cascadeId
+                }
                 if isDeviceNetworkReachable && !isConfirmedOfflineLocal {
                     isSyncingLatestSteps = true
                 }

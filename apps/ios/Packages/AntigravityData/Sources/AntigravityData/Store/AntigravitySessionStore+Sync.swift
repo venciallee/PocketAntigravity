@@ -1940,7 +1940,8 @@ extension AntigravitySessionStore {
         remoteSteps: [CascadeStep],
         withinOptimisticSendWindow: Bool,
         explicitServerRunStatus: CortexStepStatus? = nil,
-        now: Date = Date()
+        now: Date = Date(),
+        ignoringOptimisticStepIndices: Set<Int> = []
     ) -> (status: CortexStepStatus, stillActive: Bool) {
         let terminalTurnStatus = CascadeStep.latestTurnTerminalStatus(in: remoteSteps)
         if terminalTurnStatus == .error {
@@ -1955,7 +1956,10 @@ extension AntigravitySessionStore {
             }
             return remoteSteps[...]
         }()
-        if turnTail.contains(where: { $0.status == .waiting || $0.status == .blocked }) {
+        if !CascadeStep.activeMainWaitingSteps(
+            in: remoteSteps,
+            ignoringStepIndices: ignoringOptimisticStepIndices
+        ).isEmpty {
             return (.waiting, false)
         }
         let hasCompletedAssistantReply = (terminalTurnStatus == .done)
@@ -2256,6 +2260,14 @@ extension AntigravitySessionStore {
         cancelInFlight: Bool = true,
         showLatestSyncIndicator: Bool = false
     ) {
+        let hasPendingPrioritizedRefresh: Bool = {
+            guard !cascadeId.isEmpty, let pendingCid = pendingPrioritizedRefreshCascadeId, !pendingCid.isEmpty else {
+                return false
+            }
+            return pendingCid == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier(pendingCid, cascadeId)
+        }()
+        let forceRefresh = forceRefresh || hasPendingPrioritizedRefresh
+        let showLatestSyncIndicator = showLatestSyncIndicator || hasPendingPrioritizedRefresh
         let existingStepsAtEntry = stepsByCascadeId[cascadeId] ?? []
         let isLocallyEmptyOrUnanswered = existingStepsAtEntry.isEmpty
             || CascadeStep.hasUnansweredLatestUserTurn(in: existingStepsAtEntry)
@@ -2500,6 +2512,10 @@ extension AntigravitySessionStore {
                 isSyncingLatestSteps = keepSyncingWhileConnecting
             }
             return
+        }
+
+        if hasPendingPrioritizedRefresh {
+            pendingPrioritizedRefreshCascadeId = nil
         }
 
         let initialInMemorySteps = stepsByCascadeId[cascadeId] ?? []
@@ -2974,10 +2990,12 @@ extension AntigravitySessionStore {
                                 self.summaries[sumIdx].totalSteps = max(self.summaries[sumIdx].totalSteps, nextStepCount)
                                 summaryDidMutate = true
                             }
+                            let unconfirmedOptimisticIndices = self.unconfirmedOptimisticStepIndices(for: cascadeId)
                             let reconciled = Self.reconcileSummaryStreamingStatus(
                                 currentStatus: self.summaries[sumIdx].status,
                                 remoteSteps: effectiveRemoteSteps,
-                                withinOptimisticSendWindow: withinOptimisticWindow
+                                withinOptimisticSendWindow: withinOptimisticWindow,
+                                ignoringOptimisticStepIndices: unconfirmedOptimisticIndices
                             )
                             if self.summaries[sumIdx].needsTitleHydration {
                                 if let derivedTitle = CascadeSummaryTitleResolver.deriveTitle(from: effectiveRemoteSteps) {
@@ -2994,7 +3012,10 @@ extension AntigravitySessionStore {
                             self.summaries[sumIdx].status = reconciled.status
                             if reconciled.status == .waiting || reconciled.status == .blocked {
                                 self.stepConfirmedWaitingCascadeIds.insert(cascadeId)
-                                if let waitingStep = Self.latestWaitingStepInLatestTurn(in: effectiveRemoteSteps),
+                                if let waitingStep = Self.latestWaitingStepInLatestTurn(
+                                    in: effectiveRemoteSteps,
+                                    ignoringOptimisticStepIndices: unconfirmedOptimisticIndices
+                                ),
                                    let title = Self.extractPendingInteractionTitle(from: waitingStep) {
                                     self.summaries[sumIdx].pendingInteractionTitle = title
                                 }
@@ -3024,7 +3045,8 @@ extension AntigravitySessionStore {
                             let reconciled = Self.reconcileSummaryStreamingStatus(
                                 currentStatus: .done,
                                 remoteSteps: effectiveRemoteSteps,
-                                withinOptimisticSendWindow: withinOptimisticWindow
+                                withinOptimisticSendWindow: withinOptimisticWindow,
+                                ignoringOptimisticStepIndices: self.unconfirmedOptimisticStepIndices(for: cascadeId)
                             )
                             stillActive = reconciled.stillActive
                             let derivedTitle = CascadeSummaryTitleResolver.deriveTitle(from: effectiveRemoteSteps)
@@ -3119,8 +3141,24 @@ extension AntigravitySessionStore {
                             let currentSteps = self.stepsByCascadeId[cascadeId] ?? []
                             let hasServerSteps = currentSteps.contains(where: { $0.type != .userInput })
                             let isLocalHostOfflineError = !summaryIsCloud && Self.isLocalHostOfflineSyncError(error)
+                            let summaryExpectsUpdates = summaryMeta?.status == .inProgress
+                                || summaryMeta?.status == .pending
+                                || summaryMeta?.status == .waiting
+                                || summaryMeta?.status == .blocked
+                                || knownCount > CascadeStep.coveredStepExtent(in: currentSteps)
+                            let stepsExpectUpdates = CascadeStep.hasUnansweredLatestUserTurn(in: currentSteps)
+                                || CascadeStep.hasActiveTrailingStep(in: currentSteps)
+                                || !CascadeStep.activeMainWaitingSteps(
+                                    in: currentSteps,
+                                    ignoringStepIndices: self.unconfirmedOptimisticStepIndices(for: cascadeId)
+                                ).isEmpty
+                            let shouldSurfaceLoadError = forceRefresh
+                                || showLatestSyncIndicator
+                                || !hasServerSteps
+                                || summaryExpectsUpdates
+                                || stepsExpectUpdates
                             if self.lastFailedSendByCascadeId[cascadeId] == nil
-                                && (forceRefresh || !hasServerSteps)
+                                && shouldSurfaceLoadError
                                 && !(hasServerSteps && isLocalHostOfflineError)
                                 && !isEmptyNewSessionNow {
                                 self.stepLoadErrorText = ProtocolCompatibilityEngine.formatUserFacingRpcError(error)
@@ -3446,16 +3484,16 @@ extension AntigravitySessionStore {
         return summary.title
     }
 
-    internal static func latestWaitingStepInLatestTurn(in steps: [CascadeStep]) -> CascadeStep? {
+    internal static func latestWaitingStepInLatestTurn(
+        in steps: [CascadeStep],
+        ignoringOptimisticStepIndices: Set<Int> = []
+    ) -> CascadeStep? {
         let terminal = CascadeStep.latestTurnTerminalStatus(in: steps)
         guard terminal != .error && terminal != .cancelled else { return nil }
-        let turnTail: ArraySlice<CascadeStep> = {
-            if let lastUserIdx = steps.lastIndex(where: { $0.type == .userInput }) {
-                return steps[(lastUserIdx + 1)...]
-            }
-            return steps[...]
-        }()
-        return turnTail.last(where: { $0.status == .waiting || $0.status == .blocked })
+        return CascadeStep.activeMainWaitingSteps(
+            in: steps,
+            ignoringStepIndices: ignoringOptimisticStepIndices
+        ).last
     }
 
     internal static func extractPendingInteractionTitle(from step: CascadeStep) -> String? {
@@ -3511,7 +3549,10 @@ extension AntigravitySessionStore {
             settledEmptyTitleCascadeIds.remove(cascadeId)
             changed = true
         }
-        if let waitingStep = Self.latestWaitingStepInLatestTurn(in: steps) {
+        if let waitingStep = Self.latestWaitingStepInLatestTurn(
+            in: steps,
+            ignoringOptimisticStepIndices: unconfirmedOptimisticStepIndices(for: cascadeId)
+        ) {
             stepConfirmedWaitingCascadeIds.insert(cascadeId)
             if summaries[sumIdx].status != .waiting && summaries[sumIdx].status != .blocked {
                 summaries[sumIdx].status = .waiting

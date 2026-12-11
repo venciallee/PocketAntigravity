@@ -3193,6 +3193,9 @@ extension AntigravitySessionStore {
     public func flushNextQueuedMessageIfIdle() {
         guard !activeCascadeId.isEmpty,
               !isCascadeStreaming,
+              pendingWaitingSteps(for: activeCascadeId).isEmpty,
+              activeSummary?.status != .waiting,
+              activeSummary?.status != .blocked,
               !isNetworkingSuspended,
               isDeviceNetworkReachable,
               (!hasPairedBackend || isSummaryHostOnline(activeSummary)),

@@ -989,6 +989,7 @@ public final class AntigravitySessionStore {
     @ObservationIgnored internal var activeForegroundStepSyncCount: Int = 0
     @ObservationIgnored internal var isSleepingBetweenStepPolls: Bool = false
     @ObservationIgnored internal var pendingStreamResyncCascadeId: String? = nil
+    @ObservationIgnored internal var pendingPrioritizedRefreshCascadeId: String? = nil
     @ObservationIgnored internal var inFlightPreloadTasksByCascadeId: [String: Task<[CascadeStep], Never>] = [:]
     internal struct PendingOptimisticUserTurn: Sendable {
         var id: String
@@ -1111,6 +1112,31 @@ public final class AntigravitySessionStore {
         let remoteNorm = normalizeOptimisticPrompt(remoteInput)
         guard !remoteNorm.isEmpty else { return false }
         return remoteNorm == normalizedOptimistic || remoteNorm.contains(normalizedOptimistic)
+    }
+
+    /// Returns the step indices of unconfirmed local optimistic user turns currently present in
+    /// `stepsByCascadeId[cascadeId]` so they never supersede an active server `WAITING` approval gate.
+    public func unconfirmedOptimisticStepIndices(for cascadeId: String) -> Set<Int> {
+        let cid = cascadeId.isEmpty ? activeCascadeId : cascadeId
+        guard !cid.isEmpty,
+              let pending = pendingOptimisticTurnsByCascadeId[cid],
+              !pending.isEmpty else {
+            return []
+        }
+        var indices = Set<Int>()
+        for turn in pending {
+            indices.insert(turn.step.stepIndex)
+        }
+        for step in stepsByCascadeId[cid] ?? [] where step.type == .userInput {
+            if pending.contains(where: { turn in
+                turn.step.stepIndex == step.stepIndex
+                    || (step.stepIndex > turn.baselineMaxStepIndex
+                        && Self.optimisticPromptMatchesRemote(step.userInput, normalizedOptimistic: turn.normalizedPrompt))
+            }) {
+                indices.insert(step.stepIndex)
+            }
+        }
+        return indices
     }
 
     /// Returns `true` when `step` is an optimistic locally appended user message that has not yet
@@ -1870,7 +1896,8 @@ public final class AntigravitySessionStore {
                 currentStatus: parsedRunStatus ?? self.summaries[sumIdx].status,
                 remoteSteps: currentSteps,
                 withinOptimisticSendWindow: withinOptimistic,
-                explicitServerRunStatus: parsedRunStatus
+                explicitServerRunStatus: parsedRunStatus,
+                ignoringOptimisticStepIndices: self.unconfirmedOptimisticStepIndices(for: cid)
             )
             let effectiveNextStatus: CortexStepStatus = {
                 if !activeExtraWaitings.isEmpty,
@@ -1940,7 +1967,8 @@ public final class AntigravitySessionStore {
                 currentStatus: parsedRunStatus ?? .done,
                 remoteSteps: currentSteps,
                 withinOptimisticSendWindow: withinOptimistic,
-                explicitServerRunStatus: parsedRunStatus
+                explicitServerRunStatus: parsedRunStatus,
+                ignoringOptimisticStepIndices: self.unconfirmedOptimisticStepIndices(for: cid)
             )
             let synthCloud = self.resolveEffectiveCloudRuntime(for: cid)
             let derivedTitle = CascadeSummaryTitleResolver.deriveTitle(from: currentSteps)
