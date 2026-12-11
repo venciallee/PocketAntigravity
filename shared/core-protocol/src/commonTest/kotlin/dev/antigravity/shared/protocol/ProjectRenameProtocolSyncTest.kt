@@ -253,7 +253,7 @@ class ProjectRenameProtocolSyncTest {
                 targetInstanceUuid = hostUuid,
                 includeLocal = true,
                 includeCloud = false,
-                includeJetboxSnapshot = false,
+                includeJetboxSnapshot = true,
                 perCallTimeoutMs = 4_000L,
             )
 
@@ -342,7 +342,7 @@ class ProjectRenameProtocolSyncTest {
                 targetInstanceUuid = hostUuid,
                 includeLocal = true,
                 includeCloud = false,
-                includeJetboxSnapshot = false,
+                includeJetboxSnapshot = true,
             )
 
             assertEquals(listOf(hostUuid), result.succeededInstanceUuids)

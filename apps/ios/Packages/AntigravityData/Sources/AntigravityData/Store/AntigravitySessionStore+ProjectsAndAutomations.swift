@@ -807,7 +807,7 @@ extension AntigravitySessionStore {
                 )
                 let hasMoreCloudPages: Bool
                 if includeCloud && raw.cloudSucceeded {
-                    hasMoreCloudPages = await client.hasPendingCloudConversationsPage()
+                    hasMoreCloudPages = await client.hasMoreCloudPagesInLatestSync()
                 } else {
                     hasMoreCloudPages = false
                 }
@@ -1254,26 +1254,26 @@ extension AntigravitySessionStore {
                 recentlyCreatedCascadeExpiryById.removeValue(forKey: cid)
             }
 
-            // On Cloud Relay, scoped syncs only replace the hosts/cloud partition that actually succeeded;
-            // cached conversations from other hosts or Cloud stay intact so switching back is instantaneous.
-            if isRelay {
-                for existing in summaries where !remoteIds.contains(existing.cascadeId)
-                    && !matchedExistingIds.contains(existing.cascadeId)
-                    && !preservedIds.contains(existing.cascadeId)
-                    && !existing.cascadeId.hasPrefix("cas-")
-                    && !Self.esddFixtureCascadeIds.contains(existing.cascadeId) {
-                    if existing.isCloud {
+            // Scoped and partial syncs only replace the hosts/cloud partition that returned an authoritative
+            // snapshot; cached/streamed conversations from other hosts or partial syncs stay intact.
+            for existing in summaries where !remoteIds.contains(existing.cascadeId)
+                && !matchedExistingIds.contains(existing.cascadeId)
+                && !preservedIds.contains(existing.cascadeId)
+                && !existing.cascadeId.hasPrefix("cas-")
+                && !Self.esddFixtureCascadeIds.contains(existing.cascadeId) {
+                if existing.isCloud {
+                    if isRelay {
                         if !federated.cloudSucceeded {
                             mergedList.append(existing)
                         } else if let oldestReturnedCloudDate, existing.updatedAt <= oldestReturnedCloudDate {
                             mergedList.append(existing)
                         }
-                    } else if !isAuthoritativeReplacedLocal(
-                        originUuid: existing.originInstanceUuid,
-                        originHostName: existing.originHostName
-                    ) {
-                        mergedList.append(existing)
                     }
+                } else if !isAuthoritativeReplacedLocal(
+                    originUuid: existing.originInstanceUuid,
+                    originHostName: existing.originHostName
+                ) {
+                    mergedList.append(existing)
                 }
             }
 
