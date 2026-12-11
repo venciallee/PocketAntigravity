@@ -2075,7 +2075,15 @@ public struct CascadeStepCellView: View {
     }
 
     private var stepBodyContent: some View {
-        let isActiveWaiting = step.isWaitingForUser && !CascadeStep.isSupersededWaitingStep(step, in: store.activeSteps)
+        let ignoredOptimisticIndices = store.unconfirmedOptimisticStepIndices(
+            for: step.cascadeId.isEmpty ? store.activeCascadeId : step.cascadeId
+        )
+        let isActiveWaiting = step.isWaitingForUser
+            && !CascadeStep.isSupersededWaitingStep(
+                step,
+                in: store.activeSteps,
+                ignoringStepIndices: ignoredOptimisticIndices
+            )
         let effectiveWaitingReq = isActiveWaiting ? step.effectiveRequestedInteraction : nil
         return VStack(alignment: .leading, spacing: 8) {
             switch step.type {
@@ -2228,8 +2236,10 @@ public struct CascadeStepCellView: View {
                 }
 
             case .runCommand:
-                let suppressRunCommandForWaitingGate = step.isWaitingForUser && effectiveWaitingReq != nil
-                if let cmd = step.runCommand, !suppressRunCommandForWaitingGate {
+                // Never render an unexecuted `WAITING`/`BLOCKED` approval command as a standalone
+                // terminal pill under `Worked for ...` (active gates render via `effectiveWaitingReq`,
+                // and superseded gates were never executed).
+                if let cmd = step.runCommand, !step.isWaitingForUser {
                     let isExpanded = store.expandedTerminalStepIds.contains(step.id)
                     VStack(alignment: .leading, spacing: 6) {
                         Button {

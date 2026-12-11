@@ -711,13 +711,20 @@ fun CascadeChatScreen(
 
     val isCascadeStreaming = coordinator.isCascadeActivelyStreaming(activeCascadeId)
     val isMidTurnStreaming = coordinator.isMidTurnStreamingForComposer(activeCascadeId)
+    val pendingOptimisticStepIndices = remember(
+        chatState.pendingOptimisticStepIndicesByCascadeId,
+        activeCascadeId,
+    ) {
+        chatState.pendingOptimisticStepIndicesByCascadeId[activeCascadeId].orEmpty()
+    }
     val pendingSubagentWaitingSteps = remember(
         chatState.activeSteps,
+        pendingOptimisticStepIndices,
         chatState.pendingSubagentWaitingStepsByCascadeId,
         activeSummary?.pendingWaitingSteps,
         activeCascadeId,
     ) {
-        val mainKeys = CascadeStep.activeMainWaitingSteps(chatState.activeSteps)
+        val mainKeys = CascadeStep.activeMainWaitingSteps(chatState.activeSteps, pendingOptimisticStepIndices)
             .mapTo(HashSet()) { it.waitingInteractionKey }
         val fromChat = chatState.pendingSubagentWaitingStepsByCascadeId[activeCascadeId].orEmpty()
         val fromSummary = activeSummary?.pendingWaitingSteps.orEmpty()
@@ -725,9 +732,13 @@ fun CascadeChatScreen(
             .filter { it.isWaitingForUser && (it.isSubagentWaitingStep || it.waitingInteractionKey !in mainKeys) }
             .distinctBy { it.waitingInteractionKey }
     }
-    val pendingWaitingStep = remember(chatState.activeSteps, pendingSubagentWaitingSteps) {
+    val pendingWaitingStep = remember(
+        chatState.activeSteps,
+        pendingOptimisticStepIndices,
+        pendingSubagentWaitingSteps,
+    ) {
         pendingSubagentWaitingSteps.lastOrNull()
-            ?: CascadeStep.activeMainWaitingSteps(chatState.activeSteps).lastOrNull()
+            ?: CascadeStep.activeMainWaitingSteps(chatState.activeSteps, pendingOptimisticStepIndices).lastOrNull()
     }
 
     var approvalCommandDetailPreview by remember(activeCascadeId) {
@@ -899,12 +910,18 @@ fun CascadeChatScreen(
     LaunchedEffect(
         activeCascadeId,
         isCascadeStreaming,
+        pendingWaitingStep != null,
+        activeSummary?.status,
         isActiveSessionHostOnline,
         connectionState.isDeviceNetworkReachable,
         activeQueuedMessages.size,
     ) {
         if (coordinator.isVerificationMode) return@LaunchedEffect
         if (activeCascadeId.isBlank() || isCascadeStreaming || !connectionState.isDeviceNetworkReachable) return@LaunchedEffect
+        if (pendingWaitingStep != null ||
+            activeSummary?.status == CortexStepStatus.WAITING ||
+            activeSummary?.status == CortexStepStatus.BLOCKED
+        ) return@LaunchedEffect
         if (connectionState.hasPairedBackend && !isActiveSessionHostOnline) return@LaunchedEffect
         if (activeQueuedMessages.isNotEmpty()) {
             try {
@@ -3378,7 +3395,11 @@ fun CascadeChatScreen(
                                         (step.isErrorMessageStep || step.status == CortexStepStatus.ERROR) &&
                                         CascadeStep.canRetryErrorStep(chatState.activeSteps, step.stepIndex),
                                     isVerificationMode = coordinator.isVerificationMode,
-                                    isSupersededWaiting = CascadeStep.isSupersededWaitingStep(step, chatState.activeSteps),
+                                    isSupersededWaiting = CascadeStep.isSupersededWaitingStep(
+                                        step,
+                                        chatState.activeSteps,
+                                        pendingOptimisticStepIndices,
+                                    ),
                                     isDockedLiveApproval = !coordinator.isVerificationMode &&
                                         step.effectiveRequestedInteraction != null,
                                     onRetryErrorTurn = {
@@ -4309,8 +4330,10 @@ private fun CascadeStepItemView(
         }
 
         // 1. Run Command Approval / Output Card (must take precedence over generic gate,
-        // except when upstream 2.38 requests a scoped PERMISSION interaction such as unsandboxed/command)
+        // except when upstream 2.38 requests a scoped PERMISSION interaction such as unsandboxed/command,
+        // and never render a superseded unexecuted WAITING command as a standalone command card)
         (step.type == CortexStepType.RUN_COMMAND &&
+            (!step.isWaitingForUser || isActiveWaiting) &&
             (step.runCommand != null || effectiveInteraction?.kind == RequestedInteraction.MemberKind.RUN_COMMAND) &&
             !(isActiveWaiting && effectiveInteraction?.kind == RequestedInteraction.MemberKind.PERMISSION)) -> {
             CommandApprovalCard(

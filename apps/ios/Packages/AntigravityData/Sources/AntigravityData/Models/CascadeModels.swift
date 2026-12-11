@@ -1058,13 +1058,23 @@ public struct CascadeStep: Codable, Sendable, Equatable, Identifiable {
     }
 
     /// Returns `true` when a main-trajectory `WAITING`/`BLOCKED` step has already been superseded
-    /// by a subsequent conversational or terminal step (e.g. an `askQuestion` gate that timed out
-    /// or advanced on the server and was followed by a newer `plannerResponse` or `userInput`).
-    public static func isSupersededWaitingStep(_ step: CascadeStep, in steps: [CascadeStep]) -> Bool {
+    /// by a subsequent server-confirmed conversational or terminal step (e.g. an `askQuestion` gate
+    /// that timed out or advanced on the server and was followed by a newer `plannerResponse` or
+    /// confirmed `userInput`).
+    ///
+    /// Locally queued outbox items, mid-turn steered messages (`.nextInvocation`), and unconfirmed
+    /// optimistic turns in `ignoringStepIndices` never supersede an active server waiting gate.
+    public static func isSupersededWaitingStep(
+        _ step: CascadeStep,
+        in steps: [CascadeStep],
+        ignoringStepIndices: Set<Int> = []
+    ) -> Bool {
         guard step.isWaitingForUser, !step.isSubagentWaitingStep else { return false }
         return steps.contains { later in
             later.stepIndex > step.stepIndex
                 && !later.isQueuedInOutbox
+                && !ignoringStepIndices.contains(later.stepIndex)
+                && !(later.type == .userInput && later.deliveryStrategy.isSteer)
                 && (later.type == .userInput
                     || later.type == .plannerResponse
                     || later.type == .notifyUser
@@ -1074,8 +1084,11 @@ public struct CascadeStep: Codable, Sendable, Equatable, Identifiable {
 
     /// Returns main-trajectory steps that are genuinely still waiting for user input, excluding
     /// stale waiting steps already superseded by later turns or responses.
-    public static func activeMainWaitingSteps(in steps: [CascadeStep]) -> [CascadeStep] {
-        steps.filter { $0.isWaitingForUser && !isSupersededWaitingStep($0, in: steps) }
+    public static func activeMainWaitingSteps(
+        in steps: [CascadeStep],
+        ignoringStepIndices: Set<Int> = []
+    ) -> [CascadeStep] {
+        steps.filter { $0.isWaitingForUser && !isSupersededWaitingStep($0, in: steps, ignoringStepIndices: ignoringStepIndices) }
     }
 
     public var effectiveApprovalTargetCascadeId: String {

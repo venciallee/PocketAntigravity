@@ -9784,4 +9784,160 @@ class AndroidInteractiveE2eTest {
             composeRule.onAllNodesWithTag("dialog-desktop-only-link").fetchSemanticsNodes().size,
         )
     }
+
+    @Test
+    fun supersededWaitingRunCommandNeverRendersStandalonePillAndSteeredUserKeepsApprovalDock() {
+        val cid = "cas-android-waiting-cmd-guard"
+        val coordinator = AntigravityCoreCoordinator(
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+            enablePostConnectHydration = false,
+        )
+        coordinator.isVerificationMode = false
+        try {
+            val waitingCmd = dev.antigravity.shared.model.CascadeStep(
+                cascadeId = cid,
+                stepIndex = 2,
+                type = dev.antigravity.shared.model.CortexStepType.RUN_COMMAND,
+                status = dev.antigravity.shared.model.CortexStepStatus.WAITING,
+                runCommand = dev.antigravity.shared.model.RunCommandPayload(
+                    commandId = "cmd-guard-2",
+                    commandLine = "git merge --squash feature/sample-guard",
+                    proposedCommandLine = "git merge --squash feature/sample-guard",
+                    cwd = "/Users/dev/sample-repo",
+                ),
+                requestedInteraction = dev.antigravity.shared.model.RequestedInteraction(
+                    kind = dev.antigravity.shared.model.RequestedInteraction.MemberKind.RUN_COMMAND,
+                    runCommand = dev.antigravity.shared.model.RunCommandInteractionSpec(
+                        proposedCommandLine = "git merge --squash feature/sample-guard",
+                        cwd = "/Users/dev/sample-repo",
+                    ),
+                    rawMemberKey = "runCommand",
+                ),
+            )
+            val steeredUser = dev.antigravity.shared.model.CascadeStep(
+                cascadeId = cid,
+                stepIndex = 3,
+                type = dev.antigravity.shared.model.CortexStepType.USER_INPUT,
+                status = dev.antigravity.shared.model.CortexStepStatus.DONE,
+                userInput = "What is this?",
+                deliveryStrategy = dev.antigravity.shared.model.MessageDeliveryStrategy.NEXT_INVOCATION,
+            )
+            coordinator.conversationSyncStore.seedFixtureData(
+                workspaces = emptyList(),
+                projects = emptyList(),
+                summaries = listOf(
+                    dev.antigravity.shared.model.CascadeSummary(
+                        cascadeId = cid,
+                        title = "Approval Guard Test",
+                        projectSlug = "sample-repo",
+                        workspaceUri = "file:///Users/dev/sample-repo",
+                        branchName = "main",
+                        status = dev.antigravity.shared.model.CortexStepStatus.WAITING,
+                        stepCount = 4,
+                    )
+                ),
+            )
+            coordinator.chatStore.setActiveCascade(cid, markLoadingIfEmpty = false)
+            coordinator.chatStore.applyLiveSteps(
+                cid,
+                listOf(
+                    dev.antigravity.shared.model.CascadeStep(
+                        cascadeId = cid,
+                        stepIndex = 0,
+                        type = dev.antigravity.shared.model.CortexStepType.USER_INPUT,
+                        status = dev.antigravity.shared.model.CortexStepStatus.DONE,
+                        userInput = "Ship sample PR",
+                    ),
+                    dev.antigravity.shared.model.CascadeStep(
+                        cascadeId = cid,
+                        stepIndex = 1,
+                        type = dev.antigravity.shared.model.CortexStepType.VIEW_FILE,
+                        status = dev.antigravity.shared.model.CortexStepStatus.DONE,
+                        viewFile = dev.antigravity.shared.model.ViewFilePayload(
+                            fileUri = "file:///Users/dev/sample-repo/README.md",
+                            startLine = 1,
+                            endLine = 20,
+                        ),
+                    ),
+                    waitingCmd,
+                    steeredUser,
+                ),
+            )
+
+            composeRule.setContent {
+                dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                    dev.antigravity.android.ui.chat.CascadeChatScreen(
+                        coordinator = coordinator,
+                        onBack = {},
+                        onOpenDiffReview = {},
+                        onOpenPlanReview = {},
+                        onOpenAddContext = {},
+                        onOpenModelAndMode = {},
+                        onOpenOverview = {},
+                        onOpenSideQuestion = {},
+                        onOpenSwarmBoard = {},
+                        onOpenVoiceMode = {},
+                        onBiometricPrompt = { _, onSuccess -> onSuccess() },
+                    )
+                }
+            }
+            composeRule.waitForIdle()
+
+            // 1. Steered follow-up must NOT supersede the active WAITING approval dock.
+            composeRule.onNodeWithText("Allow running this command?", useUnmergedTree = true).assertIsDisplayed()
+            composeRule.onNodeWithText("Waiting for user input.", useUnmergedTree = true).assertIsDisplayed()
+
+            // 2. Once superseded by a real server planner response, the unexecuted WAITING command
+            //    must NOT render as a standalone command card under Worked for.
+            coordinator.chatStore.applyLiveSteps(
+                cid,
+                listOf(
+                    dev.antigravity.shared.model.CascadeStep(
+                        cascadeId = cid,
+                        stepIndex = 0,
+                        type = dev.antigravity.shared.model.CortexStepType.USER_INPUT,
+                        status = dev.antigravity.shared.model.CortexStepStatus.DONE,
+                        userInput = "Ship sample PR",
+                    ),
+                    dev.antigravity.shared.model.CascadeStep(
+                        cascadeId = cid,
+                        stepIndex = 1,
+                        type = dev.antigravity.shared.model.CortexStepType.VIEW_FILE,
+                        status = dev.antigravity.shared.model.CortexStepStatus.DONE,
+                        viewFile = dev.antigravity.shared.model.ViewFilePayload(
+                            fileUri = "file:///Users/dev/sample-repo/README.md",
+                            startLine = 1,
+                            endLine = 20,
+                        ),
+                    ),
+                    waitingCmd,
+                    dev.antigravity.shared.model.CascadeStep(
+                        cascadeId = cid,
+                        stepIndex = 3,
+                        type = dev.antigravity.shared.model.CortexStepType.PLANNER_RESPONSE,
+                        status = dev.antigravity.shared.model.CortexStepStatus.DONE,
+                        plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(
+                            response = "Cancelled pending merge command.",
+                        ),
+                    ),
+                ),
+            )
+            composeRule.waitForIdle()
+
+            assertEquals(
+                0,
+                composeRule.onAllNodesWithText("Allow running this command?", useUnmergedTree = true).fetchSemanticsNodes().size,
+            )
+            assertEquals(
+                "Superseded unexecuted WAITING runCommand must not render as a standalone command card",
+                0,
+                composeRule.onAllNodesWithText("git merge --squash feature/sample-guard", substring = true, useUnmergedTree = true)
+                    .fetchSemanticsNodes().size,
+            )
+            composeRule.onNodeWithText("Cancelled pending merge command.", useUnmergedTree = true).assertIsDisplayed()
+        } finally {
+            kotlinx.coroutines.runBlocking { coordinator.close() }
+        }
+    }
 }
