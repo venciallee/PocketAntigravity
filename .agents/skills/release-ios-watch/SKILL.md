@@ -4,6 +4,8 @@ description: One-click release build and TestFlight upload for PocketIon iOS + e
 ---
 # Release iOS + Apple Watch App
 
+> **Current status: the watch app is NOT shipped.** `PocketIonWatch` is not embedded in the iOS app, so `ios-release.yml` uploads an iPhone-only build (3 targets) and its dry-run asserts there is no `Watch/` folder. To ship the watch app, re-add `- target: PocketIonWatch` / `embed: true` to the `PocketIon` dependencies in `project.yml`, restore the two `Watch/…/PrivacyInfo.xcprivacy` checks in `ios-release.yml`, and keep App Intent metadata free of the word "Apple" (ITMS-90626). The steps below apply once that is done.
+
 Verify embedded watchOS targets (`PocketIonWatch` + `PocketIonWatchWidgets`) and trigger a unified iOS + Apple Watch TestFlight release via `ios-release.yml`.
 
 ## Steps

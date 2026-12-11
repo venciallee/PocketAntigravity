@@ -218,13 +218,13 @@ jobs:
               "PrivacyInfo.xcprivacy",
               "PlugIns/PocketIonLiveActivity.appex/PrivacyInfo.xcprivacy",
               "PlugIns/PocketIonShare.appex/PrivacyInfo.xcprivacy",
-              "Watch/PocketIonWatch.app/PrivacyInfo.xcprivacy",
-              "Watch/PocketIonWatch.app/PlugIns/PocketIonWatchWidgets.appex/PrivacyInfo.xcprivacy",
           ]:
               assert (app / rel).is_file(), f"Missing embedded privacy manifest: {rel}"
+          # The watch app is not shipped yet (see the PocketIon dependencies in project.yml).
+          assert not (app / "Watch").exists(), "PocketIonWatch must not be embedded until the watch app ships"
           app_plist = plistlib.loads((app / "Info.plist").read_bytes())
           assert app_plist.get("ITSAppUsesNonExemptEncryption") is False, "ITSAppUsesNonExemptEncryption must be false"
-          print("[PASS] Verified iOS App Archive structure, 5 embedded targets, PrivacyInfo.xcprivacy, and export compliance.")
+          print("[PASS] Verified iOS App Archive structure, 3 embedded targets (no Watch app), PrivacyInfo.xcprivacy, and export compliance.")
           PY
 
   build-and-upload-testflight:
